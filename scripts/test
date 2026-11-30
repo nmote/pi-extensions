@@ -5,6 +5,10 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
+# Test files register the parent extension; a suite run inside a real subagent
+# session must not inherit that session's child markers (see exts/shared/subagent-protocol.ts).
+unset PI_SUBAGENT_RUN_ID PI_SUBAGENT_TOKEN PI_SUBAGENT_PROTOCOL_VERSION
+
 if [ "$#" -gt 1 ]; then
     echo "usage: $0 [subdirectory]" >&2
     exit 2
