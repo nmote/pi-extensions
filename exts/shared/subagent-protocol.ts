@@ -4,7 +4,7 @@ export const SUBAGENT_TASK_COMMAND = "_subagent-task";
 export const SUBAGENT_FAST_COMMAND = "_subagent-fast";
 export const FAST_MODE_STATE_CHANNEL = "fast-mode:get-state";
 // Bump for incompatible wire-format or approval-policy changes, not releases.
-export const SUBAGENT_PROTOCOL_VERSION = 1;
+export const SUBAGENT_PROTOCOL_VERSION = 2;
 export const SUBAGENT_PROTOCOL_ENV = "PI_SUBAGENT_PROTOCOL_VERSION";
 export const SUBAGENT_HANDSHAKE_COMMAND = "_subagent-handshake";
 
@@ -31,7 +31,6 @@ export type AutoApproveStat = (typeof AUTO_APPROVE_STAT_NAMES)[number];
 
 const APPROVAL_MARKER = "pi-subagent-approval";
 const AUTO_APPROVE_STAT_MARKER = "pi-subagent-auto-approve-stat";
-const QUESTION_MARKER = "pi-subagent-question";
 
 function marker(kind: string, token: string): string {
 	return `[[${kind}:${token}]]`;
@@ -69,12 +68,4 @@ export function taskPolicyAck(token: string, mode: string): string {
 
 export function fastModeAck(token: string, enabled: boolean): string {
 	return `${marker("pi-subagent-fast", token)}${enabled ? "on" : "off"}`;
-}
-
-export function questionTitle(token: string): string {
-	return marker(QUESTION_MARKER, token);
-}
-
-export function isQuestionTitle(title: string, token: string): boolean {
-	return title === questionTitle(token);
 }

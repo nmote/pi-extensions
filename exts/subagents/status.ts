@@ -1,6 +1,6 @@
 import type { SubagentSnapshot, SubagentStatus } from "./manager.ts";
 
-const STATUS_ORDER: SubagentStatus[] = ["starting", "running", "waiting", "idle", "completed", "failed", "cancelled"];
+const STATUS_ORDER: SubagentStatus[] = ["starting", "running", "idle", "completed", "failed", "cancelled"];
 const TERMINAL_STATUSES = new Set<SubagentStatus>(["idle", "completed", "failed", "cancelled"]);
 
 export function formatDuration(milliseconds: number): string {
@@ -24,7 +24,6 @@ export function statusIcon(status: SubagentStatus): string {
 	return {
 		starting: "◐",
 		running: "◐",
-		waiting: "?",
 		idle: "✓",
 		completed: "✓",
 		failed: "✗",
@@ -59,7 +58,7 @@ function formatModel(result: SubagentSnapshot): string {
 }
 
 export function formatResultHeading(result: SubagentSnapshot): string {
-	const status = result.status === "waiting" ? "waiting for supervisor" : result.status === "failed" && result.failureKind ? `failed (${result.failureKind}${result.recoverable ? "; recoverable" : ""})` : result.status;
+	const status = result.status === "failed" && result.failureKind ? `failed (${result.failureKind}${result.recoverable ? "; recoverable" : ""})` : result.status;
 	return `### ${result.agent} (${result.id}) — task ${result.taskNumber ?? 1} · ${status} · ${formatCost(result)}`;
 }
 

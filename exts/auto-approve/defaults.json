@@ -12,10 +12,8 @@
     { "tool": "session_todos", "description": "Transient session todos" },
     { "tool": "subagent", "description": "Delegate to isolated, supervised agents" },
     { "tool": "subagent_continue", "description": "Assign related work to an idle subagent" },
-    { "tool": "subagent_reply", "description": "Answer a waiting subagent" },
     { "tool": "subagent_status", "description": "Inspect subagent runs" },
-    { "tool": "subagent_cancel", "description": "Cancel subagent runs" },
-    { "tool": "ask_supervisor", "description": "Child subagent asks the parent for guidance" }
+    { "tool": "subagent_cancel", "description": "Cancel subagent runs" }
   ],
   "deny": [],
   "context": [

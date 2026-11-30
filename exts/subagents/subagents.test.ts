@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { initTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type AutoApproveStat, FAST_MODE_STATE_CHANNEL, SUBAGENT_RUN_ID_ENV, SUBAGENT_TOKEN_ENV, SUBAGENT_PROTOCOL_ENV, SUBAGENT_HANDSHAKE_COMMAND, protocolAck } from "../shared/subagent-protocol.ts";
+import { type AutoApproveStat, FAST_MODE_STATE_CHANNEL, SUBAGENT_RUN_ID_ENV, SUBAGENT_TOKEN_ENV, SUBAGENT_PROTOCOL_ENV, SUBAGENT_PROTOCOL_VERSION, SUBAGENT_HANDSHAKE_COMMAND, protocolAck } from "../shared/subagent-protocol.ts";
 import {
 	discoverNamedAgents,
 	formatNamedAgentCatalog,
@@ -21,7 +21,6 @@ import {
 	formatCost,
 	formatDuration,
 	formatExpandedMetadata,
-	formatResultHeading,
 	formatRunStatus,
 } from "./status.ts";
 
@@ -90,6 +89,7 @@ async function errorMessage(promise: Promise<unknown>): Promise<string> {
 	}
 }
 
+const protocolVersion = String(SUBAGENT_PROTOCOL_VERSION);
 const childEnvKeys = [SUBAGENT_RUN_ID_ENV, SUBAGENT_TOKEN_ENV, SUBAGENT_PROTOCOL_ENV];
 const savedChildEnv = childEnvKeys.map((key) => process.env[key]);
 try {
@@ -112,15 +112,15 @@ try {
 	);
 	try {
 		const message = await errorMessage(legacyChild.start([]));
-		check("legacy parent receives a failed exit with reload guidance", message.includes("code=1") && message.includes("parent=legacy, child=1") && message.includes("/reload"));
+		check("legacy parent receives a failed exit with reload guidance", message.includes("code=1") && message.includes(`parent=legacy, child=${protocolVersion}`) && message.includes("/reload"));
 	} finally {
 		await legacyChild.stop();
 	}
-	process.env[SUBAGENT_PROTOCOL_ENV] = "1";
+	process.env[SUBAGENT_PROTOCOL_ENV] = protocolVersion;
 	handlers.get("session_start")({}, ctx);
-	await commands.get(SUBAGENT_HANDSHAKE_COMMAND).handler("test-token 1", ctx);
-	check("matching child acknowledges the loaded protocol", notices.at(-1) === protocolAck("test-token", "1"));
-	check("handshake rejects a different token", (await errorMessage(commands.get(SUBAGENT_HANDSHAKE_COMMAND).handler("wrong-token 1", ctx))).includes("Invalid subagent handshake"));
+	await commands.get(SUBAGENT_HANDSHAKE_COMMAND).handler(`test-token ${protocolVersion}`, ctx);
+	check("matching child acknowledges the loaded protocol", notices.at(-1) === protocolAck("test-token", protocolVersion));
+	check("handshake rejects a different token", (await errorMessage(commands.get(SUBAGENT_HANDSHAKE_COMMAND).handler(`wrong-token ${protocolVersion}`, ctx))).includes("Invalid subagent handshake"));
 } finally {
 	childEnvKeys.forEach((key, index) => {
 		if (savedChildEnv[index] === undefined) delete process.env[key];
@@ -268,47 +268,30 @@ try {
 		check("general delegation needs no named definitions", emptyGeneral.details.results[0]?.agent === "general" && emptyGeneral.details.results[0]?.output === "done");
 
 		initTheme("dark", false);
-		const displayEntries: any[] = [];
-		const displayRuntime = register(displayEntries);
-		displayRuntime.beginSession(ctx as unknown as ExtensionContext);
-		const displaySpawn = displayRuntime.tools.get("subagent");
-		const displayReply = displayRuntime.tools.get("subagent_reply");
-		const waitingDisplay = await displaySpawn.execute("display-wait", { tasks: [{ task: "ask" }, { task: "ask" }] }, undefined, undefined, ctx);
-		const displayId = waitingDisplay.details.results[0].id;
 		const displayTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
-		let invalidations = 0;
-		const renderContext = { toolCallId: "display-wait", invalidate: () => { invalidations++; }, cwd: ctx.cwd };
-		const renderDisplay = (tool = displaySpawn, result = waitingDisplay, context = renderContext, expanded = false) =>
-			tool.renderResult(result, { expanded, isPartial: false }, displayTheme, context).render(240).join("\n");
+		const renderDisplay = (tool: any, result: any, cwd = ctx.cwd, expanded = false) =>
+			tool.renderResult(result, { expanded }, displayTheme, { cwd }).render(240).join("\n");
 		const differentCwd = join(testDir, "fixtures");
-		const mixedCwdDisplay = { ...waitingDisplay, details: { ...waitingDisplay.details, results: [
-			waitingDisplay.details.results[0], { ...waitingDisplay.details.results[1], cwd: differentCwd },
+		const mixedCwdDisplay = { ...mixed, details: { ...mixed.details, results: [
+			mixed.details.results[0], { ...mixed.details.results[1], cwd: differentCwd },
 		] } };
-		check("live spawn, continuation, and reply displays identify only a different cwd", [displaySpawn, displayRuntime.tools.get("subagent_continue"), displayReply].every((tool) => {
-			const text = tool.renderResult(mixedCwdDisplay, { expanded: false, isPartial: true }, displayTheme, renderContext).render(240).join("\n");
-			return text.includes(`\n  cwd: ${differentCwd}`) && text.split("cwd:").length === 2 && !renderDisplay(tool).includes("cwd:");
+		check("spawn and continuation displays identify only a different cwd", [spawn, tools.get("subagent_continue")].every((tool) => {
+			const text = renderDisplay(tool, mixedCwdDisplay);
+			return text.includes(`\n  cwd: ${differentCwd}`) && text.split("cwd:").length === 2 && !renderDisplay(tool, mixed).includes("cwd:");
 		}));
 		const parentCwdAlias = join(agentDir, "display-cwd");
 		await symlink(ctx.cwd, parentCwdAlias);
-		check("parent cwd aliases do not add directory labels", !renderDisplay(displaySpawn, waitingDisplay, { ...renderContext, cwd: parentCwdAlias }).includes("cwd:"));
-		check("unavailable parent cwd preserves the result display", renderDisplay(displaySpawn, mixedCwdDisplay, { ...renderContext, cwd: join(agentDir, "missing-cwd") }).includes(`cwd: ${differentCwd}`));
-		check("unanswered widget requests supervisor input", renderDisplay().includes("Supervisor reply required"));
-		await errorMessage(displayReply.execute("wrong", { id: "unknown", answer: "two" }, undefined, undefined, ctx));
-		check("rejected reply leaves the original widget waiting", invalidations === 0 && !renderDisplay().includes("supervisor replied;"));
-		let acceptedDisplay = "";
-		await displayReply.execute("display-reply", { id: displayId, answer: "two" }, undefined, () => { acceptedDisplay = renderDisplay(); }, ctx);
-		const displayed = renderDisplay();
-		check("accepted reply invalidates and updates the original widget", invalidations === 1 && acceptedDisplay.includes("supervisor replied; continued in subagent_reply"));
-		check("batch widget preserves usage and another unanswered question", displayed.includes("Supervisor reply required") && displayed.includes(`$${waitingDisplay.details.results[0].usage.cost.total.toFixed(3)}`) && displayed.includes("waiting for supervisor"));
-		const repeatedQuestion = await displayRuntime.tools.get("subagent_continue").execute("display-again", { id: displayId, task: "ask again" }, undefined, undefined, ctx);
-		check("a later question has its own waiting widget", renderDisplay(displayRuntime.tools.get("subagent_continue"), repeatedQuestion, { ...renderContext, toolCallId: "display-again" }).includes("Supervisor reply required") && renderDisplay().includes("supervisor replied;"));
-		await displayReply.execute("display-second-reply", { id: waitingDisplay.details.results[1].id, answer: "one" }, undefined, undefined, ctx);
-		check("fully answered widget removes the warning in both views", !renderDisplay().includes("Supervisor reply required") && !renderDisplay(displaySpawn, waitingDisplay, renderContext, true).includes("Use subagent_reply") && renderDisplay(displaySpawn, waitingDisplay, renderContext, true).includes("supervisor replied"));
-		check("display changes leave the tool result snapshot untouched", waitingDisplay.details.results.every((item: { status: string }) => item.status === "waiting") && waitingDisplay.content[0].text.includes("Use subagent_reply"));
-		await displayRuntime.shutdown();
-		const restoredDisplay = register(displayEntries);
-		restoredDisplay.beginSession(ctx as unknown as ExtensionContext);
-		check("answered widget survives runtime restoration", renderDisplay(restoredDisplay.tools.get("subagent")).includes("supervisor replied; continued in subagent_reply"));
+		check("parent cwd aliases do not add directory labels", !renderDisplay(spawn, mixed, parentCwdAlias).includes("cwd:"));
+		check("unavailable parent cwd preserves the result display", renderDisplay(spawn, mixedCwdDisplay, join(agentDir, "missing-cwd")).includes(`cwd: ${differentCwd}`));
+
+		const blocker = await spawn.execute("blocker", { task: "ask" }, undefined, undefined, ctx);
+		const [blocked] = blocker.details.results;
+		const question = "Blocked: Which option, one or two?";
+		check("blocking question returns as ordinary idle output", blocked.status === "idle" && blocker.content[0].text.includes(question) && renderDisplay(spawn, blocker, ctx.cwd, true).includes(question));
+		const answerTask = "recall: Use option two and continue";
+		const answered = await tools.get("subagent_continue").execute("answer", { id: blocked.id, task: answerTask }, undefined, undefined, ctx);
+		const answerHistory = JSON.parse(answered.details.results[0].output).history;
+		check("continuation gives the same child the answer and its prior question", answered.details.results[0].id === blocked.id && answerHistory[1].text === question && answerHistory[2].text === `Task: ${answerTask}`);
 
 		const fastNotices: string[] = [];
 		const fastCtx = { ...ctx, ui: { ...ctx.ui, notify: (message: string) => fastNotices.push(message) } };
@@ -322,14 +305,6 @@ try {
 		const fastFollowup = await fastRuntime.tools.get("subagent_continue").execute("fast-off", { id: fastId, task: "recall Fast off" }, undefined, undefined, fastCtx);
 		const fastFollowupInfo = JSON.parse(fastFollowup.details.results[0].output);
 		check("Fast preference inherits at launch and clears on live continuation", fastLaunchInfo.fastEnabled === true && fastFollowupInfo.fastEnabled === false && fastLaunchInfo.pid === fastFollowupInfo.pid);
-		fastRuntime.setFastMode(true);
-		fastRuntime.setMode("manual");
-		await fastRuntime.tools.get("subagent_continue").execute("fast-question", { id: fastId, task: "ask fast" }, undefined, undefined, fastCtx);
-		fastRuntime.setFastMode(false);
-		fastRuntime.setMode("yolo");
-		const fastReply = await fastRuntime.tools.get("subagent_reply").execute("fast-reply", { id: fastId, answer: "two" }, undefined, undefined, fastCtx);
-		const fastReplyInfo = JSON.parse(fastReply.details.results[0].output);
-		check("supervisor reply clears Fast before answering without resetting approval mode", fastReplyInfo.answer === "two" && fastReplyInfo.fastEnabled === false && fastReplyInfo.mode === "manual" && fastReplyInfo.fastUpdates.join(",") === "true,false,true,false");
 		check("Fast acknowledgements stay internal", fastNotices.length === 0);
 
 		const entries: any[] = [];
@@ -372,15 +347,24 @@ try {
 		runtime.beginSession(ctx as unknown as ExtensionContext);
 		const missing = await runtime.tools.get("subagent_continue").execute("missing", { id: staleId, task: "do not rerun" }, undefined, undefined, ctx);
 		check("missing child sessions fail instead of starting fresh", missing.details.results[0].status === "failed" && missing.details.results[0].error.includes("Saved session") && !existsSync(state.sessionDir));
-		const waitingTask = await runtime.tools.get("subagent").execute("waiting", { task: "ask again" }, undefined, undefined, ctx);
-		const waitingId = waitingTask.details.results[0].id;
+		const legacy = entries.at(-1).data.runs.find((run: any) => run.snapshot.id === persistentId);
+		Object.assign(legacy.snapshot, { status: "waiting", question: { question: "Which option?" }, output: undefined });
+		legacy.task.tools = ["ask_supervisor"];
+		legacy.task.systemPrompt = [
+			"You are a subagent supervised by a parent coding agent. Complete only the delegated task and report a concise, concrete result.",
+			"Work autonomously when the answer follows from the task or repository. Use ask_supervisor when you are blocked by missing context.",
+			"You cannot spawn subagents. Follow all global and repository instructions loaded by Pi.",
+			"Named agent instructions.",
+		].join("\n\n");
 		await runtime.shutdown();
 		runtime = register(entries);
 		runtime.beginSession(ctx as unknown as ExtensionContext);
-		const interrupted = await runtime.tools.get("subagent_status").execute("status", { id: waitingId });
-		check("restored questions require explicit continuation", interrupted.details.results[0].status === "idle" && interrupted.details.results[0].phase.includes("interrupted") && interrupted.details.results[0].question.question === "Which option?" && (await errorMessage(runtime.tools.get("subagent_reply").execute("reply", { id: waitingId, answer: "two" }, undefined, undefined, ctx))).includes("not waiting"));
-		const recovered = await runtime.tools.get("subagent_continue").execute("recover", { id: waitingId, task: "recall recovery" }, undefined, undefined, ctx);
-		check("interrupted questions retain context without automatic replay", recovered.details.results[0].status === "idle" && recovered.details.results[0].question === undefined && JSON.parse(recovered.details.results[0].output).history[0].text === "Task: ask again");
+		const migrated = await runtime.tools.get("subagent_status").execute("status", { id: persistentId });
+		check("saved supervisor questions remain available as idle output", migrated.details.results[0].status === "idle" && migrated.content[0].text.includes("Blocked: Which option?"));
+		const recovered = await runtime.tools.get("subagent_continue").execute("recover", { id: persistentId, task: "recall recovery" }, undefined, undefined, ctx);
+		const { args, history } = JSON.parse(recovered.details.results[0].output);
+		const prompt = await readFile(args[args.indexOf("--append-system-prompt") + 1], "utf8");
+		check("legacy children reopen with prior context, current guidance, and an empty tool allowlist", history[0].text === "Task: recall persistent" && !args.includes("--tools") && args.includes("--no-tools") && prompt === `${initialPrompt}\n\nNamed agent instructions.`);
 		check("restoration rejects incompatible registry versions", (await errorMessage(Promise.resolve().then(() => restoreSubagents([{ type: "custom", customType: SUBAGENT_STATE_ENTRY, data: { version: 999, runs: [] } }] as any)))).includes("unsupported"));
 		const saveErrors: string[] = [];
 		const failingRuntime = register();
@@ -401,7 +385,7 @@ try {
 	check("reviewer inherits parent model", reviewer.model === "parent/model" && reviewer.thinkingLevel === "high");
 	check(
 		"inspection agent tools exclude file-mutating built-ins",
-		reviewer.tools?.join(",") === "read,bash,grep,find,ls,ask_supervisor",
+		reviewer.tools?.join(",") === "read,bash,grep,find,ls",
 	);
 	const unrestricted = resolveSubagentTask(
 		{ task: "implement", agent: "implementer" },
@@ -414,7 +398,7 @@ try {
 		{ cwd: process.cwd(), model: "parent/model", thinkingLevel: "high" },
 		[{ name: "implementer", description: "Implement changes", systemPrompt: "Work", tools: ["read", "edit", "write"], filePath: "/agents/implementer.md" }],
 	);
-	check("named agents can opt into file-mutating tools", editable.tools?.join(",") === "read,edit,write,ask_supervisor");
+	check("named agents can opt into file-mutating tools", editable.tools?.join(",") === "read,edit,write");
 	const override = resolveSubagentTask(
 		{ task: "work", model: "other/model", thinkingLevel: "low" },
 		{ cwd: process.cwd(), model: "parent/model", thinkingLevel: "high" },
@@ -454,13 +438,13 @@ try {
 		{ cwd: process.cwd() },
 		discovery.agents,
 	);
-	check("MCP grant maps to tool_search", mcpReader.tools?.join(",") === "read,tool_search,ask_supervisor");
+	check("MCP grant maps to tool_search", mcpReader.tools?.join(",") === "read,tool_search");
 	for (const launchTask of [task("recall general"), { ...reviewer, task: "recall reviewer" }, { ...unrestricted, task: "recall unrestricted" }, mcpReader]) {
 		const manager = makeManager();
 		const [result] = await manager.start([launchTask], process.cwd(), context());
 		const { args } = JSON.parse(result.output!);
 		const enabled = launchTask === mcpReader;
-		check(`MCP launch policy for ${launchTask.agent}`, args.includes("--no-mcp") === !enabled && (!enabled || args[args.indexOf("--tools") + 1] === "read,tool_search,ask_supervisor"));
+		check(`MCP launch policy for ${launchTask.agent}`, args.includes("--no-mcp") === !enabled && (!enabled || args[args.indexOf("--tools") + 1] === "read,tool_search"));
 		await manager.cancel();
 	}
 
@@ -498,24 +482,19 @@ try {
 	check("task reporting resets without changing earlier snapshots", secondTask.usage.totalTokens === 18 && secondTask.totalUsage.totalTokens === 36 && firstTask.totalUsage.totalTokens === 18 && secondTask.activity.every((entry) => entry.at >= secondTask.startedAt));
 	check("follow-up context usage is not accumulated or reset with task usage", secondTask.contextUsage?.tokens === 60_000 && firstTask.contextUsage?.tokens === 60_000);
 	check("follow-up usage is accounted once", reusable.consumeUsage([firstTask.id]).totalTokens === 18 && reusable.consumeUsage([firstTask.id]).totalTokens === 0);
-	const wrongReply = await errorMessage(reusable.reply(firstTask.id, "invalid", context()));
 	const unknownContinue = await errorMessage(reusable.continue("missing", "work", () => "manual", context()));
-	check("idle reply and unknown continuation fail clearly", wrongReply.includes("not waiting") && unknownContinue.includes("Unknown subagent"));
+	check("unknown continuation fails clearly", unknownContinue.includes("Unknown subagent"));
 
-	const followupQuestion = await reusable.continue(firstTask.id, "ask again", () => "auto", context());
-	check("waiting child is live without a count change", reusable.liveCount() === 1 && liveCounts.join(",") === "1");
-	check("follow-up can pause for supervision without stale output", followupQuestion.status === "waiting" && followupQuestion.question?.question === "Which option?" && followupQuestion.output === undefined);
-	const waitingContinue = await errorMessage(reusable.continue(firstTask.id, "wrong", () => "auto", context()));
-	const followupAnswer = await reusable.reply(firstTask.id, "two", context());
-	check("waiting agent accepts only a reply within the same task", waitingContinue.includes("while waiting") && followupAnswer.status === "idle" && followupAnswer.taskNumber === 3 && followupAnswer.output === "answer: two" && followupAnswer.usage.totalTokens === 36);
 	let followupApprovals = 0;
 	const followupApproval = await reusable.continue(firstTask.id, "approval again", () => "manual", context({ select: async () => { followupApprovals++; return "Deny"; } }));
 	check("follow-up approvals use fresh parent UI", followupApprovals === 1 && followupApproval.status === "idle" && followupApproval.output === "user decision: Deny");
 
-	const afterCompaction = await reusable.continue(firstTask.id, "compact", () => "manual", context());
-	const compacted = await reusable.reply(firstTask.id, "resume", context());
+	let contextCleared = false;
+	const compacted = await reusable.continue(firstTask.id, "compact", () => "manual", context(), ([update]) => {
+		if (update.phase === "finishing compaction" && update.contextUsage?.tokens === null && update.contextUsage.percent === null) contextCleared = true;
+	});
 	check("task usage includes context compaction", compacted.usage.totalTokens === 36 && compacted.activity.some((entry) => entry.message === "compacting context"));
-	check("compaction clears the context estimate until a fresh response", afterCompaction.contextUsage?.tokens === null && afterCompaction.contextUsage.percent === null && compacted.contextUsage?.tokens === 20_000 && compacted.contextUsage?.percent === 10);
+	check("compaction clears the context estimate until a fresh response", contextCleared && compacted.contextUsage?.tokens === 20_000 && compacted.contextUsage.percent === 10);
 	const unavailableContext = await reusable.continue(firstTask.id, "no context stats", () => "manual", context());
 	check("unavailable context stats do not fail the task", unavailableContext.status === "idle" && unavailableContext.contextUsage === undefined);
 
@@ -633,27 +612,15 @@ try {
 	} }));
 	check("Fast getter observes changes during launch preparation", JSON.parse(lateFast.output!).fastEnabled === false);
 
-	const failedFastReply = fastManager("normal", () => true);
-	const [unacknowledgedQuestion] = await failedFastReply.start([task("ask fast no fast ack")], process.cwd(), context());
-	const unacknowledgedReply = await failedFastReply.reply(unacknowledgedQuestion.id, "must not be delivered", context());
-	check("missing Fast acknowledgement cannot release a supervisor answer", unacknowledgedReply.status === "failed" && unacknowledgedReply.failureKind === "protocol" && unacknowledgedReply.output === undefined && unacknowledgedReply.usage.totalTokens === unacknowledgedQuestion.usage.totalTokens);
-
-	const fastReplyRace = fastManager("normal", () => true);
-	const [slowFastQuestion] = await fastReplyRace.start([task("ask fast slow fast")], process.cwd(), context());
-	const replyAbort = new AbortController();
-	const pendingFastReply = fastReplyRace.reply(slowFastQuestion.id, "must not be delivered", context({ notify: (message) => {
-		if (message.includes("updating Fast preference")) replyAbort.abort();
-	} }), undefined, replyAbort.signal);
-	const duplicateFastReply = await errorMessage(fastReplyRace.reply(slowFastQuestion.id, "duplicate", context()));
-	const cancelledFastReply = await pendingFastReply;
-	check("Fast synchronization reserves a reply and preserves its cancellation hooks", duplicateFastReply.includes("not waiting") && cancelledFastReply.status === "cancelled" && cancelledFastReply.output === undefined && cancelledFastReply.usage.totalTokens === slowFastQuestion.usage.totalTokens);
-	const afterReplyCancellation = await fastReplyRace.continue(slowFastQuestion.id, "recall after cancelled reply", () => "manual", context());
-	check("cancelled Fast reply cannot answer a replacement process", afterReplyCancellation.status === "idle" && JSON.parse(afterReplyCancellation.output!).history.every((entry: { role: string }) => entry.role !== "assistant"));
+	const failedFastContinuation = fastManager("normal", () => true);
+	const [readyForContinuation] = await failedFastContinuation.start([task("no fast ack")], process.cwd(), context());
+	const unacknowledged = await failedFastContinuation.continue(readyForContinuation.id, "must not run", () => "manual", context());
+	check("missing Fast acknowledgement blocks a follow-up before model execution", unacknowledged.status === "failed" && unacknowledged.failureKind === "protocol" && unacknowledged.output === undefined && unacknowledged.usage.totalTokens === 0);
 
 	const missingPolicy = makeManager();
 	const previousProtocol = process.env.FAKE_PROTOCOL;
 	try {
-		for (const [version, diagnostic] of [["legacy", "parent=1, child=legacy"], ["2", "parent=1, child=2"], ["no-ack", "not acknowledged"]]) {
+		for (const [version, diagnostic] of [["legacy", `parent=${protocolVersion}, child=legacy`], ["1", `parent=${protocolVersion}, child=1`], ["no-ack", "not acknowledged"]]) {
 			process.env.FAKE_PROTOCOL = version;
 			const [result] = await makeManager().start([task("must not run")], process.cwd(), context());
 			check(`protocol ${version} fails before model execution`, result.status === "failed" && !!result.error?.includes(diagnostic) && result.usage.totalTokens === 0 && result.output === undefined);
@@ -665,9 +632,9 @@ try {
 		await original.shutdown();
 		const restored = makeManager();
 		restored.restore(state);
-		process.env.FAKE_PROTOCOL = "2";
+		process.env.FAKE_PROTOCOL = "1";
 		const result = await restored.continue(retained.id, "must not run", () => "auto", context());
-		check("provider recovery repeats the protocol handshake and fails closed", result.status === "failed" && result.failureKind === "protocol" && !result.recoverable && !!result.error?.includes("parent=1, child=2") && result.usage.totalTokens === 0 && (await errorMessage(restored.continue(retained.id, "wrong", () => "manual", context()))).includes("while failed"));
+		check("provider recovery repeats the protocol handshake and fails closed", result.status === "failed" && result.failureKind === "protocol" && !result.recoverable && !!result.error?.includes(`parent=${protocolVersion}, child=1`) && result.usage.totalTokens === 0 && (await errorMessage(restored.continue(retained.id, "wrong", () => "manual", context()))).includes("while failed"));
 	} finally {
 		if (previousProtocol === undefined) delete process.env.FAKE_PROTOCOL;
 		else process.env.FAKE_PROTOCOL = previousProtocol;
@@ -1001,31 +968,6 @@ try {
 		await rm(swapRoot, { recursive: true, force: true });
 	}
 
-	const supervisedStats: AutoApproveStat[] = [];
-	const supervised = makeManager((stat) => supervisedStats.push(stat));
-	let supervisorUiCalls = 0;
-	const waiting = await supervised.start(
-		[task("ask")],
-		process.cwd(),
-		context({ select: async () => { supervisorUiCalls++; return "Approve once"; } }),
-	);
-	check("supervisor question pauses the child", waiting[0]?.status === "waiting");
-	check("supervisor question is structured", waiting[0]?.question?.question === "Which option?");
-	check("supervisor question does not open user approval UI", supervisorUiCalls === 0);
-	check("stats before a supervisor checkpoint are forwarded", supervisedStats.join(",") === "evaluatorAllows");
-	const resumed = await supervised.reply(waiting[0].id, "two", context());
-	check("reply resumes existing child", resumed.status === "idle" && resumed.output === "answer: two");
-	check("reply does not replay forwarded stats", supervisedStats.join(",") === "evaluatorAllows");
-	check(
-		"reply status includes cost accumulated across checkpoints",
-		resumed.usage.cost.total === 0.066 && formatRunStatus(resumed).includes("$0.066"),
-	);
-	check(
-		"result headings include cost at each checkpoint",
-		formatResultHeading(waiting[0]).endsWith("waiting for supervisor · $0.033") &&
-			formatResultHeading(resumed).endsWith("idle · $0.066"),
-	);
-
 	const approvalStats: AutoApproveStat[] = [];
 	const approvals = makeManager((stat) => approvalStats.push(stat));
 	let approvalTitle = "";
@@ -1048,9 +990,8 @@ try {
 		"approval UI identifies the subagent and cwd",
 		approvalTitle.includes("approval required") && approvalTitle.includes(approved[0].id) && approvalTitle.includes(process.cwd()),
 	);
-	check("approval request never becomes a supervisor checkpoint", approved[0]?.status === "idle");
-	check("approval wait is visible without exposing it to the supervisor", approved[0]?.activity.some((entry) => entry.message === "waiting for user approval"));
-	check("user approval response returns only to child", approved[0]?.output === "user decision: Approve once");
+	check("approval wait is visible in progress", approved[0]?.activity.some((entry) => entry.message === "waiting for user approval"));
+	check("child completes after user approval", approved[0]?.status === "idle" && approved[0]?.output === "user decision: Approve once");
 	check(
 		"approval stats are forwarded without user notifications",
 		approvalStats.join(",") === "softRejections,escalations,humanApprovals" && approvalNotices === 0,
@@ -1146,7 +1087,7 @@ try {
 		context({ select: async () => { otherGateCalls++; return "Deny"; } }),
 	);
 	check("unmarked extension dialogs also go directly to user UI", otherGateCalls === 1);
-	check("unmarked command approval is not a supervisor checkpoint", otherGateResult[0]?.status === "idle");
+	check("child completes after an unmarked dialog", otherGateResult[0]?.status === "idle");
 
 	const headless = makeManager();
 	const denied = await headless.start([task("approval")], process.cwd(), context({ hasUI: false }));

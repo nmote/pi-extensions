@@ -7,7 +7,6 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getAgentDir, SessionManager, type ContextUsage, type ExtensionContext, type RpcExtensionUIRequest } from "@earendil-works/pi-coding-agent";
 import {
 	type AutoApproveStat,
-	isQuestionTitle,
 	parseApprovalTitle,
 	parseAutoApproveStat,
 	SUBAGENT_TASK_COMMAND,
@@ -41,7 +40,7 @@ const SESSION_ENV_VARS = new Set([
 ]);
 
 // Completed is retained for historical tool results.
-export type SubagentStatus = "starting" | "running" | "waiting" | "idle" | "completed" | "failed" | "cancelled";
+export type SubagentStatus = "starting" | "running" | "idle" | "completed" | "failed" | "cancelled";
 export type FailureKind = "provider" | "aborted" | "process" | "protocol" | "policy";
 
 class SubagentFailure extends Error {
@@ -70,12 +69,6 @@ export interface UsageTotals {
 	};
 }
 
-export interface SupervisorQuestion {
-	question: string;
-	context?: string;
-	options?: string[];
-}
-
 export interface SubagentSnapshot {
 	id: string;
 	agent: string;
@@ -89,7 +82,6 @@ export interface SubagentSnapshot {
 	startedAt: number;
 	taskEndedAt?: number;
 	updatedAt: number;
-	question?: SupervisorQuestion;
 	output?: string;
 	error?: string;
 	failureKind?: FailureKind;
@@ -105,11 +97,6 @@ export interface SubagentSnapshot {
 interface OperationHooks {
 	ctx: ExtensionContext;
 	onUpdate?: () => void;
-}
-
-interface PendingQuestion {
-	requestId: string;
-	question: SupervisorQuestion;
 }
 
 function emptyUsage(): UsageTotals {
@@ -201,23 +188,6 @@ async function verifyCanonicalDirectories(paths: string[], base: string): Promis
 	}));
 }
 
-function parseQuestion(prefill: unknown): SupervisorQuestion {
-	if (typeof prefill !== "string") return { question: "Subagent requested guidance without a question." };
-	try {
-		const value = JSON.parse(prefill) as Record<string, unknown>;
-		const question = typeof value.question === "string" ? value.question.trim() : "";
-		return {
-			question: question || "Subagent requested guidance without a question.",
-			context: typeof value.context === "string" && value.context.trim() ? value.context.trim() : undefined,
-			options: Array.isArray(value.options)
-				? value.options.filter((option): option is string => typeof option === "string" && option.trim().length > 0)
-				: undefined,
-		};
-	} catch {
-		return { question: prefill };
-	}
-}
-
 function isDialogRequest(request: RpcExtensionUIRequest): boolean {
 	return request.method === "select" || request.method === "confirm" || request.method === "input" || request.method === "editor";
 }
@@ -249,12 +219,10 @@ class SubagentRun {
 	private suspending = false;
 	private uiLifetime = new AbortController();
 	private cleanup = Promise.resolve();
-	private restoredQuestion?: SupervisorQuestion;
 	private readonly sessionId: string = randomUUID();
 	private readonly sessionDir = join(getAgentDir(), "subagents", this.sessionId);
 	private promptDir?: string;
 	private hooks?: OperationHooks;
-	private pendingQuestion?: PendingQuestion;
 	private expectedProtocolAck?: string;
 	private childProtocolVersion?: string;
 	private expectedPolicyAck?: string;
@@ -314,9 +282,7 @@ class SubagentRun {
 			this.status = state.snapshot.status;
 			this.phase = state.snapshot.phase;
 			this.activity.splice(0, this.activity.length, ...structuredClone(state.snapshot.activity));
-			if (["starting", "running", "waiting"].includes(this.status)) {
-				// A session restores messages, not an outstanding ask_supervisor RPC execution.
-				this.restoredQuestion = state.snapshot.question;
+			if (this.status === "starting" || this.status === "running") {
 				this.status = "idle";
 				this.taskEndedAt ??= this.updatedAt;
 				this.setPhase("interrupted; continue explicitly to recover");
@@ -403,7 +369,6 @@ class SubagentRun {
 			startedAt: this.startedAt,
 			taskEndedAt: this.taskEndedAt,
 			updatedAt: this.updatedAt,
-			question: this.pendingQuestion?.question ?? this.restoredQuestion,
 			output: this.output,
 			error: this.error,
 			failureKind: this.failureKind,
@@ -475,7 +440,6 @@ class SubagentRun {
 		this.error = undefined;
 		this.failureKind = undefined;
 		this.lastAssistant = undefined;
-		this.restoredQuestion = undefined;
 		this.activity.length = 0;
 		this.usage = emptyUsage();
 		this.setPhase("preparing follow-up task");
@@ -487,7 +451,6 @@ class SubagentRun {
 				await this.cleanup;
 				if (!this.isRunning()) return checkpoint;
 				this.uiLifetime = new AbortController();
-				this.pendingQuestion = undefined;
 				this.expectedProtocolAck = undefined;
 				this.childProtocolVersion = undefined;
 				this.expectedPolicyAck = undefined;
@@ -526,30 +489,6 @@ class SubagentRun {
 				? `Task: ${task}\n\n[Previous attempt was interrupted (error: ${this.sanitizeErrorForPrompt(this.previousFailure?.message ?? this.error ?? "unknown")}). Inspect existing state before repeating consequential actions that may have side effects.]`
 				: `Task: ${task}`;
 			await rpc.send({ type: "prompt", message: taskMessage });
-		} catch (error) {
-			this.fail(error instanceof Error ? error.message : String(error), error instanceof SubagentFailure ? error.kind : "process");
-		}
-		return checkpoint;
-	}
-
-	async reply(answer: string, hooks: OperationHooks): Promise<SubagentSnapshot> {
-		if (this.status !== "waiting" || this.preparingTask || !this.pendingQuestion || !this.rpc) {
-			throw new Error(`Subagent ${this.id} is not waiting for a supervisor reply`);
-		}
-		const rpc = this.rpc;
-		const requestId = this.pendingQuestion.requestId;
-		const checkpoint = this.armCheckpoint();
-		this.hooks = hooks;
-		this.preparingTask = true;
-		try {
-			await this.syncFastPreference();
-			if (this.isStopped() || this.rpc !== rpc) return checkpoint;
-			this.preparingTask = false;
-			rpc.sendUiResponse({ type: "extension_ui_response", id: requestId, value: answer });
-			this.pendingQuestion = undefined;
-			this.setStatus("running");
-			this.setPhase("resuming with supervisor answer");
-			this.emitUpdate();
 		} catch (error) {
 			this.fail(error instanceof Error ? error.message : String(error), error instanceof SubagentFailure ? error.kind : "process");
 		}
@@ -655,8 +594,6 @@ class SubagentRun {
 			this.setStatus("cancelled");
 			this.error = "Cancelled by supervisor";
 			this.setPhase("cancelled");
-			this.pendingQuestion = undefined;
-			this.restoredQuestion = undefined;
 			const rpc = this.rpc;
 			this.rpc = undefined;
 			this.cleanup = this.cleanup.then(async () => {
@@ -708,7 +645,8 @@ class SubagentRun {
 		else args.push("--session-id", this.sessionId);
 		if (this.task.model) args.push("--model", this.task.model);
 		if (this.task.thinkingLevel) args.push("--thinking", this.task.thinkingLevel);
-		if (this.task.tools) args.push("--tools", this.task.tools.join(","));
+		if (this.task.tools?.length) args.push("--tools", this.task.tools.join(","));
+		else if (this.task.tools) args.push("--no-tools");
 		if (!this.task.tools?.includes("tool_search")) args.push("--no-mcp");
 		if (this.task.autoApproveMode) args.push("--auto", this.task.autoApproveMode);
 		if (this.promptDir) args.push("--append-system-prompt", join(this.promptDir, "prompt.md"));
@@ -812,23 +750,12 @@ class SubagentRun {
 				if (request.message === this.expectedFastAck) this.fastAcknowledged = true;
 				return;
 			}
-			if (request.method === "editor" && isQuestionTitle(request.title, this.token)) {
-				this.pendingQuestion = { requestId: request.id, question: parseQuestion(request.prefill) };
-				this.setStatus("waiting");
-				this.setPhase("waiting for supervisor");
-				this.emitUpdate();
-				this.settleCheckpoint();
-				return;
-			}
 
 			if (request.method === "input" && isGuidanceTitle(request.title, this.token)) {
 				await this.routeUi(this, request);
 				return;
 			}
 
-			// Only ask_supervisor's exact run-token marker may become model-visible.
-			// Every other blocking UI request, including every command approval,
-			// is handled directly by the parent user's UI.
 			if (isDialogRequest(request)) {
 				const approval = "title" in request && parseApprovalTitle(request.title, this.token) !== undefined;
 				this.setPhase(approval ? "waiting for user approval" : "waiting for user input");
@@ -1053,25 +980,6 @@ export class SubagentManager {
 		else signal?.addEventListener("abort", abort, { once: true });
 		try {
 			return await checkpoints;
-		} finally {
-			signal?.removeEventListener("abort", abort);
-		}
-	}
-
-	async reply(
-		id: string,
-		answer: string,
-		ctx: ExtensionContext,
-		onUpdate?: (snapshots: SubagentSnapshot[]) => void,
-		signal?: AbortSignal,
-	): Promise<SubagentSnapshot> {
-		const run = this.requireRun(id);
-		if (run.snapshot().status !== "waiting") throw new Error(`Subagent ${id} is not waiting for a supervisor reply`);
-		if (signal?.aborted) return run.cancel();
-		const abort = () => void run.cancel();
-		signal?.addEventListener("abort", abort, { once: true });
-		try {
-			return await run.reply(answer, { ctx, onUpdate: () => onUpdate?.([run.snapshot()]) });
 		} finally {
 			signal?.removeEventListener("abort", abort);
 		}

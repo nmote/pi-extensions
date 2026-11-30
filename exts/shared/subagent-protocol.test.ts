@@ -1,8 +1,6 @@
 import {
-	isQuestionTitle,
 	parseApprovalTitle,
 	parseAutoApproveStat,
-	questionTitle,
 	SUBAGENT_TOKEN_ENV,
 	tagApprovalTitle,
 	tagAutoApproveStat,
@@ -31,8 +29,6 @@ const taggedStat = tagAutoApproveStat("humanApprovals") ?? "";
 check("child stats carry the run token", parseAutoApproveStat(taggedStat, "secret") === "humanApprovals");
 check("wrong child cannot report another run's stats", parseAutoApproveStat(taggedStat, "other") === undefined);
 check("unknown stat names are rejected", parseAutoApproveStat(`${taggedStat}extra`, "secret") === undefined);
-check("supervisor questions require an exact marker", isQuestionTitle(questionTitle("secret"), "secret"));
-check("supervisor question suffixes are rejected", !isQuestionTitle(`${questionTitle("secret")}Approve?`, "secret"));
 
 if (priorToken === undefined) delete process.env[SUBAGENT_TOKEN_ENV];
 else process.env[SUBAGENT_TOKEN_ENV] = priorToken;

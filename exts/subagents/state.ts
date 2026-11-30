@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { ResolvedSubagentTask } from "./agents.ts";
+import { type ResolvedSubagentTask, upgradeSubagentTask } from "./agents.ts";
 import type { SubagentSnapshot, UsageTotals } from "./manager.ts";
 
 export const SUBAGENT_STATE_ENTRY = "subagents-state";
@@ -59,6 +59,24 @@ const schema = Type.Object({
 	})),
 });
 
+type SavedSnapshot = Omit<SubagentSnapshot, "status"> & {
+	status: SubagentSnapshot["status"] | "waiting";
+	question?: { question: string; context?: string; options?: string[] };
+};
+
+// Saved questions become ordinary output, not pending requests.
+export function upgradeSubagentSnapshot(snapshot: SavedSnapshot): SubagentSnapshot {
+	const { status, question } = snapshot;
+	if (status !== "waiting" && question === undefined) return snapshot as SubagentSnapshot;
+	const { question: _, ...rest } = snapshot;
+	const output = question
+		? [`Blocked: ${question.question}`, question.context, question.options?.join(" | "), rest.output].filter(Boolean).join("\n\n")
+		: rest.output;
+	return status === "waiting"
+		? { ...rest, output, status: "idle", phase: "asked supervisor", taskEndedAt: rest.taskEndedAt ?? rest.updatedAt }
+		: { ...rest, output, status };
+}
+
 export function subagentState(runs: PersistedSubagentRun[]) {
 	return { version: VERSION, runs };
 }
@@ -67,5 +85,6 @@ export function restoreSubagents(entries: readonly SessionEntry[]): PersistedSub
 	const entry = [...entries].reverse().find((entry) => entry.type === "custom" && entry.customType === SUBAGENT_STATE_ENTRY);
 	if (!entry || entry.type !== "custom") return [];
 	if (!Value.Check(schema, entry.data)) throw new Error("Invalid or unsupported saved subagent state");
-	return structuredClone((entry.data as { runs: PersistedSubagentRun[] }).runs);
+	const { runs } = structuredClone(entry.data) as { runs: Array<Omit<PersistedSubagentRun, "snapshot"> & { snapshot: SavedSnapshot }> };
+	return runs.map((run) => ({ ...run, snapshot: upgradeSubagentSnapshot(run.snapshot), task: upgradeSubagentTask(run.task) }));
 }

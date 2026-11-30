@@ -34,11 +34,23 @@ export interface NamedAgentDiscovery {
 	errors: string[];
 }
 
-const SUPERVISION_PROMPT = `You are a subagent supervised by a parent coding agent. Complete only the delegated task and report a concise, concrete result.
+const SUPERVISION_INTRO = "You are a subagent supervised by a parent coding agent. Complete only the delegated task and report a concise, concrete result.";
+const SUPERVISION_OUTRO = "You cannot spawn subagents. Follow all global and repository instructions loaded by Pi.";
+const SUPERVISION_PROMPT = `${SUPERVISION_INTRO}
 
-Work autonomously when the answer follows from the task or repository. Use ask_supervisor when you are blocked by missing context, need a consequential preference, or need the parent to coordinate with other work. Do not use ask_supervisor for routine choices. Never ask the supervisor to approve a tool call: attempt the call and let the policy extensions route any approval request directly to the user. Do not address questions directly to the user in normal assistant text; use ask_supervisor so your existing context can resume after the answer.
+Work autonomously when the answer follows from the task or repository. If you are blocked by missing context, a consequential choice, or coordination, end your turn with **Blocked:** followed by a concrete question for the parent and enough context to answer it. Never ask the parent to approve a tool call: attempt the call and let the policy extensions route any approval request directly to the user.
 
-You cannot spawn subagents. Follow all global and repository instructions loaded by Pi.`;
+${SUPERVISION_OUTRO}`;
+
+export function upgradeSubagentTask(task: ResolvedSubagentTask): ResolvedSubagentTask {
+	const [intro, instructions, outro, ...body] = task.systemPrompt.split("\n\n");
+	const legacyPrompt = intro === SUPERVISION_INTRO && outro === SUPERVISION_OUTRO && instructions.includes("Use ask_supervisor");
+	return {
+		...task,
+		systemPrompt: legacyPrompt ? [SUPERVISION_PROMPT, ...body].join("\n\n") : task.systemPrompt,
+		tools: task.tools?.filter((tool) => tool !== "ask_supervisor"),
+	};
+}
 
 export function discoverNamedAgents(): NamedAgentDiscovery {
 	const discovery = discoverConfiguredAgents();
@@ -87,6 +99,6 @@ export function resolveSubagentTask(
 		thinkingLevel: input.thinkingLevel ?? defaults.thinkingLevel,
 		autoApproveMode: defaults.autoApproveMode,
 		systemPrompt,
-		tools: definition?.tools === undefined ? undefined : [...definition.tools, "ask_supervisor"],
+		tools: definition?.tools,
 	};
 }

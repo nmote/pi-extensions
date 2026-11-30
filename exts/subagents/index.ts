@@ -25,7 +25,6 @@ import {
 	protocolAck,
 	protocolMismatch,
 	taskPolicyAck,
-	questionTitle,
 	SUBAGENT_RUN_ID_ENV,
 	SUBAGENT_TOKEN_ENV,
 } from "../shared/subagent-protocol.ts";
@@ -38,7 +37,7 @@ import {
 	type SubagentTaskInput,
 } from "./agents.ts";
 import { SubagentManager, type SubagentSnapshot, type UsageTotals } from "./manager.ts";
-import { restoreSubagents, SUBAGENT_STATE_ENTRY, subagentState } from "./state.ts";
+import { restoreSubagents, SUBAGENT_STATE_ENTRY, subagentState, upgradeSubagentSnapshot } from "./state.ts";
 import {
 	clearSubagentModel,
 	describeSubagentModelPolicy,
@@ -61,8 +60,6 @@ import {
 } from "./status.ts";
 
 const MAX_PARALLEL_TASKS = 8;
-const SUPERVISOR_REPLIED_ENTRY = "subagent-supervisor-replied";
-const REPLIED_PHASE = "supervisor replied; continued in subagent_reply";
 
 const TaskFields = {
 	task: Type.String({ minLength: 1, description: "Specific task to delegate" }),
@@ -88,12 +85,6 @@ const SpawnParams = Type.Object({
 	),
 });
 
-const SupervisorQuestionParams = Type.Object({
-	question: Type.String({ minLength: 1, description: "The concrete question blocking progress" }),
-	context: Type.Optional(Type.String({ description: "Brief context the supervisor needs to answer" })),
-	options: Type.Optional(Type.Array(Type.String(), { description: "Viable choices, when there are discrete options" })),
-});
-
 function usageIsEmpty(usage: UsageTotals): boolean {
 	return usage.totalTokens === 0 && usage.cost.total === 0;
 }
@@ -104,20 +95,10 @@ function truncateOutput(output: string): string {
 	return `${result.content}\n\n[Subagent output truncated to ${DEFAULT_MAX_LINES} lines / ${DEFAULT_MAX_BYTES} bytes.]`;
 }
 
-function questionText(result: SubagentSnapshot): string {
-	if (!result.question) return "Subagent requested supervisor input.";
-	const lines = [`Question: ${result.question.question}`];
-	if (result.question.context) lines.push(`Context: ${result.question.context}`);
-	if (result.question.options?.length) lines.push(`Options: ${result.question.options.join(" | ")}`);
-	return lines.join("\n");
-}
-
 function formatResult(result: SubagentSnapshot): string {
 	const total = result.totalUsage ?? result.usage;
 	const heading = `${formatResultHeading(result)}\n\nUsage: ${result.usage.totalTokens} tokens this task; ${total.totalTokens} tokens / $${total.cost.total.toFixed(3)} lifetime.`;
 	switch (result.status) {
-		case "waiting":
-			return `${heading}\n\n${questionText(result)}\n\nUse subagent_reply with id ${result.id} after deciding the answer.`;
 		case "idle":
 			return `${heading}\n\n${truncateOutput(result.output || "(no output)")}\n\nUse subagent_continue with id ${result.id} for related work, or subagent_cancel to end it.`;
 		case "completed":
@@ -135,52 +116,37 @@ function formatResults(results: SubagentSnapshot[]): string {
 	return results.map(formatResult).join("\n\n---\n\n");
 }
 
-function formatExpandedResult(result: SubagentSnapshot, replied = false): string {
-	const metadata = formatExpandedMetadata(replied ? { ...result, phase: REPLIED_PHASE, taskEndedAt: result.updatedAt } : result);
+function formatExpandedResult(result: SubagentSnapshot): string {
+	const metadata = formatExpandedMetadata(result);
 	const activity = formatActivity(result) || "(no activity yet)";
 	let outcome = "";
-	if (result.status === "waiting") outcome = `${questionText(result)}\n\n${replied ? REPLIED_PHASE : `Use subagent_reply with id ${result.id} after deciding the answer.`}`;
-	else if (result.status === "idle" || result.status === "completed") outcome = `#### Output\n\n${truncateOutput(result.output || "(no output)")}`;
+	if (result.status === "idle" || result.status === "completed") outcome = `#### Output\n\n${truncateOutput(result.output || "(no output)")}`;
 	else if (result.error) outcome = `#### Error\n\n${result.error}`;
-	return `### ${result.agent} (${result.id}) — ${replied ? "supervisor replied" : result.status}\n\n${metadata}\n\n#### Recent activity\n\n\`\`\`text\n${activity}\n\`\`\`${outcome ? `\n\n${outcome}` : ""}`;
-}
-
-function formatExpandedResults(results: SubagentSnapshot[], replied: ReadonlySet<string>): string {
-	if (results.length === 0) return "No subagents.";
-	return results.map((item) => formatExpandedResult(item, replied.has(item.id))).join("\n\n---\n\n");
+	return `### ${result.agent} (${result.id}) — ${result.status}\n\n${metadata}\n\n#### Recent activity\n\n\`\`\`text\n${activity}\n\`\`\`${outcome ? `\n\n${outcome}` : ""}`;
 }
 
 function renderSubagentResult(
 	result: AgentToolResult<SubagentDetails>,
 	{ expanded }: ToolRenderResultOptions,
 	theme: Theme,
-	parentCwd: string,
-	replied: ReadonlySet<string> = new Set(),
+	{ cwd: parentCwd }: { cwd: string },
 ): Component {
 	const details = result.details;
 	if (!details) return new Text(result.content[0]?.type === "text" ? result.content[0].text : "", 0, 0);
+	const results = details.results.map(upgradeSubagentSnapshot);
 	if (!expanded) {
 		try {
 			parentCwd = realpathSync(parentCwd);
 		} catch {
 			// Historical working directories may be unavailable.
 		}
-		let text = details.results.map((item) => {
-			const status = formatRunStatus(replied.has(item.id)
-				? { ...item, status: "idle", phase: REPLIED_PHASE, taskEndedAt: item.updatedAt }
-				: item);
-			return status + (item.cwd !== parentCwd ? theme.fg("dim", `\n  cwd: ${item.cwd}`) : "");
-		}).join("\n");
-		if (details.results.some((item) => item.status === "waiting" && !replied.has(item.id))) {
-			text += `\n${theme.fg("warning", "Supervisor reply required")}`;
-		}
+		const text = results.map((item) => formatRunStatus(item) + (item.cwd !== parentCwd ? theme.fg("dim", `\n  cwd: ${item.cwd}`) : "")).join("\n");
 		return new Text(text, 0, 0);
 	}
 	const container = new Container();
-	const progress = [progressText(details.results.filter((item) => !replied.has(item.id))), replied.size ? `${replied.size} supervisor replied` : ""].filter(Boolean).join(" · ");
-	container.addChild(new Text(theme.fg("toolTitle", theme.bold(`subagents · ${progress}`)), 0, 0));
+	container.addChild(new Text(theme.fg("toolTitle", theme.bold(`subagents · ${progressText(results)}`)), 0, 0));
 	container.addChild(new Spacer(1));
-	container.addChild(new Markdown(formatExpandedResults(details.results, replied), 0, 0, getMarkdownTheme()));
+	container.addChild(new Markdown(results.map(formatExpandedResult).join("\n\n---\n\n") || "No subagents.", 0, 0, getMarkdownTheme()));
 	return container;
 }
 
@@ -194,7 +160,6 @@ function formatStatusResults(results: SubagentSnapshot[]): string {
 				: "";
 			const details = [formatRunStatus(result), `  cwd: ${result.cwd}`];
 			if (result.sessionFile) details.push(`  session: ${result.sessionFile}`);
-			if (result.question) details.push(`  ${questionText(result).replace(/\n/g, "\n  ")}`);
 			if (activity) details.push(activity);
 			return details.join("\n");
 		})
@@ -229,7 +194,7 @@ function getFastMode(pi: ExtensionAPI): boolean {
 	return enabled;
 }
 
-function registerChildTool(pi: ExtensionAPI, token: string): void {
+function registerChildLifecycle(pi: ExtensionAPI, token: string): void {
 	pi.on("cache_warming_decision", () => ({ action: "stop" }));
 	pi.on("session_start", (_event, ctx) => {
 		const parent = process.env[SUBAGENT_PROTOCOL_ENV];
@@ -264,31 +229,13 @@ function registerChildTool(pi: ExtensionAPI, token: string): void {
 			ctx.ui.notify(taskPolicyAck(token, mode), "info");
 		},
 	});
-	pi.registerTool({
-		name: "ask_supervisor",
-		label: "Ask Supervisor",
-		description:
-			"Pause and ask the parent agent for guidance. Use only when blocked by missing context or a consequential choice. Never use this to request command approval; policy extensions route those requests directly to the user.",
-		parameters: SupervisorQuestionParams,
-		// Blocking parallel tools prevents another dialog after the parent detaches at this checkpoint.
-		executionMode: "sequential",
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			if (ctx.mode !== "rpc") throw new Error("ask_supervisor is available only in a managed subagent");
-			const answer = await ctx.ui.editor(questionTitle(token), JSON.stringify(params));
-			if (answer === undefined) throw new Error("Supervisor cancelled the subagent question");
-			return {
-				content: [{ type: "text", text: `Supervisor replied:\n${answer}` }],
-				details: { question: params.question, answer },
-			};
-		},
-	});
 }
 
 export default function subagents(pi: ExtensionAPI): void {
 	const childRunId = process.env[SUBAGENT_RUN_ID_ENV];
 	const childToken = process.env[SUBAGENT_TOKEN_ENV];
 	if (childRunId && childToken) {
-		registerChildTool(pi, childToken);
+		registerChildLifecycle(pi, childToken);
 		return;
 	}
 
@@ -299,44 +246,6 @@ export default function subagents(pi: ExtensionAPI): void {
 	// Tool calls in one turn can run concurrently; the parent must see the catalog result first.
 	pi.on("turn_start", () => { catalogAvailable = catalogListed; });
 	let statusContext: ExtensionContext | undefined;
-	const waitingCalls = new Map<string, Set<string>>();
-	const repliedCalls = new Map<string, Set<string>>();
-	const renderInvalidators = new Map<string, () => void>();
-	function trackWaiting(toolCallId: string, results: SubagentSnapshot[]): void {
-		for (const result of results) {
-			if (result.status !== "waiting") continue;
-			const calls = waitingCalls.get(result.id) ?? new Set<string>();
-			calls.add(toolCallId);
-			waitingCalls.set(result.id, calls);
-		}
-	}
-	function markReplied(id: string): void {
-		const calls = waitingCalls.get(id);
-		if (!calls) return;
-		waitingCalls.delete(id);
-		for (const toolCallId of calls) {
-			const replied = repliedCalls.get(toolCallId) ?? new Set<string>();
-			replied.add(id);
-			repliedCalls.set(toolCallId, replied);
-			try {
-				pi.appendEntry(SUPERVISOR_REPLIED_ENTRY, { toolCallId, id });
-			} catch (error) {
-				const message = `Could not save supervisor reply display: ${error instanceof Error ? error.message : String(error)}`;
-				if (statusContext?.hasUI) statusContext.ui.notify(message, "error");
-				else console.error(message);
-			}
-			renderInvalidators.get(toolCallId)?.();
-		}
-	}
-	function renderResult(result: AgentToolResult<SubagentDetails>, options: ToolRenderResultOptions, theme: Theme, context: { toolCallId: string; invalidate: () => void; cwd: string }): Component {
-		const replied = repliedCalls.get(context.toolCallId);
-		if (!options.isPartial && result.details?.results.some((item) => item.status === "waiting" && !replied?.has(item.id))) {
-			renderInvalidators.set(context.toolCallId, context.invalidate);
-		} else {
-			renderInvalidators.delete(context.toolCallId);
-		}
-		return renderSubagentResult(result, options, theme, context.cwd, replied);
-	}
 	function refreshStatus(count: number): void {
 		if (!statusContext?.hasUI) return;
 		statusContext.ui.setStatus(SUBAGENTS_STATUS_KEY, count ? statusContext.ui.theme.fg("dim", `[subagents: ${count} live]`) : undefined);
@@ -361,19 +270,7 @@ export default function subagents(pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		statusContext = ctx;
-		waitingCalls.clear();
-		repliedCalls.clear();
-		renderInvalidators.clear();
-		const branch = ctx.sessionManager.getBranch();
-		for (const entry of branch) {
-			if (entry.type !== "custom" || entry.customType !== SUPERVISOR_REPLIED_ENTRY) continue;
-			const data = entry.data as { toolCallId?: unknown; id?: unknown } | undefined;
-			if (typeof data?.toolCallId !== "string" || typeof data.id !== "string") continue;
-			const replied = repliedCalls.get(data.toolCallId) ?? new Set<string>();
-			replied.add(data.id);
-			repliedCalls.set(data.toolCallId, replied);
-		}
-		manager.restore(restoreSubagents(branch));
+		manager.restore(restoreSubagents(ctx.sessionManager.getBranch()));
 		refreshStatus(manager.liveCount());
 	});
 
@@ -394,7 +291,7 @@ export default function subagents(pi: ExtensionAPI): void {
 		pi.registerTool({
 			name: "subagent",
 			label: "Subagent",
-			description: `Delegate one task or a concurrent batch to isolated, supervised Pi agents. Call list_subagents before selecting a named agent; general delegation needs no lookup. Each task may select its own cwd, model, and thinking level. The tool returns when each child finishes its task (remaining idle with its context) or asks its supervisor a question. Use subagent_continue for related follow-up tasks and subagent_cancel to end a child. ${policy.text}`,
+			description: `Delegate one task or a concurrent batch to isolated, supervised Pi agents. Call list_subagents before selecting a named agent; general delegation needs no lookup. Each task may select its own cwd, model, and thinking level. Children that finish remain idle with their context. Use subagent_continue to answer a blocking question or assign related work, and subagent_cancel to end a child. ${policy.text}`,
 			promptSnippet: "Delegate substantial, focused work to isolated supervised agents",
 			promptGuidelines: [
 				"Use subagent only when independent investigation has clear value over startup and context-transfer cost. Work directly on trivial, mechanical, narrowly scoped, or directly verifiable tasks.",
@@ -402,7 +299,7 @@ export default function subagents(pi: ExtensionAPI): void {
 				"Call list_subagents before setting subagent.agent or any subagent.tasks[].agent; use the returned descriptions to choose a named agent. General subagents do not need this lookup.",
 				"Do not use subagent to repeat a review unless later work materially changes the behavior or risk reviewed. Scope each task to the concrete question and relevant files or functions.",
 				"Reuse an idle, failed, or cancelled subagent with a usable saved session via subagent_continue so it retains context; consider the interruption before retrying. Use subagent_cancel to end it when finished.",
-				"When subagent reports a supervisor question, answer it yourself when existing context is sufficient; otherwise ask the user, then call subagent_reply with their answer.",
+				"When a subagent reports a blocking question, answer from context if possible; otherwise ask the user. Pass the answer and next step via subagent_continue.",
 				"Subagent runs outside the parent's working directory tree require direct user approval.",
 				"Do not run parallel write-capable subagent tasks in the same worktree unless their changes are explicitly partitioned.",
 				...policy.guidelines,
@@ -443,7 +340,6 @@ export default function subagents(pi: ExtensionAPI): void {
 				} finally {
 					reporter.stop();
 				}
-				trackWaiting(_toolCallId, results);
 				return resultWithUsage("spawn", results, manager.consumeUsage(results.map((result) => result.id)));
 			},
 			renderCall(args, theme) {
@@ -457,7 +353,7 @@ export default function subagents(pi: ExtensionAPI): void {
 					0,
 				);
 			},
-			renderResult,
+			renderResult: renderSubagentResult,
 		});
 	}
 	registerSubagentTool(loadSubagentModels());
@@ -465,10 +361,10 @@ export default function subagents(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "subagent_continue",
 		label: "Continue Subagent",
-		description: "Assign a related task to an idle, failed, or cancelled subagent with a usable saved session, retaining its conversation context. Failed and cancelled children reopen from persisted context; consider the interruption before retrying. Reuses its agent, model, thinking level, cwd, and tools; inherits the parent's current approval mode, session guidance, and Fast preference. Returns at task completion or a supervisor question. Use subagent_reply for waiting questions; protocol/approval-policy failures and missing sessions cannot be recovered.",
+		description: "Give an idle, failed, or cancelled subagent with a usable saved session a related task or an answer to a blocking question, retaining its conversation context. Failed and cancelled children reopen from persisted context; consider the interruption before retrying. Reuses its agent, model, thinking level, cwd, and tools; inherits the parent's current approval mode, session guidance, and Fast preference. Protocol/approval-policy failures and missing sessions cannot be recovered.",
 		parameters: Type.Object({
-			id: Type.String({ minLength: 1, description: "Idle or failed subagent ID with a usable saved session" }),
-			task: TaskFields.task,
+			id: Type.String({ minLength: 1, description: "Idle, failed, or cancelled subagent ID with a usable saved session" }),
+			task: Type.String({ minLength: 1, description: "Follow-up task or answer and next step" }),
 		}),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const reporter = createProgressReporter(ctx.mode === "tui", "continue", onUpdate);
@@ -478,36 +374,9 @@ export default function subagents(pi: ExtensionAPI): void {
 			} finally {
 				reporter.stop();
 			}
-			trackWaiting(_toolCallId, [result]);
 			return resultWithUsage("continue", [result], manager.consumeUsage([result.id]));
 		},
-		renderResult,
-	});
-
-	pi.registerTool({
-		name: "subagent_reply",
-		label: "Reply to Subagent",
-		description: "Answer a waiting subagent question and run it until completion or its next supervisor question.",
-		promptSnippet: "Reply to a waiting supervised subagent",
-		parameters: Type.Object({
-			id: Type.String({ minLength: 1, description: "Subagent run ID" }),
-			answer: Type.String({ minLength: 1, description: "Supervisor's answer" }),
-		}),
-		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			const reporter = createProgressReporter(ctx.mode === "tui", "reply", onUpdate);
-			let result: SubagentSnapshot;
-			try {
-				result = await manager.reply(params.id, params.answer, ctx, (results) => {
-					if (results.some((item) => item.status === "running")) markReplied(params.id);
-					reporter.publish(results);
-				}, signal);
-			} finally {
-				reporter.stop();
-			}
-			trackWaiting(_toolCallId, [result]);
-			return resultWithUsage("reply", [result], manager.consumeUsage([result.id]));
-		},
-		renderResult,
+		renderResult: renderSubagentResult,
 	});
 
 	pi.registerTool({
