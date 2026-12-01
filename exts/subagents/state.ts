@@ -8,11 +8,12 @@ export const SUBAGENT_STATE_ENTRY = "subagents-state";
 const VERSION = 1;
 
 export interface PersistedSubagentRun {
-	snapshot: SubagentSnapshot;
-	task: ResolvedSubagentTask;
+	snapshot: SubagentSnapshot & { backend?: "pi" | "vibe" };
+	task: ResolvedSubagentTask & { backend?: "pi" | "vibe" };
 	parentCwd: string;
 	sessionId: string;
 	sessionDir: string;
+	vibeSessionId?: string;
 	accountedUsage: UsageTotals;
 }
 
@@ -23,22 +24,24 @@ const usage = Type.Object({
 	input: count, output: count, cacheRead: count, cacheWrite: count, totalTokens: count,
 	cost: Type.Object({ input: count, output: count, cacheRead: count, cacheWrite: count, total: count }),
 });
+const backend = Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("vibe")]));
 const schema = Type.Object({
 	version: Type.Literal(VERSION),
 	runs: Type.Array(Type.Object({
 		sessionId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]*$" }),
 		sessionDir: Type.String({ minLength: 1 }),
+		vibeSessionId: Type.Optional(Type.String()),
 		parentCwd: Type.String({ minLength: 1 }),
 		accountedUsage: usage,
 		task: Type.Object({
-			task: Type.String(), agent: Type.String(), cwd: Type.String({ minLength: 1 }),
+			task: Type.String(), agent: Type.String(), cwd: Type.String({ minLength: 1 }), backend,
 			model: Type.Optional(Type.String()), thinkingLevel: Type.Optional(thinking),
 			autoApproveMode: Type.Optional(Type.String()), systemPrompt: Type.String(),
 			tools: Type.Optional(Type.Array(Type.String())),
 		}),
 		snapshot: Type.Object({
 			id: Type.String({ minLength: 1 }), agent: Type.String(), task: Type.String(),
-			taskNumber: Type.Integer({ minimum: 1 }), cwd: Type.String(),
+			taskNumber: Type.Integer({ minimum: 1 }), cwd: Type.String(), backend,
 			model: Type.Optional(Type.String()), thinkingLevel: Type.Optional(thinking),
 			status: Type.Union(["starting", "running", "waiting", "idle", "completed", "failed", "cancelled"].map((status) => Type.Literal(status))),
 			phase: Type.String(), startedAt: count, updatedAt: count, taskEndedAt: Type.Optional(count),

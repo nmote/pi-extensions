@@ -6,6 +6,7 @@ export interface NamedAgentDefinition {
 	description: string;
 	systemPrompt: string;
 	model?: string;
+	backend?: "pi" | "vibe";
 	tools?: string[];
 	filePath: string;
 }
@@ -68,7 +69,7 @@ function scalarValue(value: string): string {
 }
 
 function frontmatterValue(frontmatter: string, field: string): string | undefined {
-	const match = frontmatter.match(new RegExp(`^${field}:\\s*(.+)$`, "m"));
+	const match = frontmatter.match(new RegExp(`^${field}:[^\\S\\n]*(.+)$`, "m"));
 	if (!match) return undefined;
 	const value = scalarValue(match[1]);
 	return value.trim() ? value.trim() : undefined;
@@ -150,11 +151,17 @@ export function discoverAgents(directory: string, { allowMissing = false } = {})
 		let name: string;
 		let description: string;
 		let model: string | undefined;
+		let backend: NamedAgentDefinition["backend"];
 		let tools: string[] | undefined;
 		try {
 			name = frontmatterValue(frontmatter, "name") ?? "";
 			description = frontmatterValue(frontmatter, "description") ?? "";
 			model = frontmatterValue(frontmatter, "model");
+			const backendValue = frontmatterValue(frontmatter, "backend");
+			if (backendValue !== undefined && backendValue !== "pi" && backendValue !== "vibe") {
+				throw new Error('backend must be "pi" or "vibe"');
+			}
+			backend = backendValue;
 			tools = parseTools(frontmatterTools(frontmatter));
 		} catch (error) {
 			const detail = error instanceof Error ? error.message : String(error);
@@ -166,7 +173,7 @@ export function discoverAgents(directory: string, { allowMissing = false } = {})
 		if (!description) errors.push(`${entry.name}: missing frontmatter description`);
 		if (name !== expectedName || !description) continue;
 
-		definitions.push({ name, description, systemPrompt: body, model, tools, filePath });
+		definitions.push({ name, description, systemPrompt: body, model, backend, tools, filePath });
 	}
 
 	return { names: definitions.map((definition) => definition.name), definitions, errors };

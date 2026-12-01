@@ -18,7 +18,7 @@ When Fast is on with an unsupported selection, a conspicuous warning and persist
 
 New sessions default off. The active branch's preference survives reload/resume; forks and clones inherit their chosen history. Model switches preserve it. Changes affect subsequent requests, not in-flight requests.
 
-Managed subagents inherit the current preference before launch, continuation/recovery, and supervisor replies. Unsupported child models/providers silently skip Fast. Off explicitly clears inheritance, including in reused children. Changes during an assigned child task wait until its next boundary. The child must load this extension; missing update support while Fast is on stops dispatch rather than silently ignoring the preference. Inherited state is not written to child history.
+Managed Pi subagents inherit the current preference before launch and each continuation. Unsupported child models/providers silently skip Fast. Off explicitly clears inheritance, including in reused children. Changes during an assigned child task wait until its next boundary. The child must load this extension; missing update support while Fast is on stops dispatch rather than silently ignoring the preference. Inherited state is not written to child history.
 
 Independent sessions, approval evaluators, background-model helpers, and cloud agents do not inherit Fast. Cache warming is suppressed while the preference is on to avoid hidden premium keepalive requests.
 

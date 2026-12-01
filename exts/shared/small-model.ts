@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { SmallModelPicker } from "./small-model-picker.ts";
+import { type NamedModel, SmallModelPicker } from "./small-model-picker.ts";
 
 export interface SmallModelConfig {
 	provider?: string;
@@ -56,7 +56,9 @@ export interface PickSmallModelOptions {
 	save?: (provider: string, model: string) => void;
 }
 
-export interface PickModelOptions {
+export interface PickModelOptions<T extends NamedModel = never> {
+	/** Synthetic candidates appended after authenticated models. */
+	extraCandidates?: readonly T[];
 	/** Abort signal forwarded to the picker UI. */
 	signal?: AbortSignal;
 	/** Title shown by the picker. */
@@ -70,22 +72,25 @@ export interface PickModelOptions {
 }
 
 /** Show the shared model picker and persist the choice through `options.save`. */
-export async function pickModel(
+export async function pickModel<T extends NamedModel = never>(
 	ctx: ExtensionContext,
-	options: PickModelOptions,
-): Promise<Model<any> | undefined> {
+	options: PickModelOptions<T>,
+): Promise<Model<any> | T | undefined> {
 	if (!ctx.hasUI) return undefined;
-	const candidates = availableModels(ctx).sort((left, right) =>
-		`${left.provider}/${left.id}`.localeCompare(`${right.provider}/${right.id}`),
-	);
+	const candidates = [
+		...availableModels(ctx).sort((left, right) =>
+			`${left.provider}/${left.id}`.localeCompare(`${right.provider}/${right.id}`),
+		),
+		...(options.extraCandidates ?? []),
+	];
 	if (candidates.length === 0) {
 		ctx.ui.notify(options.emptyMessage, "error");
 		return undefined;
 	}
 
-	let model: Model<any> | undefined;
+	let model: Model<any> | T | undefined;
 	if (ctx.mode === "tui" && typeof ctx.ui.custom === "function" && !options.signal?.aborted) {
-		model = await ctx.ui.custom<Model<any> | undefined>(
+		model = await ctx.ui.custom<Model<any> | T | undefined>(
 			(_tui, theme, _keybindings, done) =>
 				new SmallModelPicker(theme, options.title, candidates, done, () => done(undefined), options.signal),
 		);
@@ -114,7 +119,7 @@ export async function pickSmallModel(
 	ctx: ExtensionContext,
 	options: PickSmallModelOptions = {},
 ): Promise<Model<any> | undefined> {
-	return pickModel(ctx, {
+	return pickModel<never>(ctx, {
 		signal: options.signal,
 		title: options.current
 			? `Pick the small model (current: ${options.current}):`

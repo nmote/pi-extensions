@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { initTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type AutoApproveStat, FAST_MODE_STATE_CHANNEL, SUBAGENT_RUN_ID_ENV, SUBAGENT_TOKEN_ENV, SUBAGENT_PROTOCOL_ENV, SUBAGENT_PROTOCOL_VERSION, SUBAGENT_HANDSHAKE_COMMAND, protocolAck } from "../shared/subagent-protocol.ts";
 import {
+	BUILTIN_VIBE_AGENT,
 	discoverNamedAgents,
 	formatNamedAgentCatalog,
 	resolveSubagentTask,
@@ -263,7 +264,7 @@ try {
 		check("catalog changes require reload", unchangedCatalog.content[0]?.text === formatNamedAgentCatalog(discovery));
 		const { tools: emptyRuntime } = register();
 		const emptyCatalog = await emptyRuntime.get("list_subagents").execute("empty", {}, undefined, undefined, ctx);
-		check("a new runtime discovers an absent default directory", emptyCatalog.content[0]?.text === formatNamedAgentCatalog({ directory: join(agentDir, "agents"), agents: [], errors: [] }));
+		check("a new runtime discovers an absent default directory plus the built-in vibe agent", emptyCatalog.content[0]?.text === formatNamedAgentCatalog({ directory: join(agentDir, "agents"), agents: [BUILTIN_VIBE_AGENT], errors: [] }));
 		const emptyGeneral = await emptyRuntime.get("subagent").execute("general", { task: "done general" }, undefined, undefined, ctx);
 		check("general delegation needs no named definitions", emptyGeneral.details.results[0]?.agent === "general" && emptyGeneral.details.results[0]?.output === "done");
 

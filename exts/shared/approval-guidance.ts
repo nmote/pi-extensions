@@ -1,7 +1,24 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { MatchInput } from "../auto-approve/rules.ts";
 
 export const APPROVAL_GUIDANCE_CHANNEL = "auto-approve:guidance";
 export const APPROVAL_DIALOG_CHANNEL = "auto-approve:dialog";
+
+export const EDIT_GUIDANCE_CHOICE = "Approve once + edit session guidance…";
+export const LOAD_GUIDANCE_CHOICE = "Approve once + load guidance preset…";
+/** Choice order shared by every escalated-approval dialog (request_tool_approval and vibe request_human_review). */
+export const ESCALATION_CHOICES = ["Approve once", EDIT_GUIDANCE_CHOICE, LOAD_GUIDANCE_CHOICE, "Deny"];
+
+/** Renders a tool call for an approval dialog title. */
+export function formatToolCallPreview(toolName: string, input: MatchInput, cwd: string): string {
+	let details = input.subject;
+	try {
+		details = JSON.stringify(input.raw, null, 2);
+	} catch {
+		// The primary subject is still useful when arguments are not serializable.
+	}
+	return `cwd: ${cwd}\ntool: ${toolName}\ninput:\n${details}`;
+}
 
 export interface ApprovalDialogRequest {
 	ctx: ExtensionContext;

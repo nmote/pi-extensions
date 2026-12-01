@@ -27,9 +27,12 @@ import {
 import type { ResolvedSubagentTask } from "./agents.ts";
 import { type PiInvocation, resolvePiInvocation, RpcProcess } from "./rpc.ts";
 import type { PersistedSubagentRun } from "./state.ts";
+import { VibeRun, type EvaluateVibeCall, type VibeInvocation } from "./vibe.ts";
+import { resolveVibeAcpCommand } from "./acp.ts";
+import type { SubagentModelsConfig } from "./model-config.ts";
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
-const MAX_ACTIVITY_ITEMS = 50;
+export const MAX_ACTIVITY_ITEMS = 50;
 const MAX_RETAINED_RUNS = 32;
 const SESSION_ENV_VARS = new Set([
 	"PI_SESSION_ID",
@@ -71,6 +74,7 @@ export interface UsageTotals {
 
 export interface SubagentSnapshot {
 	id: string;
+	backend?: "pi" | "vibe";
 	agent: string;
 	task: string;
 	taskNumber: number;
@@ -94,12 +98,12 @@ export interface SubagentSnapshot {
 	totalUsage: UsageTotals;
 }
 
-interface OperationHooks {
+export interface OperationHooks {
 	ctx: ExtensionContext;
 	onUpdate?: () => void;
 }
 
-function emptyUsage(): UsageTotals {
+export function emptyUsage(): UsageTotals {
 	return {
 		input: 0,
 		output: 0,
@@ -132,7 +136,7 @@ export function sumUsage(usages: UsageTotals[]): UsageTotals {
 	return total;
 }
 
-function usageDifference(total: UsageTotals, accounted: UsageTotals): UsageTotals {
+export function usageDifference(total: UsageTotals, accounted: UsageTotals): UsageTotals {
 	return {
 		input: Math.max(0, total.input - accounted.input),
 		output: Math.max(0, total.output - accounted.output),
@@ -157,10 +161,10 @@ function assistantText(message: Record<string, any>): string {
 		.join("\n");
 }
 
-function createChildEnvironment(runId: string, token: string, cwd: string): NodeJS.ProcessEnv {
+export function createChildEnvironment(runId: string, token: string, cwd: string): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(process.env)) {
-		if (!SESSION_ENV_VARS.has(key) && value !== undefined) env[key] = value;
+		if (!SESSION_ENV_VARS.has(key) && !key.startsWith("PI_SESSION_") && value !== undefined) env[key] = value;
 	}
 	env.PWD = cwd;
 	env[SUBAGENT_RUN_ID_ENV] = runId;
@@ -177,7 +181,7 @@ async function canonicalDirectory(path: string, base: string): Promise<string> {
 	return realpath(candidate);
 }
 
-async function verifyCanonicalDirectories(paths: string[], base: string): Promise<void> {
+export async function verifyCanonicalDirectories(paths: string[], base: string): Promise<void> {
 	await Promise.all([...new Set(paths)].map(async (path) => {
 		const verified = await canonicalDirectory(path, base);
 		if (verified !== path) {
@@ -192,7 +196,7 @@ function isDialogRequest(request: RpcExtensionUIRequest): boolean {
 	return request.method === "select" || request.method === "confirm" || request.method === "input" || request.method === "editor";
 }
 
-function compactPreview(value: unknown, maxLength = 120): string | undefined {
+export function compactPreview(value: unknown, maxLength = 120): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const compact = value.replace(/\s+/g, " ").trim();
 	if (!compact) return undefined;
@@ -886,18 +890,25 @@ class SubagentRun {
 	}
 }
 
+type ManagedRun = SubagentRun | VibeRun;
+
 export interface SubagentManagerOptions {
 	invocation?: PiInvocation;
+	resolveVibeCommand?: () => VibeInvocation;
+	loadVibePreferences?: () => SubagentModelsConfig;
+	onEvaluateCall?: EvaluateVibeCall;
 	getFastMode?: () => boolean;
 	onLiveCountChange?: (count: number) => void;
 	onAutoApproveStat?: (stat: AutoApproveStat, runId: string) => void;
 	onGuidanceRequest?: (request: GuidanceRequest, ctx: ExtensionContext) => Promise<ApprovalGuidance>;
+	/** Overrides the mirrored vibe run_typescript program budget (tests). */
+	programBudgetMs?: number;
 	onApprovalRequest?: (ctx: ExtensionContext, title: string, choices: string[]) => Promise<string | undefined>;
 	onStateChange?: (runs: PersistedSubagentRun[]) => void;
 }
 
 export class SubagentManager {
-	private readonly runs = new Map<string, SubagentRun>();
+	private readonly runs = new Map<string, ManagedRun>();
 	private readonly invocation: PiInvocation;
 	private readonly getFastMode: () => boolean;
 	private readonly onLiveCountChange?: (count: number) => void;
@@ -909,7 +920,7 @@ export class SubagentManager {
 	private dialogQueue = Promise.resolve();
 	private readonly onStateChange?: (runs: PersistedSubagentRun[]) => void;
 
-	constructor(options: SubagentManagerOptions = {}) {
+	constructor(private readonly options: SubagentManagerOptions = {}) {
 		this.invocation = options.invocation ?? resolvePiInvocation();
 		this.getFastMode = options.getFastMode ?? (() => false);
 		this.onLiveCountChange = options.onLiveCountChange;
@@ -921,14 +932,28 @@ export class SubagentManager {
 
 	restore(states: PersistedSubagentRun[]): void {
 		for (const state of states) {
-			const run = new SubagentRun(
-				state.snapshot.id, state.task, state.parentCwd, this.invocation,
-				(current, request) => this.enqueueUserUi(current, request),
-				() => this.publishLiveCount(), () => this.publishState(), this.getFastMode, state,
-			);
+			const run = this.createRun(state.snapshot.id, state.task, state.parentCwd, state);
 			this.runs.set(run.id, run);
 		}
 		this.publishLiveCount();
+	}
+
+	private createRun(id: string, task: ResolvedSubagentTask, parentCwd: string, state?: PersistedSubagentRun): ManagedRun {
+		if (task.backend === "vibe") return new VibeRun(id, task, parentCwd, {
+			resolveInvocation: this.options.resolveVibeCommand ?? (() => ({ command: resolveVibeAcpCommand() })),
+			loadPreferences: this.options.loadVibePreferences,
+			onEvaluateCall: this.options.onEvaluateCall,
+			onGuidanceRequest: this.options.onGuidanceRequest,
+			programBudgetMs: this.options.programBudgetMs,
+			onApprovalRequest: (ctx, title, choices) => this.enqueueDialog(() =>
+				this.onApprovalRequest ? this.onApprovalRequest(ctx, title, choices) :
+					ctx.hasUI ? ctx.ui.select(title, choices, { signal: ctx.signal }) : Promise.resolve(undefined), ctx.signal),
+			onLiveCountChange: () => this.publishLiveCount(),
+			onStateChange: () => this.publishState(),
+		}, state);
+		return new SubagentRun(id, task, parentCwd, this.invocation,
+			(current, request) => this.enqueueUserUi(current, request),
+			() => this.publishLiveCount(), () => this.publishState(), this.getFastMode, state);
 	}
 
 	persistedState(): PersistedSubagentRun[] {
@@ -959,11 +984,7 @@ export class SubagentManager {
 		await this.approveExternalWorkingDirectories(canonicalTasks, canonicalParentCwd, ctx, startSignal);
 		this.ensureCanStart(startSignal);
 		const runs = canonicalTasks.map((task) => {
-			const run = new SubagentRun(
-				this.createRunId(), task, canonicalParentCwd, this.invocation,
-				(current, request) => this.enqueueUserUi(current, request),
-				() => this.publishLiveCount(), () => this.publishState(), this.getFastMode,
-			);
+			const run = this.createRun(this.createRunId(), task, canonicalParentCwd);
 			this.runs.set(run.id, run);
 			return run;
 		});
@@ -1045,7 +1066,7 @@ export class SubagentManager {
 		this.runs.clear();
 	}
 
-	private requireRun(id: string): SubagentRun {
+	private requireRun(id: string): ManagedRun {
 		const run = this.runs.get(id);
 		if (!run) throw new Error(`Unknown subagent run: ${id}`);
 		return run;

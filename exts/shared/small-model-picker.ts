@@ -22,12 +22,12 @@ export function filterSmallModels<T extends NamedModel>(models: T[], query: stri
 	return fuzzyFilter(models, query, smallModelSearchText);
 }
 
-export class SmallModelPicker extends SearchablePicker<Model<any>> {
+export class SmallModelPicker<T extends NamedModel = Model<any>> extends SearchablePicker<T> {
 	constructor(
 		theme: Theme,
 		title: string,
-		models: Model<any>[],
-		onSelect: (model: Model<any>) => void,
+		models: T[],
+		onSelect: (model: T) => void,
 		onCancel: () => void,
 		signal?: AbortSignal,
 	) {

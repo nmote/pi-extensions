@@ -87,6 +87,7 @@ import {
 	APPROVAL_DIALOG_CHANNEL, APPROVAL_GUIDANCE_CHANNEL, type ApprovalDialogRequest,
 	type ApprovalGuidance, type GuidanceRequest,
 	guidanceTitle, isApprovalGuidance, parseGuidanceRequest, decodeGuidanceResponse, GuidanceError, isGuidanceError,
+	EDIT_GUIDANCE_CHOICE, LOAD_GUIDANCE_CHOICE, ESCALATION_CHOICES, formatToolCallPreview,
 } from "../shared/approval-guidance.ts";
 
 const builtinRoots = loadBuiltinRoots();
@@ -98,8 +99,6 @@ const HUMAN_DENY_ENTRY = "auto-approve-human-deny";
 const MODE_ENTRY = "auto-approve-mode";
 const STATS_ENTRY = "auto-approve-stats";
 const GUIDANCE_ENTRY = "auto-approve-guidance";
-const EDIT_GUIDANCE_CHOICE = "Approve once + edit session guidance…";
-const LOAD_GUIDANCE_CHOICE = "Approve once + load guidance preset…";
 
 type Stats = Record<AutoApproveStat, number>;
 
@@ -396,16 +395,6 @@ export default function autoApprove(pi: ExtensionAPI): void {
 		};
 	}
 
-	function preview(toolName: string, input: MatchInput, cwd: string): string {
-		let details = input.subject;
-		try {
-			details = JSON.stringify(input.raw, null, 2);
-		} catch {
-			// The primary subject is still useful when arguments are not serializable.
-		}
-		return `cwd: ${cwd}\ntool: ${toolName}\ninput:\n${details}`;
-	}
-
 	function freezeValue(value: unknown, seen = new Set<object>()): void {
 		if (!value || typeof value !== "object" || seen.has(value)) return;
 		seen.add(value);
@@ -559,7 +548,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 			? ["Approve once", "Approve (always this exact call this session)", "Deny"]
 			: ["Approve once", "Deny"];
 		const decision = await selectApproval(
-			ctx, `Approve tool call?\n\n${preview(toolName, input, ctx.cwd)}\n\n(${reason})`, choices,
+			ctx, `Approve tool call?\n\n${formatToolCallPreview(toolName, input, ctx.cwd)}\n\n(${reason})`, choices,
 		);
 		const choice = decision.signal.aborted ? undefined : decision.choice;
 		if (choice === "Approve (always this exact call this session)" && key) {
@@ -614,8 +603,8 @@ export default function autoApprove(pi: ExtensionAPI): void {
 				: params.justification;
 			const decision = await selectApproval(
 				ctx,
-				`Approve escalated tool call?\n\n${preview(pending.toolName, pending.input, pending.cwd)}\n\nAgent justification:\n${justification}\n\n(Evaluator: ${pending.reason})`,
-				["Approve once", EDIT_GUIDANCE_CHOICE, LOAD_GUIDANCE_CHOICE, "Deny"], signal,
+				`Approve escalated tool call?\n\n${formatToolCallPreview(pending.toolName, pending.input, pending.cwd)}\n\nAgent justification:\n${justification}\n\n(Evaluator: ${pending.reason})`,
+				[...ESCALATION_CHOICES], signal,
 			);
 			const choice = decision.signal.aborted ? undefined : decision.choice;
 
