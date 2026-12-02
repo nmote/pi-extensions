@@ -114,6 +114,13 @@ export function emptyUsage(): UsageTotals {
 	};
 }
 
+/** A run's unconsumed usage delta plus the model it should be attributed to. */
+export interface ConsumedRunUsage {
+	id: string;
+	model?: string;
+	usage: UsageTotals;
+}
+
 export function addUsage(target: UsageTotals, source: Partial<UsageTotals> | undefined): void {
 	if (!source) return;
 	target.input += source.input ?? 0;
@@ -1055,6 +1062,16 @@ export class SubagentManager {
 			const run = this.runs.get(id);
 			return run ? [run.consumeUsage()] : [];
 		}));
+	}
+
+	consumeUsageEntries(ids: string[]): ConsumedRunUsage[] {
+		const consumed: ConsumedRunUsage[] = [];
+		for (const id of ids) {
+			const run = this.runs.get(id);
+			if (!run) continue;
+			consumed.push({ id, model: run.snapshot().model, usage: run.consumeUsage() });
+		}
+		return consumed;
 	}
 
 	async cancel(id?: string): Promise<SubagentSnapshot[]> {

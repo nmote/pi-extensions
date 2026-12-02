@@ -35,6 +35,8 @@ Parent shutdown stops child processes. Resume and `/reload` preserve reusable ch
 
 Task displays include context usage as `30.0%/200k` (`?` when unavailable or awaiting a post-compaction response). Collapsed displays show the working directory when it differs from the parent's. Status also reports latest-task and lifetime usage. The footer counts active and retained idle children, disappearing when none remain.
 
+Consumed subagent usage is appended to the parent session as `usage` entries keyed `subagent/<provider>/<model>`, so `/session` breaks subagent cost out per model, separate from the main session. The `subagent` tool results themselves carry no usage field, keeping the session total free of double-counting.
+
 `<agent-dir>` defaults to `~/.pi/agent`; `PI_CODING_AGENT_DIR` overrides it.
 
 ## Mistral Vibe backend (vibe-acp)

@@ -216,20 +216,30 @@ try {
 		const spawn = tools.get("subagent");
 		const list = tools.get("list_subagents");
 		const footer: Array<{ key: string; value: string | undefined }> = [];
-		const ctx = { ...context({ setStatus: (key, value) => footer.push({ key, value }) }), cwd: process.cwd(), mode: "json", model: { provider: "fake", id: "fake-model" }, thinkingLevel: "off" };
+		const usageEntries: any[] = [];
+		const sessionManager = {
+			getBranch: () => usageEntries,
+			appendUsage: (kind: string, provider: string, model: string, usage: unknown, note?: string) => {
+				const entry = { type: "usage", kind, provider, model, usage, note };
+				usageEntries.push(entry);
+				return entry;
+			},
+		};
+		const ctx = { ...context({ setStatus: (key, value) => footer.push({ key, value }) }), cwd: process.cwd(), mode: "json", model: { provider: "fake", id: "fake-model" }, thinkingLevel: "off", sessionManager };
 		beginSession(ctx as unknown as ExtensionContext);
 		check("empty session omits the subagent footer", footer.at(-1)?.key === "000-pi-04-subagents" && footer.at(-1)?.value === undefined);
 		check("catalog is a read-only tool with no parameters", !!list && Object.keys(list.parameters.properties).length === 0);
 		check("spawn prompt omits named agent names", !spawn.description.includes("correctness-reviewer"));
 		const general = await spawn.execute("general", { task: "done general" }, undefined, undefined, ctx);
 		check("general delegation works before catalog lookup", general.details.results[0]?.agent === "general" && general.details.results[0]?.output === "done");
+		check("spawn records usage as a subagent usage entry keyed by model", usageEntries.length === 1 && usageEntries[0]?.type === "usage" && usageEntries[0]?.kind === "subagent" && usageEntries[0]?.provider === "subagent" && usageEntries[0]?.model === "fake/fake-model" && usageEntries[0]?.usage.totalTokens === 18 && general.usage === undefined);
 		check("idle child remains in the persistent footer", footer.at(-1)?.value === "[subagents: 1 live]");
 		const footerUpdatesBeforeContinuation = footer.length;
 		setMode("manual");
 		const continued = await tools.get("subagent_continue").execute("continue", { id: general.details.results[0].id, task: "recall" }, undefined, undefined, ctx);
 		const recalled = JSON.parse(continued.details.results[0].output);
 		check("continuation does not duplicate the live count", footer.length === footerUpdatesBeforeContinuation && footer.at(-1)?.value === "[subagents: 1 live]");
-		check("follow-up tool inherits current mode and reports only new usage", recalled.mode === "manual" && continued.usage.totalTokens === 18 && continued.details.results[0].totalUsage.totalTokens === 36);
+		check("follow-up tool inherits current mode and records only new usage", recalled.mode === "manual" && usageEntries.length === 2 && usageEntries.at(-1)?.usage.totalTokens === 18 && usageEntries.at(-1)?.model === "fake/fake-model" && continued.usage === undefined && continued.details.results[0].totalUsage.totalTokens === 36);
 		check("idle result explains reuse and ending", continued.content[0].text.includes("subagent_continue") && continued.content[0].text.includes("subagent_cancel") && continued.content[0].text.includes("36 tokens / $0.066 lifetime"));
 		const namedError = await errorMessage(spawn.execute("named", { task: "done named", agent: "correctness-reviewer" }, undefined, undefined, ctx));
 		const batchError = await errorMessage(spawn.execute("batch", { tasks: [
@@ -329,7 +339,7 @@ try {
 			const info = JSON.parse(followup.details.results[0].output);
 			check(`${boundary} reopens retained history with current approval and Fast preferences`, info.pid !== previousInfo.pid && info.mode === "manual" && info.fastEnabled === (boundary === "resume") && info.history[0].text === "Task: recall persistent");
 			check(`${boundary} retains launch settings and instructions`, info.args[info.args.indexOf("--model") + 1] === "fake/fake-model" && info.args[info.args.indexOf("--thinking") + 1] === "low" && await readFile(info.args[info.args.indexOf("--append-system-prompt") + 1], "utf8") === initialPrompt);
-			check(`${boundary} accounts only new usage`, followup.usage.totalTokens === 18 && followup.details.results[0].totalUsage.totalTokens === (boundary === "reload" ? 36 : 54));
+			check(`${boundary} accounts only new usage`, usageEntries.at(-1)?.usage.totalTokens === 18 && followup.usage === undefined && followup.details.results[0].totalUsage.totalTokens === (boundary === "reload" ? 36 : 54));
 			previousInfo = info;
 		}
 		await runtime.tools.get("subagent_cancel").execute("cancel", { id: persistentId });
