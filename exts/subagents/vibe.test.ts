@@ -153,8 +153,8 @@ try {
 		&& resolveVibeModelPrices("mistral-large-4-0", undefined) === undefined);
 	check("the alias map covers every alias the fake agent advertises",
 		["mistral-large-4-0", "mistral-medium-latest"].every((advertised) => VIBE_TO_PI_MODEL.has(advertised)));
-	check("notional cost prices a token delta at the resolved model rates",
-		Math.abs(notionalCost("mistral-large-4-0", fakeRegistry, 1_000_000, 500_000, 2_000_000) - 1.89) < 1e-9
+	check("notional cost charges cached prompt tokens only at the cached rate",
+		Math.abs(notionalCost("mistral-large-4-0", fakeRegistry, 3_000_000, 500_000, 2_000_000) - 1.89) < 1e-9
 		&& notionalCost("nope", fakeRegistry, 1_000_000, 0, 0) === 0);
 	writeFileSync(join(cwd, "AGENT_CONFIG.md"), "Shared global test instructions.\n");
 	scenario([...done]);

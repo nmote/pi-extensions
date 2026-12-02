@@ -92,10 +92,12 @@ export function resolveVibeModelPrices(alias: string, registry: ModelRegistry | 
  * when its computed session_cost > 0, which is 0 for allowance-covered models (price 0);
  * pi falls back to its own registry prices for the current model alias.
  */
-export function notionalCost(alias: string, registry: ModelRegistry | undefined, inputDelta: number, outputDelta: number, cacheReadDelta: number): number {
+export function notionalCost(alias: string, registry: ModelRegistry | undefined, promptDelta: number, outputDelta: number, cacheReadDelta: number): number {
 	const prices = resolveVibeModelPrices(alias, registry);
 	if (!prices) return 0;
-	return (inputDelta * prices.input + outputDelta * prices.output + cacheReadDelta * prices.cacheRead) / 1_000_000;
+	// Vibe's prompt token count includes cached reads.
+	const uncachedInput = Math.max(0, promptDelta - cacheReadDelta);
+	return (uncachedInput * prices.input + outputDelta * prices.output + cacheReadDelta * prices.cacheRead) / 1_000_000;
 }
 
 let aliasCache: { key: string; values: string[]; until: number } | undefined;
