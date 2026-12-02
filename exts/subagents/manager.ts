@@ -900,6 +900,8 @@ export interface SubagentManagerOptions {
 	getFastMode?: () => boolean;
 	onLiveCountChange?: (count: number) => void;
 	onAutoApproveStat?: (stat: AutoApproveStat, runId: string) => void;
+	/** Vibe-backend approval stats, forwarded to the parent's auto-approve counter. */
+	onStat?: (stat: AutoApproveStat, runId: string) => void;
 	onGuidanceRequest?: (request: GuidanceRequest, ctx: ExtensionContext) => Promise<ApprovalGuidance>;
 	/** Overrides the mirrored vibe run_typescript program budget (tests). */
 	programBudgetMs?: number;
@@ -914,6 +916,7 @@ export class SubagentManager {
 	private readonly onLiveCountChange?: (count: number) => void;
 	private lastLiveCount = 0;
 	private readonly onAutoApproveStat?: (stat: AutoApproveStat, runId: string) => void;
+	private readonly onStat?: (stat: AutoApproveStat, runId: string) => void;
 	private readonly onGuidanceRequest?: SubagentManagerOptions["onGuidanceRequest"];
 	private readonly onApprovalRequest?: SubagentManagerOptions["onApprovalRequest"];
 	private readonly shutdownController = new AbortController();
@@ -925,6 +928,7 @@ export class SubagentManager {
 		this.getFastMode = options.getFastMode ?? (() => false);
 		this.onLiveCountChange = options.onLiveCountChange;
 		this.onAutoApproveStat = options.onAutoApproveStat;
+		this.onStat = options.onStat;
 		this.onGuidanceRequest = options.onGuidanceRequest;
 		this.onApprovalRequest = options.onApprovalRequest;
 		this.onStateChange = options.onStateChange;
@@ -943,6 +947,7 @@ export class SubagentManager {
 			resolveInvocation: this.options.resolveVibeCommand ?? (() => ({ command: resolveVibeAcpCommand() })),
 			loadPreferences: this.options.loadVibePreferences,
 			onEvaluateCall: this.options.onEvaluateCall,
+			onStat: this.onStat ? (stat) => this.onStat!(stat, id) : undefined,
 			onGuidanceRequest: this.options.onGuidanceRequest,
 			programBudgetMs: this.options.programBudgetMs,
 			onApprovalRequest: (ctx, title, choices) => this.enqueueDialog(() =>

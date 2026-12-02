@@ -38,8 +38,8 @@ const originalEnv = Object.fromEntries(Object.keys(env).map((key) => [key, proce
 Object.assign(process.env, env);
 const managers: SubagentManager[] = [];
 const ctx = { hasUI: false } as ExtensionContext;
-function manager(onApprovalRequest?: SubagentManagerOptions["onApprovalRequest"], onEvaluateCall?: SubagentManagerOptions["onEvaluateCall"]): SubagentManager {
-	const result = new SubagentManager({ resolveVibeCommand: () => invocation, loadVibePreferences: () => preferences, onApprovalRequest, onEvaluateCall });
+function manager(onApprovalRequest?: SubagentManagerOptions["onApprovalRequest"], onEvaluateCall?: SubagentManagerOptions["onEvaluateCall"], onStat?: SubagentManagerOptions["onStat"]): SubagentManager {
+	const result = new SubagentManager({ resolveVibeCommand: () => invocation, loadVibePreferences: () => preferences, onApprovalRequest, onEvaluateCall, onStat });
 	managers.push(result);
 	return result;
 }
@@ -479,6 +479,112 @@ try {
 	const [aborted] = await cancelled.cancel();
 	check("cancel answers the pending ACP permission before stopping the process", aborted?.status === "cancelled"
 		&& (await inFlight)[0]?.status === "cancelled" && outcomes().join() === "cancelled");
+
+	// Vibe-backend approval decisions feed the parent's auto-approve stats, mirroring pi-backend.
+	scenario([...call("c1", "printf auto allow"), ...done]);
+	let stats: string[] = [];
+	const evalAllow = manager(undefined, async () => ({ decision: "allow", reason: "fine", source: "evaluator" as const }), (stat) => { stats.push(stat); });
+	const [allowRun] = await evalAllow.start([task(undefined, "auto")], cwd, ctx);
+	check("auto-mode evaluator allow records evaluatorAllows", allowRun?.status === "idle"
+		&& outcomes().join() === "allow_once" && stats.join() === "evaluatorAllows");
+	await evalAllow.shutdown();
+
+	scenario([...call("c1", "printf auto list"), ...done]);
+	stats = [];
+	const listAllow = manager(undefined, async () => ({ decision: "allow", reason: "allow list", source: "list" as const }), (stat) => { stats.push(stat); });
+	await listAllow.start([task(undefined, "auto")], cwd, ctx);
+	check("auto-mode allow-list hit records no stat", outcomes().join() === "allow_once" && stats.length === 0);
+	await listAllow.shutdown();
+
+	scenario([...call("c1", "printf auto reject"), ...done]);
+	stats = [];
+	const evalReject = manager(undefined, async () => ({ decision: "reject", reason: "no", source: "evaluator" as const }), (stat) => { stats.push(stat); });
+	await evalReject.start([task(undefined, "auto")], cwd, ctx);
+	check("auto-mode evaluator reject records softRejections", outcomes().join() === "reject_once" && stats.join() === "softRejections");
+	await evalReject.shutdown();
+
+	scenario([...call("c1", "printf auto boom"), ...done]);
+	stats = [];
+	const evalThrow = manager(undefined, async () => { throw new Error("boom"); }, (stat) => { stats.push(stat); });
+	await evalThrow.start([task(undefined, "auto")], cwd, ctx);
+	check("a throwing evaluator records evaluatorFailures then softRejections", outcomes().join() === "reject_once"
+		&& stats.join() === "evaluatorFailures,softRejections");
+	await evalThrow.shutdown();
+
+	scenario([...call("c1", "printf yolo stat"), ...done]);
+	stats = [];
+	let yoloDialogs = 0;
+	const yoloStats = manager(async () => { yoloDialogs++; return "Allow once"; }, undefined, (stat) => { stats.push(stat); });
+	await yoloStats.start([task(undefined, "yolo")], cwd, ctx);
+	check("yolo auto-grant records no stat and opens no dialog", outcomes().join() === "allow_once" && yoloDialogs === 0 && stats.length === 0);
+	await yoloStats.shutdown();
+
+	scenario([...call("c1", "printf once"), ...call("c2", "printf once"), ...done]);
+	stats = [];
+	const dialogTwice = manager(async () => "Allow once", undefined, (stat) => { stats.push(stat); });
+	await dialogTwice.start([task()], cwd, ctx);
+	check("each human dialog approval records its own humanApprovals", outcomes().join() === "allow_once,allow_once"
+		&& stats.join() === "humanApprovals,humanApprovals");
+	await dialogTwice.shutdown();
+
+	scenario([
+		{ update: { sessionUpdate: "tool_call", toolCallId: "c1", _meta: { tool_name: "file_system.read_file" }, rawInput: { file_path: "private.txt" } } },
+		{ permission: { toolCallId: "c1", options: opts } }, ...done,
+	]);
+	stats = [];
+	const policyStats = manager(undefined, undefined, (stat) => { stats.push(stat); });
+	await policyStats.start([task()], cwd, ctx);
+	check("a deny-list block records no stat", outcomes().join() === "reject_once" && stats.length === 0);
+	await policyStats.shutdown();
+
+	scenario([...call("c1", "printf ask"), ...done]);
+	stats = [];
+	const humanApprove = manager(async () => "Allow once", undefined, (stat) => { stats.push(stat); });
+	await humanApprove.start([task()], cwd, ctx);
+	check("a human dialog approval records humanApprovals", outcomes().join() === "allow_once" && stats.join() === "humanApprovals");
+	await humanApprove.shutdown();
+
+	scenario([...call("c1", "printf ask"), ...done]);
+	stats = [];
+	const humanDeny = manager(async () => "Deny", undefined, (stat) => { stats.push(stat); });
+	await humanDeny.start([task()], cwd, ctx);
+	check("a human dialog denial records humanDenials", outcomes().join() === "reject_once" && stats.join() === "humanDenials");
+	await humanDeny.shutdown();
+
+	scenario([...call("c1", "printf ask"), ...done]);
+	stats = [];
+	const humanDismiss = manager(async () => undefined, undefined, (stat) => { stats.push(stat); });
+	await humanDismiss.start([task()], cwd, ctx);
+	check("a dismissed human dialog records no stat", outcomes().join() === "reject_once" && stats.length === 0);
+	await humanDismiss.shutdown();
+
+	scenario([...call("c1", "printf original"), ...done]);
+	stats = [];
+	const runIds: string[] = [];
+	let statReview = "";
+	afterPrompt = async () => { statReview = await mcp("request_human_review", { justification: "needed" }); };
+	const escalate = manager(async (_ctx, title) => title.includes("justification") ? "Approve once" : "Deny",
+		async () => ({ decision: "reject", reason: "Needs review", source: "evaluator" as const }),
+		(stat, runId) => { stats.push(stat); runIds.push(runId); });
+	const [escRun] = await escalate.start([task(undefined, "auto")], cwd, ctx);
+	await escalate.continue(escRun!.id, "retry", () => "auto", ctx);
+	check("escalation records escalations then humanApprovals, tagged with the run id; the allowOnce retry adds nothing",
+		statReview.startsWith("Approved once") && outcomes().join() === "reject_once,allow_once"
+		&& stats.join() === "softRejections,escalations,humanApprovals"
+		&& runIds.length === 3 && runIds.every((id) => id === escRun!.id));
+	await escalate.shutdown();
+
+	scenario([...call("c1", "printf original"), ...done]);
+	stats = [];
+	let statDenyReview = "";
+	afterPrompt = async () => { statDenyReview = await mcp("request_human_review", { justification: "needed" }); };
+	const escalateDeny = manager(async (_ctx, title) => title.includes("justification") ? "Deny" : "Allow once",
+		async () => ({ decision: "reject", reason: "Needs review", source: "evaluator" as const }),
+		(stat) => { stats.push(stat); });
+	await escalateDeny.start([task(undefined, "auto")], cwd, ctx);
+	check("an escalated Deny records humanDenials", statDenyReview.startsWith("Denied by the user")
+		&& outcomes().join() === "reject_once" && stats.join() === "softRejections,escalations,humanDenials");
+	await escalateDeny.shutdown();
 
 	scenario(done);
 	invalidateVibeAliases();

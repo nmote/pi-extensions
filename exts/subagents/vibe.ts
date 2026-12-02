@@ -6,6 +6,7 @@ import { agentConfigPaths } from "../agent-config/config.ts";
 import { loadConfig } from "../auto-approve/config.ts";
 import { buildMatchInput, exactCallSignature, matchesAnyDeny } from "../auto-approve/rules.ts";
 import { ESCALATION_CHOICES, formatToolCallPreview, parseGuidanceRequest, type ApprovalGuidance, type GuidanceRequest } from "../shared/approval-guidance.ts";
+import type { AutoApproveStat } from "../shared/subagent-protocol.ts";
 import {
 	AcpClient, findConfigOption, outcomeForOptionId, resolveVibeAcpCommand, selectOptionValues,
 	type AcpConfigOption, type AcpPermissionRequest,
@@ -121,14 +122,25 @@ export async function probeVibeAliases(cwd: string, invocation?: VibeInvocation)
 	}
 }
 
-export type EvaluateVibeCall = (ctx: ExtensionContext, tool: string, rawInput: Record<string, unknown>) =>
-	Promise<{ decision: "allow" | "reject"; reason: string }>;
+export interface VibeCallVerdict {
+	decision: "allow" | "reject";
+	reason: string;
+	/** "list" for allow/deny-list matches (recorded without a stat); "evaluator" for model verdicts. */
+	source?: "list" | "evaluator";
+	/** True when the evaluator could not produce a verdict (no model/classifier, uncacheable result). */
+	evaluatorFailure?: boolean;
+	/** True when the jev hybrid evaluator fell back to the chat model. */
+	fallbackUsed?: boolean;
+}
+
+export type EvaluateVibeCall = (ctx: ExtensionContext, tool: string, rawInput: Record<string, unknown>) => Promise<VibeCallVerdict>;
 
 interface VibeDependencies {
 	resolveInvocation: () => VibeInvocation;
 	loadPreferences?: () => SubagentModelsConfig;
 	onApprovalRequest: (ctx: ExtensionContext, title: string, choices: string[]) => Promise<string | undefined>;
 	onEvaluateCall?: EvaluateVibeCall;
+	onStat?: (stat: AutoApproveStat, runId: string) => void;
 	onGuidanceRequest?: (request: GuidanceRequest, ctx: ExtensionContext) => Promise<ApprovalGuidance>;
 	/** Overrides the mirrored vibe program budget (tests); defaults to VIBE_PROGRAM_BUDGET_MS. */
 	programBudgetMs?: number;
@@ -211,6 +223,11 @@ export class VibeRun {
 	}
 
 	get displayName(): string { return `${this.task.agent} ${this.id} in ${this.task.cwd}`; }
+
+	/** Forwards an auto-approve stat to the parent's counter, mirroring pi-backend stat semantics. */
+	private reportStat(stat: AutoApproveStat): void {
+		this.deps.onStat?.(stat, this.id);
+	}
 
 	/**
 	 * The task system prompt plus the global agent config (AGENT_CONFIG.md) that the
@@ -613,14 +630,32 @@ export class VibeRun {
 		}
 		if (this.task.autoApproveMode === "auto" && autoAllow) {
 			const ctx = this.hooks?.ctx;
+			// Without a parent context or an identifiable call there is nothing to evaluate;
+			// pi-backend always has both here, so this records no stat.
 			if (!ctx || !call?.name || !rawInput) return deny("evaluator");
 			const signal = ctx.signal ? AbortSignal.any([ctx.signal, conn.lifetime.signal]) : conn.lifetime.signal;
 			try {
 				const result = signal.aborted ? undefined : await this.deps.onEvaluateCall?.({ ...ctx, cwd: this.task.cwd, signal }, tool, rawInput);
 				if (!this.active(conn) || signal.aborted) return { outcome: "cancelled" } as const;
-				if (result?.decision === "allow") return outcomeForOptionId(req.options, autoAllow.optionId);
+				if (result?.decision === "allow") {
+					if (result.source !== "list") {
+						this.reportStat("evaluatorAllows");
+						if (result.fallbackUsed) this.reportStat("jevChatFallbacks");
+					}
+					return outcomeForOptionId(req.options, autoAllow.optionId);
+				}
+				if (!result) {
+					// No evaluator verdict available: pi-backend records an evaluator failure.
+					this.reportStat("evaluatorFailures");
+					this.reportStat("softRejections");
+				} else if (result.source !== "list") {
+					this.reportStat("softRejections");
+					if (result.evaluatorFailure) this.reportStat("evaluatorFailures");
+				}
 			} catch {
 				if (!this.active(conn) || signal.aborted) return { outcome: "cancelled" } as const;
+				this.reportStat("evaluatorFailures");
+				this.reportStat("softRejections");
 			}
 			return deny("evaluator");
 		}
@@ -632,7 +667,12 @@ export class VibeRun {
 		if (!this.active(conn)) return { outcome: "cancelled" } as const;
 		this.phase("resuming after approval decision");
 		const selected = options.filter((option) => option.name === choice);
-		if (selected.length !== 1 || selected[0]!.kind.startsWith("reject")) return deny(choice === undefined ? "dismissed" : "user");
+		if (selected.length !== 1 || selected[0]!.kind.startsWith("reject")) {
+			// A dismissed dialog records nothing, like pi-backend's ask() on cancel.
+			if (choice !== undefined) this.reportStat("humanDenials");
+			return deny(choice === undefined ? "dismissed" : "user");
+		}
+		this.reportStat("humanApprovals");
 		return outcomeForOptionId(req.options, selected[0]!.optionId);
 	}
 
@@ -673,6 +713,8 @@ export class VibeRun {
 		// out, the repeat awaits the first decision instead of stacking dialogs.
 		const pending = this.pendingReviews.get(key);
 		if (pending) return pending;
+		// One stat per review dialog, like the APPROVAL_TOOL handler in pi-backend.
+		this.reportStat("escalations");
 		const review = this.reviewOnce(conn, entry, key, justification);
 		this.pendingReviews.set(key, review);
 		void review.then(() => this.pendingReviews.delete(key), () => this.pendingReviews.delete(key));
@@ -715,9 +757,13 @@ export class VibeRun {
 			// The grant survives the end of the turn that triggered the escalation: the
 			// calling program may already be dead, and the exact retry happens later.
 			this.allowOnce.add(key);
+			this.reportStat("humanApprovals");
 			return "Approved once. Retry the exact original tool call; changing its arguments requires a new evaluation.";
 		}
-		if (decision === "Deny") return "Denied by the user. Do not retry this call during this run; pursue a safer approach.";
+		if (decision === "Deny") {
+			this.reportStat("humanDenials");
+			return "Denied by the user. Do not retry this call during this run; pursue a safer approach.";
+		}
 		return "Approval was cancelled. Pursue a safer approach or tell the user what is blocked.";
 	}
 }

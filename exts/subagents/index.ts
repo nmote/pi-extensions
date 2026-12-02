@@ -267,6 +267,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		getFastMode: () => getFastMode(pi),
 		onLiveCountChange: refreshStatus,
 		onAutoApproveStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),
+		onStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),
 		onGuidanceRequest: (request, ctx) => requestGuidance(pi, ctx, request),
 		onApprovalRequest: (ctx, title, choices) => requestApprovalDialog(pi, ctx, title, choices),
 		onEvaluateCall: (ctx, tool, rawInput) => evaluateVibeCall(pi, ctx, tool, rawInput, ctx.cwd),
