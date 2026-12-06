@@ -215,6 +215,23 @@ try {
 		.map((row) => row.value).join() === "low,high");
 	await restored.shutdown();
 
+	// Vibe maps model_stream_failed to an internal ACP error without structured details.
+	scenario([{ error: { code: -32603, message: "Private upstream error text (502)", data: null } }]);
+	const failing = manager();
+	const [failed] = await failing.start([task()], cwd, ctx);
+	const failureState = failing.persistedState();
+	check("unstructured ACP prompt errors use the generic provider failure", failed?.status === "failed"
+		&& failed.failureKind === "provider" && failed.error === "vibe-acp request failed"
+		&& failureState[0]?.snapshot.error === failed.error);
+	const reloadedFailure = manager();
+	reloadedFailure.restore(failureState);
+	const status = reloadedFailure.status(failed!.id)[0];
+	const resumeBlocked = await reloadedFailure.continue(failed!.id, "after failure", () => "manual", ctx).then(
+		() => false, (error: unknown) => error instanceof Error && error.message.includes("while failed"));
+	check("a failed first Vibe turn cannot resume from the session ID alone", !!failureState[0]?.vibeSessionId
+		&& failed?.recoverable === false && status?.recoverable === false && resumeBlocked
+		&& rows().filter((row) => row.promptText).length === 1);
+
 	scenario(done, { loadError: "Session not found: fake-vibe-session" });
 	const missingSession = manager();
 	missingSession.restore(saved);

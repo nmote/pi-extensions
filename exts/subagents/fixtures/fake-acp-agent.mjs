@@ -51,6 +51,11 @@ function advance() {
 			prompt.request = { id };
 			return send({ id, method: "elicitation/create", params: { sessionId, ...step.elicitation } });
 		}
+		if (step.error) {
+			send({ id: prompt.id, error: step.error });
+			prompt = undefined;
+			return;
+		}
 		if (step.stopReason) return finish(step.stopReason, step.usage);
 	}
 	finish("end_turn");
