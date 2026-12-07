@@ -16,6 +16,7 @@ const script = scenario.script ?? [
 	{ stopReason: "end_turn" },
 ];
 let prompt;
+let finishLoad;
 let nextRequestId = 0;
 
 function log(value) {
@@ -74,7 +75,15 @@ function receive(line) {
 			} });
 			return respond({ protocolVersion: scenario.protocolVersion ?? 1, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } } });
 		case "session/load":
+			log({ loadSessionId: params.sessionId });
 			if (scenario.loadError) return error(-32602, scenario.loadError);
+			if (scenario.loadPermission) {
+				finishLoad = () => respond({ configOptions });
+				return send({ id: "load-permission", method: "session/request_permission", params: {
+					sessionId, toolCall: { toolCallId: "load-tool" },
+					options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+				} });
+			}
 			return respond({ configOptions });
 		case "session/new":
 			log({ newSessionSystemPrompt: params.systemPrompt ?? null });
@@ -107,6 +116,12 @@ function receive(line) {
 			return;
 		case "session/close": return respond({});
 		case undefined:
+			if (id === "load-permission" && finishLoad) {
+				log({ loadOutcome: result?.outcome });
+				finishLoad();
+				finishLoad = undefined;
+				return;
+			}
 			if (prompt?.request?.id === id && prompt?.request) {
 				const { permissionRequest } = prompt.request;
 				log(permissionRequest ? { permissionRequest, outcome: result?.outcome } : { elicitationResult: result });

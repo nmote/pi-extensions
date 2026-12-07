@@ -135,8 +135,12 @@ function formatResult(result: SubagentSnapshot): string {
 		case "completed":
 			return `${heading}\n\n${truncateOutput(result.output || "(no output)")}`;
 		case "cancelled":
-		case "failed":
-			return `${heading}\n\n${result.error || "Unknown failure"}${result.recoverable ? `\n\nContext saved. Use subagent_continue with id ${result.id} after considering the error; no automatic retry.` : ""}${result.sessionFile ? `\n\nSession: ${result.sessionFile}` : ""}`;
+		case "failed": {
+			const recovery = result.recoverable ? `\n\nContext saved. Use subagent_continue with id ${result.id} after considering the error; no automatic retry.` : "";
+			const warning = result.recoverable && result.backend === "vibe"
+				? " Vibe may resume unfinished work during session load. Check for side effects before asking it to repeat work." : "";
+			return `${heading}\n\n${result.error || "Unknown failure"}${recovery}${warning}${result.sessionFile ? `\n\nSession: ${result.sessionFile}` : ""}`;
+		}
 		default:
 			return `${heading}\n\n${formatExpandedMetadata(result)}`;
 	}

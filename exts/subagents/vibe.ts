@@ -194,7 +194,6 @@ export class VibeRun {
 	private readonly allowOnce = new Set<string>();
 	private readonly pendingReviews = new Map<string, Promise<string>>();
 	private messageId?: string;
-	private resumed = false;
 
 	constructor(
 		readonly id: string,
@@ -274,7 +273,7 @@ export class VibeRun {
 	}
 
 	private isRecoverable(): boolean {
-		return this.resumed && !!this.vibeSessionId && ["failed", "cancelled"].includes(this.state.status)
+		return !!this.vibeSessionId && ["failed", "cancelled"].includes(this.state.status)
 			&& !["protocol", "policy"].includes(this.state.failureKind ?? "");
 	}
 
@@ -418,7 +417,6 @@ export class VibeRun {
 		this.sendSupervision = !!loading || !append;
 		this.vibeSessionId = session.sessionId;
 		conn.config = session.configOptions;
-		this.resumed = !!loading;
 		conn.replaying = false;
 		this.deps.onStateChange();
 		return conn;

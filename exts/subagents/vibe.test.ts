@@ -63,7 +63,7 @@ const done = [
 	{ stopReason: "end_turn" },
 ];
 function scenario(script: unknown[], options: {
-	configOptions?: unknown[]; loadError?: string; protocolVersion?: number; ignoreConfigId?: string; modelThinking?: Record<string, string>;
+	configOptions?: unknown[]; loadError?: string; loadPermission?: boolean; protocolVersion?: number; ignoreConfigId?: string; modelThinking?: Record<string, string>;
 } = {}) {
 	writeFileSync(scenarioPath, JSON.stringify({ script, ...options }));
 	writeFileSync(logPath, "");
@@ -219,23 +219,38 @@ try {
 	scenario([{ error: { code: -32603, message: "Private upstream error text (502)", data: null } }]);
 	const failing = manager();
 	const [failed] = await failing.start([task()], cwd, ctx);
-	const failureState = failing.persistedState();
-	check("unstructured ACP prompt errors use the generic provider failure", failed?.status === "failed"
+	const failureState = restoreSubagents([{ type: "custom", customType: SUBAGENT_STATE_ENTRY, data: subagentState(failing.persistedState()) } as SessionEntry]);
+	check("unstructured ACP prompt errors use the generic provider failure without retrying", failed?.status === "failed"
 		&& failed.failureKind === "provider" && failed.error === "vibe-acp request failed"
-		&& failureState[0]?.snapshot.error === failed.error);
-	const reloadedFailure = manager();
+		&& failureState[0]?.snapshot.error === failed.error
+		&& rows().filter((row) => row.promptText).length === 1 && !rows().some((row) => row.loadSessionId));
+	await failing.shutdown();
+
+	scenario(done, { loadPermission: true, configOptions: [
+		select("mode", "mode", ["auto-approve", "ask"]), select("model", "model", [alias]),
+	] });
+	const reloadedFailure = manager(async () => "Allow once");
 	reloadedFailure.restore(failureState);
 	const status = reloadedFailure.status(failed!.id)[0];
-	const resumeBlocked = await reloadedFailure.continue(failed!.id, "after failure", () => "manual", ctx).then(
-		() => false, (error: unknown) => error instanceof Error && error.message.includes("while failed"));
-	check("a failed first Vibe turn cannot resume from the session ID alone", !!failureState[0]?.vibeSessionId
-		&& failed?.recoverable === false && status?.recoverable === false && resumeBlocked
-		&& rows().filter((row) => row.promptText).length === 1);
+	const resumed = await reloadedFailure.continue(failed!.id, "check existing work", () => "manual", ctx);
+	const recoveryRows = rows();
+	const recoveryPrompts = recoveryRows.filter((row) => row.promptText);
+	check("a failed first Vibe turn can continue explicitly after reload", failed?.recoverable === true && status?.recoverable === true
+		&& resumed.id === failed.id && resumed.status === "idle"
+		&& recoveryRows.some((row) => row.loadSessionId === failureState[0]?.vibeSessionId)
+		&& !recoveryRows.some((row) => "newSessionSystemPrompt" in row)
+		&& recoveryPrompts.length === 1 && recoveryPrompts[0].promptText.startsWith("Task: check existing work\n")
+		&& !recoveryPrompts[0].promptText.includes("/literal task"));
+	const askIndex = recoveryRows.findIndex((row) => row.configId === "mode" && row.value === "ask");
+	check("recovery cancels load permissions and sets ask mode before the new prompt",
+		recoveryRows.some((row) => row.loadOutcome?.outcome === "cancelled")
+		&& askIndex >= 0 && askIndex < recoveryRows.findIndex((row) => row.promptText));
+	await reloadedFailure.shutdown();
 
 	scenario(done, { loadError: "Session not found: fake-vibe-session" });
 	const missingSession = manager();
-	missingSession.restore(saved);
-	const missingRun = await missingSession.continue(first.id, "try missing session", () => "manual", ctx);
+	missingSession.restore(failureState);
+	const missingRun = await missingSession.continue(failed!.id, "try missing session", () => "manual", ctx);
 	check("session-not-found is an unrecoverable policy failure", missingRun.status === "failed" && missingRun.failureKind === "policy"
 		&& missingRun.recoverable === false && missingRun.error === "saved vibe session is missing; this run cannot be resumed");
 
@@ -249,7 +264,8 @@ try {
 	scenario(done, { configOptions: [select("mode", "mode", ["auto-approve"]), select("model", "model", [alias, preferences.vibeModel!])] });
 	const beforeUnsafeMode = prompts.length;
 	const [unsafeMode] = await manager().start([task()], cwd, ctx);
-	check("Vibe does not prompt if ask mode is unavailable", unsafeMode?.failureKind === "policy" && prompts.length === beforeUnsafeMode);
+	check("Vibe does not prompt or offer recovery if ask mode is unavailable", unsafeMode?.failureKind === "policy"
+		&& !unsafeMode.recoverable && prompts.length === beforeUnsafeMode);
 
 	scenario(done, { configOptions: [select("approval", "mode", ["auto-approve", "ask"])], ignoreConfigId: "approval" });
 	const [ignoredAsk] = await manager().start([task()], cwd, ctx);
