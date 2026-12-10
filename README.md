@@ -20,6 +20,7 @@ extension's README lists its commands, agent tools, and usage requirements.
 | [keep-awake](exts/keep-awake/README.md) | Prevent macOS idle sleep during agent work |
 | [model-list](exts/model-list/README.md) | Available Pi model discovery |
 | [provider-ids](exts/provider-ids/README.md) | Provider request identifiers for troubleshooting |
+| [redraw](exts/redraw/README.md) | Shortcut to repaint the screen |
 | [session-memory](exts/session-memory/README.md) | Branch-aware session notes and todos |
 | [session-topic](exts/session-topic/README.md) | Automatic session titles and summaries |
 | [small-model](exts/small-model/README.md) | Shared background-model selection |

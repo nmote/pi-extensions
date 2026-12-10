@@ -26,6 +26,7 @@
       "./exts/keep-awake/index.ts",
       "./exts/model-list/index.ts",
       "./exts/provider-ids/index.ts",
+      "./exts/redraw/index.ts",
       "./exts/session-memory/index.ts",
       "./exts/session-topic/index.ts",
       "./exts/small-model/index.ts",
