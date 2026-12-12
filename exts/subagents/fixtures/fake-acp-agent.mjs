@@ -9,7 +9,7 @@ const select = (id, values) => ({ id, category: id, type: "select", currentValue
 const configOptions = scenario.configOptions ?? [
 	select("mode", ["ask", "accept-edits", "smart-approve", "auto-approve"]),
 	select("model", aliases),
-	select("thinking", ["low", "medium", "high"]),
+	{ ...select("thinking", ["low", "medium", "high"]), category: "thought_level" },
 ];
 const script = scenario.script ?? [
 	{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "fake done" } } },
@@ -98,7 +98,7 @@ function receive(line) {
 			if (config && configId !== scenario.ignoreConfigId) {
 				const thinking = scenario.modelThinking?.[value];
 				if (config.category === "model" && config.currentValue !== value && thinking !== undefined) {
-					configOptions.find((option) => option.category === "thinking").currentValue = thinking;
+					configOptions.find((option) => option.id === "thinking").currentValue = thinking;
 				}
 				config.currentValue = value;
 			}

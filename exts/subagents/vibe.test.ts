@@ -158,7 +158,9 @@ try {
 		&& notionalCost("nope", fakeRegistry, 1_000_000, 0, 0) === 0);
 	writeFileSync(join(cwd, "AGENT_CONFIG.md"), "Shared global test instructions.\n");
 	scenario([...done]);
-	const [withConfig] = await manager().start([task()], cwd, ctx);
+	const [withConfig] = await manager().start([task({ thinkingLevel: "high" })], cwd, ctx);
+	check("Vibe applies explicit high effort with the thought_level category",
+		rows().some((row) => row.configId === "thinking" && row.value === "high"));
 	const promptText = rows().map((row) => row.promptText ?? "").join("\n");
 	check("vibe subagent prompt includes the global agent config block", withConfig?.status === "idle"
 		&& promptText.includes("<global_user_instructions>") && promptText.includes("Shared global test instructions."));
@@ -170,7 +172,7 @@ try {
 	scenario([...call("c1", "printf test"), ...done], { configOptions: [
 		select("approval", "mode", ["ask", "smart-approve"]),
 		select("alias", "model", ["mistral-medium-latest", alias]),
-		select("effort", "thinking", ["medium", "low", "high"]),
+		select("thinking", "thinking", ["medium", "low", "high"]),
 	], modelThinking: { [alias]: "high" } });
 	let directDialogs = 0, allowEvaluations = 0;
 	const approve = manager(async (_ctx, title) => {
@@ -183,7 +185,7 @@ try {
 	const [first] = await approve.start([task()], cwd, ctx);
 	check("Vibe uses the selected model and effort, asks for approval, and returns output", first?.status === "idle" && first.output === "done"
 		&& outcomes().join() === "allow_once" && rows().some((row) => row.configId === "alias" && row.value === alias)
-		&& rows().some((row) => row.configId === "effort" && row.value === "low") && first.model === `vibe/${alias}`);
+		&& rows().some((row) => row.configId === "thinking" && row.value === "low") && first.model === `vibe/${alias}`);
 	check("the first prompt has a task prefix and supervisor instructions", prompts[0]?.startsWith("Task: /literal task") === true
 		&& prompts[0].includes("You are a subagent supervised by a parent coding agent"));
 	check("usage updates are cumulative", first.totalUsage.totalTokens === 12 && first.contextUsage?.percent === 20
@@ -199,7 +201,7 @@ try {
 		&& second.model === `vibe/${preferences.vibeModel}`);
 	check("auto uses the parent evaluator and allows without a human dialog", allowEvaluations === 1 && directDialogs === 1
 		&& outcomes().join() === "allow_once,allow_once");
-	check("clearing effort resets a fresh session to the thinking default of its initially selected model", rows().filter((row) => row.configId === "effort")
+	check("clearing effort resets a fresh session to the thinking default of its initially selected model", rows().filter((row) => row.configId === "thinking")
 		.map((row) => row.value).join() === "low,high");
 	const saved = restoreSubagents([{ type: "custom", customType: SUBAGENT_STATE_ENTRY, data: subagentState(approve.persistedState()) } as SessionEntry]);
 	await approve.shutdown();
@@ -211,7 +213,7 @@ try {
 	check("reload restores the ACP session and refreshes supervision instructions", third.status === "idle" && third.backend === "vibe"
 		&& loaded.join() === "fake-vibe-session" && saved[0]?.task.backend === "vibe"
 		&& resumedPrompt.startsWith("Task: after reload\n") && resumedPrompt.includes("**Blocked:**"));
-	check("resuming without resolved effort leaves the model's thinking setting alone", rows().filter((row) => row.configId === "effort")
+	check("resuming without resolved effort leaves the model's thinking setting alone", rows().filter((row) => row.configId === "thinking")
 		.map((row) => row.value).join() === "low,high");
 	await restored.shutdown();
 

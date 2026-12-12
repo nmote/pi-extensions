@@ -442,7 +442,7 @@ export class VibeRun {
 			throw new VibeFailure(`Unknown vibe model alias "${alias}". Advertised by vibe-acp: ${aliases.join(", ") || "none"}`, "provider");
 		}
 		if (model.currentValue !== alias || this.state.taskNumber === 1) await set(model, alias);
-		const thinking = findConfigOption(conn.config, { category: "thinking" });
+		const thinking = findConfigOption(conn.config, { id: "thinking", category: "thought_level" });
 		if (conn.captureInitialThinking) {
 			conn.initialThinking = text(thinking?.currentValue);
 			conn.captureInitialThinking = false;
