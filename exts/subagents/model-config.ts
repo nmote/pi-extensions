@@ -2,14 +2,14 @@
  * Preferred subagent models for routine and complex tasks.
  *
  * The choice lives at ~/.pi/agent/extensions/subagent-models.json and is
- * managed by /subagent-models and /vibe-subagent-model. Pi slot preferences
- * are advisory; Vibe runs use the saved Vibe alias.
+ * managed by /subagent-models.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { vibeModel } from "../shared/vibe-models.ts";
 import { pickModel } from "../shared/small-model.ts";
 import type { NamedModel } from "../shared/small-model-picker.ts";
 
@@ -30,7 +30,6 @@ export interface SubagentModelRef {
 export interface SubagentModelsConfig {
 	routine?: SubagentModelRef;
 	complex?: SubagentModelRef;
-	vibeModel?: string;
 }
 
 export function configPath(): string {
@@ -68,7 +67,6 @@ export function loadSubagentModels(path = configPath()): SubagentModelsConfig {
 	return {
 		routine: parseRef(raw.routine),
 		complex: parseRef(raw.complex),
-		...(typeof raw.vibeModel === "string" && raw.vibeModel.trim() ? { vibeModel: raw.vibeModel } : {}),
 	};
 }
 
@@ -107,16 +105,6 @@ export function clearSubagentModel(slot: SubagentModelSlot, path = configPath())
 	writeConfig(path, config);
 }
 
-export function saveVibeModel(alias: string, path = configPath()): void {
-	writeConfig(path, { ...readConfig(path), vibeModel: alias });
-}
-
-export function clearVibeModel(path = configPath()): void {
-	const config = readConfig(path) ?? {};
-	delete config.vibeModel;
-	writeConfig(path, config);
-}
-
 export function formatModelRef(ref: SubagentModelRef): string {
 	return `${ref.provider}/${ref.model}${ref.thinkingLevel ? ` (thinkingLevel: ${ref.thinkingLevel})` : ""}`;
 }
@@ -130,26 +118,13 @@ export interface SubagentModelPolicy {
 
 /** Build advisory model guidance from the saved preferences. */
 export function describeSubagentModelPolicy(config: SubagentModelsConfig): SubagentModelPolicy {
-	const vibeAlias = config.vibeModel ? `\`${config.vibeModel}\`` : "unset — run /vibe-subagent-model";
-	const vibeSetting = config.vibeModel || config.routine?.provider === "vibe" || config.complex?.provider === "vibe"
-		? `Vibe model: ${vibeAlias}. Vibe runs never take a per-call model.`
-		: undefined;
-	const formatSlot = (ref: SubagentModelRef | undefined, fallback: string) => {
-		if (!ref) return fallback;
-		if (ref.provider !== "vibe") return formatModelRef(ref);
-		return `vibe backend (model from /vibe-subagent-model = ${vibeAlias}, effort ${ref.thinkingLevel ?? "default"}) — call subagent with backend:'vibe', never model`;
-	};
-	const routine = formatSlot(config.routine, "the session model");
-	const complex = formatSlot(config.complex, "the session model (omit model)");
+	const routine = config.routine ? formatModelRef(config.routine) : "the session model";
+	const complex = config.complex ? formatModelRef(config.complex) : "the session model (omit model)";
+	const guidance = "Pass the matching slot to use its saved model and effort. Honor an explicit user request for a model or thinking level first.";
 	return {
-		text:
-			`Preferred subagent models (advisory, not binding): routine tasks -> ${routine}; complex tasks -> ${complex}. ` +
-			"Pass the recommended thinkingLevel explicitly when it fits. An explicit user request for a model or thinking level always overrides these." +
-			(vibeSetting ? `\n${vibeSetting}` : ""),
+		text: `Preferred subagent models (advisory, not binding): routine tasks -> ${routine}; complex tasks -> ${complex}. ${guidance}`,
 		guidelines: [
-			`Prefer the user's subagent model preferences when they fit: routine tasks -> ${routine}, complex tasks -> ${complex}. ` +
-				"These are advisory; pass the recommended thinkingLevel explicitly when it fits, and honor an explicit user request for a model or thinking level first.",
-			...(vibeSetting ? [vibeSetting] : []),
+			`Prefer the user's subagent model preferences when they fit: routine tasks -> ${routine}, complex tasks -> ${complex}. ${guidance}`,
 		],
 	};
 }
@@ -158,7 +133,7 @@ export function describeSubagentModelPolicy(config: SubagentModelsConfig): Subag
 export async function pickSubagentModel(
 	ctx: ExtensionContext,
 	slot: SubagentModelSlot,
-	options: { signal?: AbortSignal } = {},
+	options: { signal?: AbortSignal; aliases?: readonly string[] } = {},
 ): Promise<NamedModel | undefined> {
 	const config = loadSubagentModels();
 	const current = config[slot];
@@ -166,23 +141,12 @@ export async function pickSubagentModel(
 	const title = currentRef
 		? `Pick the model for ${slot} subagent tasks (current: ${currentRef}):`
 		: `Pick the model for ${slot} subagent tasks:`;
-	const picked = await pickModel(ctx, {
+	return pickModel(ctx, {
 		signal: options.signal,
 		title,
 		emptyMessage: "subagent-models: no authenticated models available",
 		saveErrorPrefix: "subagent-models: could not save model selection",
-		extraCandidates: [{
-			provider: "vibe",
-			id: config.vibeModel ?? "",
-			name: "Mistral Vibe (vibe-acp backend — model from /vibe-subagent-model)",
-		}],
-		save: (provider, model) => {
-			if (provider !== "vibe" || config.vibeModel) saveSubagentModel(slot, provider, model);
-		},
+		extraCandidates: options.aliases?.map(vibeModel),
+		save: (provider, model) => saveSubagentModel(slot, provider, model),
 	});
-	if (picked?.provider === "vibe" && !config.vibeModel) {
-		ctx.ui.notify("Set the vibe model first with /vibe-subagent-model", "error");
-		return undefined;
-	}
-	return picked;
 }

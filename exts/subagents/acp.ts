@@ -67,15 +67,31 @@ export interface AcpInitializeResult {
 }
 export interface AcpSessionResult { sessionId: string; modes?: unknown; configOptions?: AcpConfigOption[] }
 
-export function resolveVibeAcpCommand(env: NodeJS.ProcessEnv = process.env): string {
+function findExecutable(name: string, env: NodeJS.ProcessEnv): string | undefined {
+	let installed = false;
 	for (const directory of env.PATH?.split(delimiter) ?? []) {
-		const command = resolve(directory, "vibe-acp");
+		const command = resolve(directory, name);
 		try {
+			if (!statSync(command, { throwIfNoEntry: false })?.isFile()) continue;
+			installed = true;
 			accessSync(command, constants.X_OK);
-			if (statSync(command).isFile()) return command;
+			return command;
 		} catch { /* Try the next directory. */ }
 	}
-	throw new Error("Install Mistral Vibe and ensure vibe-acp is on PATH.");
+	if (installed) throw new Error(`${name} is not executable.`);
+	return undefined;
+}
+
+export function findVibeAcpCommand(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	const command = findExecutable("vibe-acp", env);
+	if (!command && findExecutable("vibe", env)) throw new Error("Found Vibe but not vibe-acp. Check your installation and PATH.");
+	return command;
+}
+
+export function resolveVibeAcpCommand(env: NodeJS.ProcessEnv = process.env): string {
+	const command = findVibeAcpCommand(env);
+	if (!command) throw new Error("Install Mistral Vibe and ensure vibe-acp is on PATH.");
+	return command;
 }
 
 export function findConfigOption(options: AcpConfigOption[] | undefined, match: { id?: string; category?: string }): AcpConfigOption | undefined {

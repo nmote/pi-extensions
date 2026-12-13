@@ -6,13 +6,14 @@ import {
 	truncateHead,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { matchingModelIds } from "./models.ts";
+import { VIBE_MODELS_CHANNEL, vibeModel } from "../shared/vibe-models.ts";
+import { matchingModelIds, type AvailableModel } from "./models.ts";
 
-export const listModelsTool = defineTool({
+const listModelsTool = (extra: AvailableModel[]) => defineTool({
 	name: "list_models",
 	label: "List Models",
 	description:
-		"List models available to Pi, optionally filtered by a case-insensitive substring. Returns exact provider/model identifiers suitable for subagent model selection.",
+		"List available subagent models, optionally filtered by a case-insensitive substring. Returns exact provider/model identifiers suitable for subagent model selection.",
 	promptSnippet: "List available model identifiers for subagent selection",
 	parameters: Type.Object({
 		query: Type.Optional(
@@ -20,7 +21,7 @@ export const listModelsTool = defineTool({
 		),
 	}),
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-		const models = matchingModelIds(ctx.modelRegistry.getAvailable(), params.query);
+		const models = matchingModelIds([...ctx.modelRegistry.getAvailable(), ...extra], params.query);
 
 		if (models.length === 0) {
 			return {
@@ -53,5 +54,14 @@ export const listModelsTool = defineTool({
 });
 
 export default function modelList(pi: ExtensionAPI): void {
-	pi.registerTool(listModelsTool);
+	const extra: AvailableModel[] = [];
+	const unsubscribe = pi.events.on(VIBE_MODELS_CHANNEL, (aliases) => {
+		if (!Array.isArray(aliases)) return;
+		extra.length = 0;
+		for (const id of aliases) {
+			if (typeof id === "string") extra.push(vibeModel(id));
+		}
+	});
+	pi.on("session_shutdown", () => unsubscribe());
+	pi.registerTool(listModelsTool(extra));
 }

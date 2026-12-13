@@ -1,6 +1,6 @@
 # Model list
 
-Lets the agent discover Pi's available models and their exact provider/model identifiers, useful when choosing models for subagents.
+Lists exact provider/model identifiers for subagents, including `vibe/<alias>` once background discovery finishes.
 
 ## Slash commands
 

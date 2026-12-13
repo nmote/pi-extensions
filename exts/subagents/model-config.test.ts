@@ -1,18 +1,16 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import subagents from "./index.ts";
 import {
 	clearSubagentModel,
-	clearVibeModel,
 	describeSubagentModelPolicy,
 	formatModelRef,
 	loadSubagentModels,
 	pickSubagentModel,
 	saveSubagentModel,
 	saveSubagentEffort,
-	saveVibeModel,
 } from "./model-config.ts";
 
 let failures = 0;
@@ -27,6 +25,7 @@ function check(name: string, condition: boolean): void {
 function pickerCtx(choice?: string) {
 	const notifications: Array<{ message: string; level: string }> = [];
 	let selectTitle = "";
+	let selectOptions: string[] = [];
 	const models = [
 		{ provider: "test", id: "tiny", name: "Tiny" },
 		{ provider: "test", id: "small", name: "Small" },
@@ -37,8 +36,9 @@ function pickerCtx(choice?: string) {
 			hasUI: true,
 			mode: "rpc",
 			ui: {
-				select: async (title: string) => {
+				select: async (title: string, options: string[]) => {
 					selectTitle = title;
+					selectOptions = options;
 					return choice;
 				},
 				notify: (message: string, level: string) => notifications.push({ message, level }),
@@ -50,6 +50,7 @@ function pickerCtx(choice?: string) {
 		} as unknown as ExtensionContext,
 		notifications,
 		title: () => selectTitle,
+		options: () => selectOptions,
 	};
 }
 
@@ -83,40 +84,23 @@ async function main(): Promise<void> {
 		const cleared = loadSubagentModels(path);
 		check("clear removes only the complex slot", cleared.complex === undefined && cleared.routine?.model === "claude-haiku-4-5");
 
-		const beforeVibe = { ...cleared, other: true };
-		writeFileSync(path, JSON.stringify(beforeVibe));
-		saveVibeModel("vibe-large", path);
-		check("Vibe alias round-trips without replacing slot preferences", loadSubagentModels(path).vibeModel === "vibe-large" && loadSubagentModels(path).routine?.model === cleared.routine?.model);
-		clearVibeModel(path);
-		check("clearing the Vibe alias leaves other fields intact", loadSubagentModels(path).vibeModel === undefined && JSON.stringify(JSON.parse(readFileSync(path, "utf8"))) === JSON.stringify(beforeVibe));
-
-		writeFileSync(path, JSON.stringify({ routine: { provider: 1 }, complex: { model: "missing-provider" }, vibeModel: "" }));
+		writeFileSync(path, JSON.stringify({ routine: { provider: 1 }, complex: { model: "missing-provider" }, vibeModel: "legacy" }));
 		const invalid = loadSubagentModels(path);
-		check("invalid config fields are ignored", invalid.routine === undefined && invalid.complex === undefined && invalid.vibeModel === undefined);
+		check("invalid slots and the legacy global Vibe alias are ignored", invalid.routine === undefined && invalid.complex === undefined && !("vibeModel" in invalid));
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}
 
 	check("formatModelRef joins provider and model", formatModelRef({ provider: "test", model: "tiny" }) === "test/tiny");
 
-	const none = describeSubagentModelPolicy({});
-	const defaultSlots = "routine tasks -> the session model; complex tasks -> the session model (omit model)";
-	check("policy without Vibe keeps the original text and guidelines",
-		none.text === `Preferred subagent models (advisory, not binding): ${defaultSlots}. Pass the recommended thinkingLevel explicitly when it fits. An explicit user request for a model or thinking level always overrides these.` &&
-		none.guidelines.length === 1 &&
-		none.guidelines[0] === `Prefer the user's subagent model preferences when they fit: ${defaultSlots.replace(";", ",")}. These are advisory; pass the recommended thinkingLevel explicitly when it fits, and honor an explicit user request for a model or thinking level first.`);
-
-	const routine = { provider: "vibe", model: "old-alias", thinkingLevel: "high" } as const;
-	const vibePolicy = describeSubagentModelPolicy({ routine, vibeModel: "vibe-large" });
-	const vibeLine = "routine tasks -> vibe backend (model from /vibe-subagent-model = `vibe-large`, effort high) — call subagent with backend:'vibe', never model";
-	check("Vibe policy uses the live alias and slot effort on both surfaces", vibePolicy.text.includes(vibeLine) && vibePolicy.guidelines.some((line) => line.includes(vibeLine)) && !vibePolicy.text.includes("old-alias"));
-	for (const [config, setting] of [
-		[{ routine }, "unset — run /vibe-subagent-model"],
-		[{ vibeModel: "vibe-large" }, "`vibe-large`"],
-	] as const) {
-		const policy = describeSubagentModelPolicy(config);
-		check(`Vibe policy surfaces ${setting}`, policy.text.includes(`Vibe model: ${setting}`) && policy.guidelines.some((line) => line.includes(`Vibe model: ${setting}`)));
-	}
+	const vibePolicy = describeSubagentModelPolicy({
+		routine: { provider: "vibe", model: "small", thinkingLevel: "low" },
+		complex: { provider: "vibe", model: "large", thinkingLevel: "high" },
+	});
+	check("both policy surfaces show each Vibe slot's alias and effort",
+		[vibePolicy.text, vibePolicy.guidelines.join("\n")].every((text) =>
+			text.includes("routine tasks -> vibe/small (thinkingLevel: low)") &&
+			text.includes("complex tasks -> vibe/large (thinkingLevel: high)")));
 
 	const configured = describeSubagentModelPolicy({ routine: { provider: "test", model: "tiny" } });
 	check("configured slots replace the session model", configured.text.includes("routine tasks -> test/tiny"));
@@ -179,16 +163,14 @@ async function main(): Promise<void> {
 		check("command clearing complex keeps other slots", loadSubagentModels().complex === undefined && loadSubagentModels().routine?.model === "small");
 		check("clearing restores the session-model guidance", tools.get("subagent")?.description.includes("complex tasks -> the session model (omit model)"));
 
-		const unsetVibe = pickerCtx("vibe/");
-		check("selecting Vibe without an alias fails without changing the slot", await pickSubagentModel(unsetVibe.ctx, "routine") === undefined &&
-			unsetVibe.notifications.at(-1)?.message === "Set the vibe model first with /vibe-subagent-model" &&
-			unsetVibe.notifications.at(-1)?.level === "error" && loadSubagentModels().routine?.model === "small");
-		saveVibeModel("vibe-large");
+		check("the picker lists no Vibe entries without discovered aliases", first.options().every((id) => !id.startsWith("vibe/")));
 		saveSubagentEffort("routine", "high");
-		const pickedVibe = await pickSubagentModel(pickerCtx("vibe/vibe-large").ctx, "routine");
+		const vibePicker = pickerCtx("vibe/vibe-large");
+		const pickedVibe = await pickSubagentModel(vibePicker.ctx, "routine", { aliases: ["vibe-small", "vibe-large"] });
+		check("the picker offers all discovered aliases alongside Pi models", ["test/tiny", "vibe/vibe-small", "vibe/vibe-large"].every((id) => vibePicker.options().includes(id)));
 		const savedVibe = loadSubagentModels();
-		check("selecting Vibe persists the alias snapshot and preserves effort", pickedVibe?.provider === "vibe" && pickedVibe.id === "vibe-large" &&
-			savedVibe.routine?.provider === "vibe" && savedVibe.routine.model === "vibe-large" && savedVibe.routine.thinkingLevel === "high" && savedVibe.vibeModel === "vibe-large");
+		check("selecting a Vibe alias saves it in the slot and preserves effort", pickedVibe?.provider === "vibe" && pickedVibe.id === "vibe-large" &&
+			savedVibe.routine?.provider === "vibe" && savedVibe.routine.model === "vibe-large" && savedVibe.routine.thinkingLevel === "high");
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

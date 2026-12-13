@@ -12,16 +12,11 @@ function check(name: string, condition: boolean): void {
 	}
 }
 
-const dir = mkdtempSync(join(tmpdir(), "pi-agent-backend-"));
+const dir = mkdtempSync(join(tmpdir(), "pi-agent-model-"));
 try {
-	for (const [name, backend] of [["vibe", 'backend: "vibe"\n'], ["pi", "backend: pi\n"], ["invalid", "backend: bogus\n"], ["empty", "backend:\n"], ["default", ""]]) {
-		writeFileSync(join(dir, `${name}.md`), `---\nname: ${name}\n${backend}description: Example agent\n---\nWork\n`);
-	}
-	const { definitions, errors } = discoverAgents(dir);
-	const byName = new Map(definitions.map((definition) => [definition.name, definition]));
-	check("quoted Vibe and unquoted Pi backends parse", byName.get("vibe")?.backend === "vibe" && byName.get("pi")?.backend === "pi");
-	check("missing or empty backend is undefined", ["default", "empty"].every((name) => byName.has(name) && byName.get(name)?.backend === undefined));
-	check("invalid backend produces a discovery error", !byName.has("invalid") && errors.length === 1 && errors[0] === 'invalid.md: invalid frontmatter: backend must be "pi" or "vibe"');
+	writeFileSync(join(dir, "vibe.md"), '---\nname: vibe\ndescription: Example agent\nmodel: "vibe/my-alias"\nbackend: bogus\n---\nWork\n');
+	const { definitions: [agent], errors } = discoverAgents(dir);
+	check("frontmatter keeps the qualified model and ignores backend", agent?.model === "vibe/my-alias" && !("backend" in agent) && errors.length === 0);
 } finally {
 	rmSync(dir, { recursive: true, force: true });
 }

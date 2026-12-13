@@ -143,7 +143,7 @@ function harness(session = SessionManager.inMemory("/")) {
 	h.finish({ ...finished, output, sessionFile: "/sessions/child.jsonl", taskEndedAt: 3_001, updatedAt: 10_001, usage: {
 		...usage, totalTokens: 17, cost: { ...usage.cost, total: 0.012 },
 	} });
-	const vibe = { ...initial, id: "vibe-child", backend: "vibe", agent: "reviewer", cwd: "/review" } as const;
+	const vibe = { ...initial, id: "vibe-child", backend: "vibe", model: "vibe/mistral-large-4-0", agent: "reviewer", cwd: "/review" } as const;
 	h.register(vibe);
 	h.ack();
 	h.finish({
@@ -161,6 +161,7 @@ function harness(session = SessionManager.inMemory("/")) {
 	assert.match(message.content, /^Subagent child · task 1 finished\n\n報告 🔎\n\n---\n\nsecond line/);
 	assert.match(message.content, /\[Subagent output truncated\.\].*\n\nSee subagent_status/);
 	assert.match(message.content, /---\n\nSubagent vibe-child · task 1 failed\n\nVibe stopped\n\nSee subagent_status/);
+	assert.ok(h.session.getEntries().some((entry) => entry.type === "usage" && entry.provider === "subagent" && entry.model === vibe.model));
 	assert.doesNotMatch(message.content, /unclipped tail|waiting for user approval/);
 
 	let renderer: MessageRenderer | undefined;

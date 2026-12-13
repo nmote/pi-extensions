@@ -88,7 +88,7 @@ async function inSession(
 			const script = process.argv[1];
 			try {
 				process.argv[1] = fixture;
-				registerSubagents(pi);
+				registerSubagents(pi, null);
 			} finally {
 				process.argv[1] = script;
 			}

@@ -1,18 +1,19 @@
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI, type ExtensionContext, type ModelRegistry, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { VIBE_MODELS_CHANNEL } from "../shared/vibe-models.ts";
 import { AcpClient } from "./acp.ts";
 import { discoverNamedAgents, resolveSubagentTask, VIBE_APPROVAL_SENTENCE, type SubagentTaskInput } from "./agents.ts";
 import { registerSubagents } from "./index.ts";
 import { SubagentManager, type SubagentManagerOptions, type SubagentSnapshot, type UsageTotals } from "./manager.ts";
-import { loadSubagentModels, type SubagentModelsConfig } from "./model-config.ts";
+import type { SubagentModelsConfig } from "./model-config.ts";
 import { SUBAGENT_STATE_ENTRY, restoreSubagents, subagentState } from "./state.ts";
 import { SupervisorMcpHost } from "./supervisor-mcp.ts";
-import { invalidateVibeAliases, normalizeVibeCall, notionalCost, probeVibeAliases, resolveVibeModelPrices, supervisorToolPermissionEnv, VIBE_TO_PI_MODEL } from "./vibe.ts";
+import { normalizeVibeCall, notionalCost, resolveVibeModelPrices, supervisorToolPermissionEnv, VIBE_TO_PI_MODEL, type VibeInvocation } from "./vibe.ts";
 
 let failures = 0;
 function check(name: string, condition: boolean): void {
@@ -28,8 +29,10 @@ const scenarioPath = join(cwd, "scenario.json");
 const logPath = join(cwd, "log.jsonl");
 const invocation = { command: process.execPath, args: [fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url))] };
 const alias = "mistral-large-4-0";
-const routine = { provider: "vibe", model: "unused", thinkingLevel: "minimal" } as const;
-let preferences: SubagentModelsConfig = { vibeModel: alias, routine };
+const otherAlias = "mistral-medium-latest";
+const model = `vibe/${alias}`;
+const routine = { provider: "vibe", model: alias, thinkingLevel: "minimal" } as const;
+let preferences: SubagentModelsConfig = { routine };
 const env = {
 	FAKE_ACP_SCENARIO: scenarioPath, FAKE_ACP_LOG: logPath, PI_CODING_AGENT_DIR: cwd,
 	VIBE_ACP_LOGGING_ENABLED: "1", PI_SESSION_CUSTOM: "parent-only",
@@ -45,7 +48,7 @@ function manager(onApprovalRequest?: SubagentManagerOptions["onApprovalRequest"]
 }
 const agents = discoverNamedAgents().agents;
 const task = (input?: Partial<SubagentTaskInput>, mode = "manual") => resolveSubagentTask({
-	task: "/literal task", backend: "vibe", slot: "routine", ...input,
+	task: "/literal task", slot: "routine", ...input,
 }, { cwd, autoApproveMode: mode }, agents, preferences);
 const opts = [
 	{ optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -116,15 +119,17 @@ const timeout = setTimeout(() => {
 	process.exit(1);
 }, 20_000);
 try {
-	check("Vibe rejects per-call models and missing preferences",
-		throws(() => task({ model: "any" }), /never takes a per-call model/) &&
-		throws(() => resolveSubagentTask({ task: "test", backend: "vibe" }, { cwd }, agents), /\/vibe-subagent-model/));
-	check("both vibe slots require explicit slot or effort", throws(() => resolveSubagentTask({ task: "test", backend: "vibe" }, { cwd }, agents,
-		{ vibeModel: alias, routine, complex: routine }), /both routine and complex/));
-	check("a lone vibe slot supplies effort without an explicit slot", task({ slot: undefined }).thinkingLevel === "minimal");
-	check("vibe rejects named agents with tool restrictions, including an empty allowlist", [["read"], []].every((tools) =>
-		throws(() => resolveSubagentTask({ task: "test", backend: "vibe", agent: "restricted" }, { cwd },
-			[{ ...agents.find((entry) => entry.name === "vibe")!, name: "restricted", tools }], preferences), /cannot enforce a tool list/)));
+	const direct = resolveSubagentTask({ task: "test", model }, { cwd }, agents);
+	check("an explicit Vibe model needs no saved configuration",
+		direct.backend === "vibe" && direct.model === model && direct.vibeModel === alias);
+	const slotted = task();
+	check("a Vibe slot supplies the backend, alias and effort",
+		slotted.backend === "vibe" && slotted.model === model && slotted.vibeModel === alias && slotted.thinkingLevel === "minimal");
+	const named = { name: "reviewer", model, description: "Test agent", systemPrompt: "", filePath: "(test)" };
+	const namedInput = { task: "test", agent: named.name };
+	check("a named agent can select Vibe by model", resolveSubagentTask(namedInput, { cwd }, [named]).backend === "vibe");
+	check("Vibe rejects named agents with tool restrictions, including an empty allowlist", [["read"], []].every((tools) =>
+		throws(() => resolveSubagentTask(namedInput, { cwd }, [{ ...named, tools }]), /cannot enforce a tool list/)));
 	const original = { file_path: "private.txt" };
 	const normalized = normalizeVibeCall("file_system.read_file", original);
 	check("Vibe normalization maps file tools, preserves path precedence and leaves wire arguments intact", normalized.tool === "read"
@@ -194,29 +199,34 @@ try {
 
 	const childEnv = rows().find((row) => row.env)?.env;
 	check("managed Vibe disables wire logging and strips PI_SESSION_*", childEnv?.VIBE_ACP_LOGGING_ENABLED === "0" && childEnv?.PI_SESSION_CUSTOM === null);
-	preferences = { vibeModel: "mistral-medium-latest" };
+	preferences = { routine: { ...routine, model: otherAlias, thinkingLevel: "medium" } };
 	const second = await approve.continue(first.id, "follow up", () => "auto", ctx);
-	check("live continue keeps the session and reapplies live preferences", second.status === "idle" && second.taskNumber === 2
+	check("live continue keeps the session and model but rereads slot effort", second.status === "idle" && second.taskNumber === 2
 		&& second.usage.totalTokens === 0 && prompts.at(-1) === "Task: follow up" && !loaded.length
 		&& rows().filter((row) => row.configId === "approval").map((row) => row.value).join() === "ask,ask"
-		&& second.model === `vibe/${preferences.vibeModel}`);
+		&& rows().filter((row) => row.configId === "alias").map((row) => row.value).join() === alias
+		&& rows().filter((row) => row.configId === "thinking").map((row) => row.value).join() === "low,medium"
+		&& second.model === model);
 	check("auto uses the parent evaluator and allows without a human dialog", allowEvaluations === 1 && directDialogs === 1
 		&& outcomes().join() === "allow_once,allow_once");
-	check("clearing effort resets a fresh session to the thinking default of its initially selected model", rows().filter((row) => row.configId === "thinking")
-		.map((row) => row.value).join() === "low,high");
+	preferences = { routine: { provider: "vibe", model: otherAlias } };
+	await approve.continue(first.id, "without slot effort", () => "auto", ctx);
+	check("clearing slot effort restores the live model's default", rows().filter((row) => row.configId === "thinking")
+		.map((row) => row.value).join() === "low,medium,high");
 	const saved = restoreSubagents([{ type: "custom", customType: SUBAGENT_STATE_ENTRY, data: subagentState(approve.persistedState()) } as SessionEntry]);
 	await approve.shutdown();
 	const restored = manager(async () => "Allow once");
 	restored.restore(saved);
-	preferences = { vibeModel: alias };
-	const third = await restored.continue(first.id, "after reload", () => "manual", ctx);
+	const reloaded = await restored.continue(first.id, "after reload", () => "manual", ctx);
 	const resumedPrompt = prompts.at(-1) ?? "";
-	check("reload restores the ACP session and refreshes supervision instructions", third.status === "idle" && third.backend === "vibe"
-		&& loaded.join() === "fake-vibe-session" && saved[0]?.task.backend === "vibe"
+	check("reload restores the ACP session, model and supervision instructions", reloaded.status === "idle" && reloaded.backend === "vibe"
+		&& reloaded.model === model && saved[0]?.task.backend === "vibe" && saved[0]?.task.vibeModel === alias
+		&& loaded.join() === "fake-vibe-session"
 		&& resumedPrompt.startsWith("Task: after reload\n") && resumedPrompt.includes("**Blocked:**"));
-	check("resuming without resolved effort leaves the model's thinking setting alone", rows().filter((row) => row.configId === "thinking")
-		.map((row) => row.value).join() === "low,high");
+	check("resuming without slot effort leaves the model's thinking setting alone", rows().filter((row) => row.configId === "thinking")
+		.map((row) => row.value).join() === "low,medium,high");
 	await restored.shutdown();
+	preferences = { routine: { provider: "vibe", model: alias } };
 
 	const interrupted = manager();
 	const running = { ...saved[0]!.snapshot, status: "running" as const };
@@ -274,7 +284,7 @@ try {
 	check("cancel preserves a protocol failure", protocolFailure?.failureKind === "protocol" && cancelledFailure?.status === "failed"
 		&& cancelledFailure.error === protocolFailure.error && cancelledFailure.failureKind === "protocol");
 
-	scenario(done, { configOptions: [select("mode", "mode", ["auto-approve"]), select("model", "model", [alias, preferences.vibeModel!])] });
+	scenario(done, { configOptions: [select("mode", "mode", ["auto-approve"]), select("model", "model", [alias, otherAlias])] });
 	const beforeUnsafeMode = prompts.length;
 	const [unsafeMode] = await manager().start([task()], cwd, ctx);
 	check("Vibe does not prompt or offer recovery if ask mode is unavailable", unsafeMode?.failureKind === "policy"
@@ -290,7 +300,9 @@ try {
 	scenario([chunk("old", "draft"), chunk("answer", "new"), { update: { sessionUpdate: "agent_thought_chunk" } },
 		chunk(undefined, " final"), chunk("answer", " answer"),
 		{ stopReason: "end_turn", usage: { inputTokens: 5, outputTokens: 3, cachedReadTokens: 2, totalTokens: 10 } }]);
-	const [streamed] = await manager().start([task()], cwd, ctx);
+	const [streamed] = await manager().start([task({ model: `vibe/${otherAlias}` })], cwd, ctx);
+	check("an explicit alias overrides the routine slot in ACP and usage snapshots", streamed?.model === `vibe/${otherAlias}`
+		&& rows().some((row) => row.configId === "model" && row.value === otherAlias));
 	check("chunks accumulate by message ID, ignoring thoughts and appending chunks without IDs", streamed?.output === "new final answer");
 	check("camelCase prompt response usage is counted", streamed?.usage.input === 5 && streamed.usage.output === 3
 		&& streamed.usage.cacheRead === 2 && streamed.usage.totalTokens === 10);
@@ -313,7 +325,7 @@ try {
 		!!mcpEnv && mcpEnv[0]?.name === "pi-supervisor" && mcpEnv[0]?.tool_timeout_sec >= 365 * 24 * 3600);
 
 	const invalid = manager();
-	const [unknown] = await invalid.start([{ ...task(), vibeModel: "nope" }], cwd, ctx);
+	const [unknown] = await invalid.start([task({ model: "vibe/nope", slot: undefined })], cwd, ctx);
 	check("unknown aliases fail with advertised aliases", unknown?.status === "failed" && !!unknown.error?.includes(`Advertised by vibe-acp: ${alias}`));
 
 	scenario([...done]);
@@ -414,7 +426,7 @@ try {
 		&& outcomes().join() === "reject_once,reject_once");
 	await timed.shutdown();
 
-	const piPrompt = resolveSubagentTask({ task: "t", backend: "pi" }, { cwd }, agents, preferences).systemPrompt;
+	const piPrompt = resolveSubagentTask({ task: "t" }, { cwd }, agents).systemPrompt;
 	const vibePrompt = task().systemPrompt;
 	check("both prompts ask for text blockers and keep backend-specific approval instructions",
 		vibePrompt.includes("**Blocked:**") && vibePrompt.includes("Do not call ask_user_question")
@@ -544,7 +556,7 @@ try {
 	});
 	managers.push(cancelled);
 	const toolSignal = new AbortController();
-	const piTask = resolveSubagentTask({ task: "done", backend: "pi" }, { cwd, autoApproveMode: "manual" }, agents, preferences);
+	const piTask = resolveSubagentTask({ task: "done" }, { cwd, autoApproveMode: "manual" }, agents);
 	const [accepted, piChild] = await cancelled.dispatch([task(), piTask], cwd, ctx, toolSignal.signal, "accept-cancel");
 	toolSignal.abort();
 	const dialogSignalAfterDispatch = await approvalReady;
@@ -678,45 +690,69 @@ try {
 		&& outcomes().join() === "reject_once" && stats.join() === "softRejections,escalations,humanDenials");
 	await escalateDeny.shutdown();
 
-	scenario(done);
-	invalidateVibeAliases();
-	const aliases = await probeVibeAliases(cwd, invocation);
-	const cachedAliases = await probeVibeAliases(cwd, invocation);
-	check("Vibe aliases are probed and cached for the invocation", aliases.join() === `${alias},mistral-medium-latest`
-		&& cachedAliases.join() === aliases.join() && rows().filter((row) => row.env).length === 1);
+	function startup(probeInvocation?: VibeInvocation) {
+		type Handler = (event: object, ctx: ExtensionContext) => unknown;
+		const handlers = new Map<string, Handler>();
+		const events = new EventEmitter();
+		const notes: Array<[string, string | undefined]> = [];
+		const catalogs: string[][] = [];
+		events.on(VIBE_MODELS_CHANNEL, (aliases: string[]) => catalogs.push(aliases));
+		const sessionCtx: ExtensionContext = {
+			...ctx, cwd, mode: "rpc", sessionManager: SessionManager.inMemory(cwd), isIdle: () => true,
+			ui: { ...ctx.ui, notify(message, kind) { notes.push([message, kind]); events.emit("notify"); } },
+		};
+		registerSubagents({
+			registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, registerShortcut() {},
+			on: (event: string, handler: Handler) => handlers.set(event, handler), events,
+		} as unknown as ExtensionAPI, probeInvocation);
+		return {
+			events, notes, catalogs,
+			start: () => handlers.get("session_start")!({ type: "session_start", reason: "startup" }, sessionCtx),
+			shutdown: () => handlers.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, sessionCtx),
+		};
+	}
 
-	type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
-	type Tool = Parameters<ExtensionAPI["registerTool"]>[0];
-	const commands = new Map<string, Command>();
-	const tools = new Map<string, Tool>();
-	registerSubagents({
-		registerTool: (tool: Tool) => tools.set(tool.name, tool),
-		registerCommand: (name: string, command: Command) => commands.set(name, command),
-		registerMessageRenderer() {}, registerShortcut() {},
-		on() {}, events: { emit() {} },
-	} as unknown as ExtensionAPI, invocation);
-	const notes: Array<[string, string]> = [];
-	let picks = 0;
-	const commandCtx = { cwd, mode: "rpc", ui: {
-		notify: (message: string, kind: string) => notes.push([message, kind]),
-		select: async (_title: string, options: string[]) => { picks++; return options[0]; },
-	} } as unknown as Parameters<Command["handler"]>[1];
-	const modelCommand = commands.get("vibe-subagent-model")!.handler;
-	await modelCommand("pick extra", commandCtx);
-	check("model command rejects unknown arguments without opening the picker", picks === 0
-		&& notes.at(-1)?.join() === "usage: /vibe-subagent-model [pick|clear],error");
-	invalidateVibeAliases();
-	await modelCommand("pick", commandCtx);
-	check("model picker probes the injected fixture and saves an advertised alias", picks === 1 && loadSubagentModels().vibeModel === alias
-		&& rows().filter((row) => row.env).length === 2);
-	await modelCommand("", commandCtx);
-	check("bare model command shows the saved alias without opening the picker", picks === 1 && notes.at(-1)?.[0].includes(alias) === true);
-	let batchError = "";
+	scenario(done);
+	const discovered = startup(invocation);
 	try {
-		await tools.get("subagent")!.execute("batch", { tasks: [{ task: "test", backend: "vibe", model: "wrong" }] },
-			undefined, undefined, { ...commandCtx, tools: [], executeTool: async () => { throw new Error("Unexpected tool execution"); } });
-	} catch (error) { batchError = (error as Error).message; }
-	check("batch Vibe tasks reject a per-call model", batchError.includes("never takes a per-call model"));
+		const published = once(discovered.events, VIBE_MODELS_CHANNEL, { signal: AbortSignal.timeout(5_000) });
+		await discovered.start();
+		check("session startup does not wait for Vibe discovery", discovered.catalogs.length === 0);
+		const [aliases] = await published;
+		check("startup publishes aliases advertised by the injected ACP peer", aliases.join() === `${alias},${otherAlias}`
+			&& discovered.notes.length === 0);
+	} finally { await discovered.shutdown(); }
+
+	scenario(done, { configOptions: [] });
+	const broken = startup(invocation);
+	try {
+		const warned = once(broken.events, "notify", { signal: AbortSignal.timeout(5_000) });
+		await broken.start();
+		await warned;
+		check("failed discovery warns without publishing a catalog", broken.notes.length === 1
+			&& broken.notes[0]?.[1] === "warning" && broken.notes[0][0].includes("vibe-acp") && broken.catalogs.length === 0);
+	} finally { await broken.shutdown(); }
+
+	const path = process.env.PATH;
+	process.env.PATH = cwd;
+	try {
+		const absent = startup();
+		try {
+			await absent.start();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			check("missing vibe-acp is silent", absent.notes.length === 0 && absent.catalogs.length === 0);
+		} finally { await absent.shutdown(); }
+		writeFileSync(join(cwd, "vibe"), "#!/bin/sh\n", { mode: 0o700 });
+		const incomplete = startup();
+		try {
+			await incomplete.start();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			check("Vibe without vibe-acp warns", incomplete.notes[0]?.[1] === "warning" && incomplete.notes[0][0].includes("vibe-acp"));
+		} finally { await incomplete.shutdown(); }
+	} finally {
+		if (path === undefined) delete process.env.PATH;
+		else process.env.PATH = path;
+	}
 } finally {
 	clearTimeout(timeout);
 	await Promise.all(managers.map((runManager) => runManager.shutdown()));

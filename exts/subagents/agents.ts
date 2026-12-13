@@ -6,7 +6,6 @@ import type { SubagentModelsConfig, SubagentModelSlot } from "./model-config.ts"
 export interface SubagentTaskInput {
 	task: string;
 	agent?: string;
-	backend?: "pi" | "vibe";
 	slot?: SubagentModelSlot;
 	cwd?: string;
 	model?: string;
@@ -66,20 +65,9 @@ export function upgradeSubagentTask(task: ResolvedSubagentTask): ResolvedSubagen
 	};
 }
 
-/** Built-in named agent pinning the vibe-acp backend without a slot. */
-export const BUILTIN_VIBE_AGENT: NamedAgentDefinition = {
-	name: "vibe",
-	description: "Mistral Vibe via vibe-acp (ACP backend); model comes from /vibe-subagent-model, never per-call",
-	systemPrompt: "",
-	backend: "vibe",
-	filePath: "(built-in)",
-};
-
 export function discoverNamedAgents(): NamedAgentDiscovery {
 	const discovery = discoverConfiguredAgents();
-	const agents = [...discovery.definitions];
-	if (!agents.some(({ name }) => name === "vibe")) agents.push(BUILTIN_VIBE_AGENT);
-	return { directory: discovery.directory, agents, errors: discovery.errors };
+	return { directory: discovery.directory, agents: discovery.definitions, errors: discovery.errors };
 }
 
 export function formatNamedAgentCatalog(discovery: NamedAgentDiscovery): string {
@@ -93,21 +81,12 @@ export function formatNamedAgentCatalog(discovery: NamedAgentDiscovery): string 
 	return `Agent directory: ${discovery.directory ?? "invalid configuration"}\n\nNamed subagents:\n${entries}${errors}`;
 }
 
-export function resolveVibePreferences(
-	config: SubagentModelsConfig | undefined, slot: SubagentModelSlot | undefined, override: ThinkingLevel | undefined,
-) {
-	const vibeModel = config?.vibeModel;
-	if (!vibeModel) throw new Error("vibe backend needs a model alias: run /vibe-subagent-model");
-	if (!override && !slot) {
-		const vibeSlots = (["routine", "complex"] as const).filter((candidate) => config[candidate]?.provider === "vibe");
-		if (vibeSlots.length > 1) throw new Error("pass slot or thinkingLevel: both routine and complex slots are vibe refs");
-		slot = vibeSlots[0];
-	}
-	const ref = slot ? config[slot] : undefined;
-	return {
-		vibeModel, model: `vibe/${vibeModel}`,
-		thinkingLevel: override ?? (ref?.provider === "vibe" ? ref.thinkingLevel : undefined),
-	};
+export function resolveVibeThinkingLevel(
+	task: Pick<ResolvedSubagentTask, "slot" | "vibeThinkingOverride">,
+	config: SubagentModelsConfig | undefined,
+): ThinkingLevel | undefined {
+	const ref = task.slot ? config?.[task.slot] : undefined;
+	return task.vibeThinkingOverride ?? (ref?.provider === "vibe" ? ref.thinkingLevel : undefined);
 }
 
 export function resolveSubagentTask(
@@ -128,18 +107,16 @@ export function resolveSubagentTask(
 		}
 	}
 
-	const backend = input.backend ?? definition?.backend ?? "pi";
-	if (backend === "vibe" && input.model !== undefined) {
-		throw new Error('backend:"vibe" never takes a per-call model; set it with /vibe-subagent-model');
-	}
-	if (backend === "vibe" && definition?.tools !== undefined) {
-		throw new Error(`named agent "${definition.name}" restricts its tools; the vibe backend cannot enforce a tool list — dispatch it with backend "pi"`);
-	}
-	const slot = input.slot;
-	const ref = slot ? config?.[slot] : undefined;
-	const piRef = input.model === undefined && ref?.provider !== "vibe" ? ref : undefined;
-	const configuredModel = piRef ? `${piRef.provider}/${piRef.model}` : input.model ?? definition?.model;
+	const ref = input.slot && input.model === undefined ? config?.[input.slot] : undefined;
+	const slot = ref ? input.slot : undefined;
+	const configuredModel = ref ? `${ref.provider}/${ref.model}` : input.model ?? definition?.model;
 	const model = !configuredModel || configuredModel === "inherit" ? defaults.model : configuredModel;
+	const vibeModel = model?.startsWith("vibe/") ? model.slice("vibe/".length) : undefined;
+	const backend = vibeModel !== undefined ? "vibe" : "pi";
+	if (vibeModel !== undefined && !vibeModel.trim()) throw new Error('Vibe needs a model alias: use "vibe/<alias>"');
+	if (backend === "vibe" && definition?.tools !== undefined) {
+		throw new Error(`named agent "${definition.name}" restricts its tools; the Vibe backend cannot enforce a tool list — select a Pi model`);
+	}
 	const supervision = supervisionPrompt(backend);
 	const systemPrompt = definition?.systemPrompt.trim()
 		? `${supervision}\n\n${definition.systemPrompt.trim()}`
@@ -149,15 +126,15 @@ export function resolveSubagentTask(
 		task,
 		agent: definition?.name ?? "general",
 		cwd: input.cwd ?? defaults.cwd,
-		backend, slot,
+		backend, slot, model,
 		autoApproveMode: defaults.autoApproveMode,
 		systemPrompt,
 		...(backend === "vibe" ? {
-			...resolveVibePreferences(config, slot, input.thinkingLevel),
+			vibeModel,
+			thinkingLevel: resolveVibeThinkingLevel({ slot, vibeThinkingOverride: input.thinkingLevel }, config),
 			vibeThinkingOverride: input.thinkingLevel,
 		} : {
-			model,
-			thinkingLevel: input.thinkingLevel ?? piRef?.thinkingLevel ?? defaults.thinkingLevel,
+			thinkingLevel: input.thinkingLevel ?? ref?.thinkingLevel ?? defaults.thinkingLevel,
 			tools: definition?.tools,
 		}),
 	};

@@ -8,10 +8,10 @@ import { buildMatchInput, exactCallSignature, matchesAnyDeny } from "../auto-app
 import { ESCALATION_CHOICES, formatToolCallPreview, parseGuidanceRequest, type ApprovalGuidance, type GuidanceRequest } from "../shared/approval-guidance.ts";
 import type { AutoApproveStat } from "../shared/subagent-protocol.ts";
 import {
-	AcpClient, findConfigOption, outcomeForOptionId, resolveVibeAcpCommand, selectOptionValues,
+	AcpClient, findConfigOption, outcomeForOptionId, findVibeAcpCommand, selectOptionValues,
 	type AcpConfigOption, type AcpPermissionRequest,
 } from "./acp.ts";
-import { resolveVibePreferences, type ResolvedSubagentTask } from "./agents.ts";
+import { resolveVibeThinkingLevel, type ResolvedSubagentTask } from "./agents.ts";
 import {
 	addUsage, compactPreview, createChildEnvironment, emptyUsage, MAX_ACTIVITY_ITEMS, usageDifference,
 	verifyCanonicalDirectories, type FailureKind, type OperationHooks, type SubagentSnapshot,
@@ -102,23 +102,21 @@ export function notionalCost(alias: string, registry: ModelRegistry | undefined,
 	return (uncachedInput * prices.input + outputDelta * prices.output + cacheReadDelta * prices.cacheRead) / 1_000_000;
 }
 
-let aliasCache: { key: string; values: string[]; until: number } | undefined;
-export function invalidateVibeAliases(): void { aliasCache = undefined; }
-
-export async function probeVibeAliases(cwd: string, invocation?: VibeInvocation): Promise<string[]> {
-	const { command, args } = invocation ?? { command: resolveVibeAcpCommand() };
-	const key = JSON.stringify([cwd, command, args ?? []]);
-	if (aliasCache?.key === key && Date.now() < aliasCache.until) return aliasCache.values;
+export async function probeVibeAliases(cwd: string, invocation?: VibeInvocation, signal?: AbortSignal): Promise<string[]> {
+	const { command, args } = invocation ?? { command: findVibeAcpCommand() };
+	if (!command) return [];
 	const client = new AcpClient({ command, args, cwd, env: vibeEnvironment(randomUUID(), randomUUID(), cwd), handlers: {}, maxStderrBytes: 0 });
+	const stop = () => void client.stop();
+	signal?.addEventListener("abort", stop, { once: true });
 	try {
 		await client.start();
 		const values = modelAliases((await client.newSession({ cwd })).configOptions);
 		if (!values.length) throw new Error("No model aliases advertised");
-		aliasCache = { key, values, until: Date.now() + 60_000 };
 		return values;
 	} catch (error) {
 		throw new Error(isAuthError(error) ? authHint : "Could not read model aliases from vibe-acp. Check `vibe --setup`.");
 	} finally {
+		signal?.removeEventListener("abort", stop);
 		await client.stop();
 	}
 }
@@ -338,10 +336,9 @@ export class VibeRun {
 		let conn = this.connection;
 		try {
 			if (getAutoApproveMode) {
-				Object.assign(this.task, resolveVibePreferences((this.deps.loadPreferences ?? loadSubagentModels)(),
-					this.task.slot, this.task.vibeThinkingOverride));
+				this.task.thinkingLevel = resolveVibeThinkingLevel(this.task, (this.deps.loadPreferences ?? loadSubagentModels)());
 				this.task.autoApproveMode = getAutoApproveMode();
-				Object.assign(this.state, { model: this.task.model, thinkingLevel: this.task.thinkingLevel });
+				this.state.thinkingLevel = this.task.thinkingLevel;
 			}
 			if (!conn) conn = await this.connect();
 			else await verifyCanonicalDirectories([this.parentCwd, this.task.cwd], this.parentCwd);
@@ -474,7 +471,7 @@ export class VibeRun {
 		const model = findConfigOption(conn.config, { category: "model" });
 		const alias = this.task.vibeModel;
 		const aliases = modelAliases(conn.config);
-		if (!alias) throw new VibeFailure("vibe backend needs a model alias: run /vibe-subagent-model", "provider");
+		if (!alias) throw new VibeFailure("Expected a vibe/<alias> model", "provider");
 		if (!model || !aliases.includes(alias)) {
 			throw new VibeFailure(`Unknown vibe model alias "${alias}". Advertised by vibe-acp: ${aliases.join(", ") || "none"}`, "provider");
 		}

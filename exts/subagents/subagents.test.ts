@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { initTheme, type ExtensionAPI, type ExtensionContext, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { type AutoApproveStat, FAST_MODE_STATE_CHANNEL, SUBAGENT_RUN_ID_ENV, SUBAGENT_TOKEN_ENV, SUBAGENT_PROTOCOL_ENV, SUBAGENT_PROTOCOL_VERSION, SUBAGENT_HANDSHAKE_COMMAND, protocolAck } from "../shared/subagent-protocol.ts";
 import {
-	BUILTIN_VIBE_AGENT,
 	discoverNamedAgents,
 	formatNamedAgentCatalog,
 	resolveSubagentTask,
@@ -15,7 +14,7 @@ import {
 } from "./agents.ts";
 import { formatSpawnCall, summarizePurpose } from "./purpose.ts";
 import { BASH_STATUS_KEY } from "../shared/footer-status.ts";
-import subagents from "./index.ts";
+import subagents, { registerSubagents } from "./index.ts";
 import { SubagentManager, type SubagentManagerOptions, type SubagentSnapshot } from "./manager.ts";
 import { RpcProcess } from "./rpc.ts";
 import { restoreSubagents, SUBAGENT_STATE_ENTRY } from "./state.ts";
@@ -215,7 +214,7 @@ try {
 		const originalScript = process.argv[1];
 		try {
 			process.argv[1] = fixture;
-			subagents(pi as unknown as ExtensionAPI);
+			registerSubagents(pi as unknown as ExtensionAPI, null);
 		} finally {
 			process.argv[1] = originalScript;
 		}
@@ -347,7 +346,7 @@ try {
 		const emptyRuntime = register();
 		await emptyRuntime.beginSession(ctx);
 		const emptyCatalog = await emptyRuntime.tools.get("list_subagents").execute("empty", {}, undefined, undefined, ctx);
-		check("a new runtime discovers an absent default directory plus the built-in vibe agent", emptyCatalog.content[0]?.text === formatNamedAgentCatalog({ directory: join(agentDir, "agents"), agents: [BUILTIN_VIBE_AGENT], errors: [] }));
+		check("a new runtime discovers an absent default directory", emptyCatalog.content[0]?.text === formatNamedAgentCatalog({ directory: join(agentDir, "agents"), agents: [], errors: [] }));
 		const emptyGeneral = await emptyRuntime.runTask("subagent", "general", { task: "done general" });
 		check("general delegation needs no named definitions", emptyGeneral.snapshots[0]?.agent === "general" && emptyGeneral.snapshots[0]?.output === "done");
 
