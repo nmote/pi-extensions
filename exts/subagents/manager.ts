@@ -1210,7 +1210,7 @@ export class SubagentManager {
 
 	private createRunId(): string {
 		let id: string;
-		do id = randomUUID().slice(0, 8);
+		do id = `s${randomUUID().slice(0, 8)}`;
 		while (this.runs.has(id));
 		return id;
 	}
