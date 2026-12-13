@@ -27,6 +27,16 @@ extension's README lists its commands, agent tools, and usage requirements.
 | [subagents](exts/subagents/README.md) | Supervised Pi and Vibe children, background Bash jobs, and `/jobs` |
 | [web](exts/web/README.md) | Anonymous public-page fetching |
 
+## Keyboard shortcuts
+
+| Shortcut | Action | Extension |
+|---|---|---|
+| `Alt+L` | Repaint the screen | [redraw](exts/redraw/README.md) |
+| `Alt+S` | Toggle compact and detailed live status | [subagents](exts/subagents/README.md) |
+| `Ctrl+Alt+A` | Cycle approval modes | [auto-approve](exts/auto-approve/README.md) |
+| `Ctrl+Alt+O` | Toggle the conversation-only snapshot | [conversation-only](exts/conversation-only/README.md) |
+| `Escape` or `Ctrl+C` | Close the conversation-only snapshot while it is open | [conversation-only](exts/conversation-only/README.md) |
+
 ## Install
 
 To get updates as I make improvements:
