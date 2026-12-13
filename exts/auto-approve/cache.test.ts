@@ -21,7 +21,8 @@ if (!persisted) throw new Error("bash input should be cacheable");
 check("stores command verbatim", persisted.command === command);
 check("reuses cached evaluator output", cache.get(input) === output);
 check("does not normalize whitespace", cache.get(buildMatchInput("bash", { command: command.trim() })) === undefined);
-check("ignores ancillary bash arguments", cache.get(buildMatchInput("bash", { command, timeout: 1 })) === output);
+check("ignores timeout and explicit foreground default", cache.get(buildMatchInput("bash", { command, timeout: 1, run_in_background: false })) === output);
+check("foreground verdicts don't authorize background jobs", cache.get(buildMatchInput("bash", { command, run_in_background: true })) === undefined);
 check("distinguishes tool identity", cache.get(buildMatchInput("custom", { path: command })) === undefined);
 
 const restored = new EvaluatorCache();

@@ -19,7 +19,7 @@ export interface CachedEvaluation {
 function cacheKey(input: MatchInput, instructions: readonly string[], guidance?: ApprovalGuidance): string | undefined {
 	let inputKey: string;
 	if (input.tool === "bash") {
-		inputKey = signatureOf(input);
+		inputKey = signatureOf({ tool: input.tool, subject: JSON.stringify([input.subject, input.raw.run_in_background === true]) });
 	} else {
 		try {
 			inputKey = signatureOf({ tool: input.tool, subject: JSON.stringify(input.raw) });
