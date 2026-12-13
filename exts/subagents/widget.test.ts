@@ -76,6 +76,7 @@ await test("active widget batches streamed updates, ticks elapsed time, and stop
 		await Promise.resolve();
 		assert.deepEqual(h.counts(), { installs: 1, clears: 0, renders: 0, reads: 1, disposals: 0 });
 		assert.deepEqual(h.render(160), [
+			"─ Subagents ".padEnd(160, "─"),
 			"◐ helper abc123 · task 2 · provider/model (high) — Review tests",
 			"  0s · $0.012 · 2.0%/100k · model thinking",
 		]);
@@ -129,11 +130,11 @@ await test("widget condenses whole runs before hiding them and prioritizes appro
 		h.setRuns(snapshot(), waiting);
 		await Promise.resolve();
 		const wide = h.render(160).join("\n");
-		assert.match(wide, /^\x1b\[33m! helper waiting .* — 🧪 検証 fix results/);
+		assert.match(wide, /\n\x1b\[33m! helper waiting .* — 🧪 検証 fix results/);
 		assert.match(wide, /cwd: \/elsewhere/);
 		assert.doesNotMatch(wide, /\x1b\[31m/);
 		h.terminal.rows = 16;
-		const summaries = h.render(70);
+		const summaries = h.render(70).slice(1);
 		assert.equal(summaries.length, 2);
 		assert.match(stripTerminalSequences(summaries[0]!), /^! waiting · \d+s · \$0\.012 · waiting for user approval/);
 		assert.match(summaries[1]!, /^◐ abc123 · \d+s · \$0\.012 · model thinking/);
@@ -144,9 +145,9 @@ await test("widget condenses whole runs before hiding them and prioritizes appro
 		const narrow = h.render(45);
 		assert.equal(narrow.length, 4);
 		assert.ok(narrow.every((line) => visibleWidth(line) <= 45));
-		assert.match(narrow[0]!, /^\x1b\[33m! waiting/);
-		assert.match(narrow[2]!, /^◐ agent-2/);
-		assert.equal(narrow[3]!, "2 hidden · /subagents live");
+		assert.match(narrow[1]!, /^\x1b\[33m! waiting/);
+		assert.match(narrow[2]!, /^◐ agent-1/);
+		assert.equal(narrow[3]!, "3 hidden · /subagents live");
 
 		h.terminal.rows = 52;
 		h.widget.toggle();

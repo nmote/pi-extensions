@@ -76,7 +76,9 @@ function renderWidget(
 	runs: SubagentSnapshot[], width: number, height: number, cwd: string, theme: Theme, isExpanded: boolean,
 ): string[] {
 	if (width < 1 || height < 1 || !runs.length) return [];
-	const maxRows = Math.max(1, Math.min(isExpanded ? 14 : 8, Math.floor(height * (isExpanded ? 0.4 : 0.3))));
+	const budget = Math.max(1, Math.min(isExpanded ? 14 : 8, Math.floor(height * (isExpanded ? 0.4 : 0.3))));
+	const header = budget >= 3 ? [theme.fg("dim", "─ Subagents ".padEnd(width, "─").slice(0, width))] : [];
+	const maxRows = budget - header.length;
 	const ordered = runs.slice().sort((a, b) => Number(waiting(b)) - Number(waiting(a)));
 	const hint = (hidden: number) => {
 		const full = hidden ? `${hidden} hidden · /subagents live` : "/subagents live · more details";
@@ -86,15 +88,15 @@ function renderWidget(
 	const now = Date.now();
 	if (isExpanded && maxRows > 1) {
 		const details = expanded(ordered[0]!, width, theme, true);
-		if (ordered.length === 1 && details.length <= maxRows) return details;
-		return [...details.slice(0, maxRows - 1), hint(ordered.length - 1)];
+		if (ordered.length === 1 && details.length <= maxRows) return [...header, ...details];
+		return [...header, ...details.slice(0, maxRows - 1), hint(ordered.length - 1)];
 	}
 	const totalRows = ordered.reduce((sum, run) => sum + (run.cwd === cwd ? 2 : 3), 0);
-	if (totalRows <= maxRows) return ordered.flatMap((run) => compact(run, width, cwd, theme, now, false));
+	if (totalRows <= maxRows) return [...header, ...ordered.flatMap((run) => compact(run, width, cwd, theme, now, false))];
 	const visible = ordered.length <= maxRows ? ordered.length : maxRows - 1;
 	const lines = ordered.slice(0, visible).flatMap((run) => compact(run, width, cwd, theme, now, true));
 	if (visible < ordered.length) lines.push(hint(ordered.length - visible));
-	return lines;
+	return [...header, ...lines];
 }
 
 export class SubagentWidget {
