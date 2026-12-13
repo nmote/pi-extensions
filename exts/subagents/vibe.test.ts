@@ -682,6 +682,7 @@ try {
 	registerSubagents({
 		registerTool: (tool: Tool) => tools.set(tool.name, tool),
 		registerCommand: (name: string, command: Command) => commands.set(name, command),
+		registerMessageRenderer() {}, registerShortcut() {},
 		on() {}, events: { emit() {} },
 	} as unknown as ExtensionAPI, invocation);
 	const notes: Array<[string, string]> = [];

@@ -143,6 +143,7 @@ async function main(): Promise<void> {
 		const pi = {
 			registerTool(tool: any) { tools.set(tool.name, tool); },
 			registerCommand(name: string, command: any) { commands.set(name, command); },
+			registerMessageRenderer() {}, registerShortcut() {},
 			on() {},
 			events: { emit() {} },
 		} as unknown as ExtensionAPI;

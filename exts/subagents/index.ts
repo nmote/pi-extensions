@@ -11,7 +11,7 @@ import {
 	type ToolRenderResultOptions,
 	truncateHead,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { type Component, Container, Key, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
 	AUTO_APPROVE_STATE_CHANNEL,
@@ -40,6 +40,9 @@ import {
 	type SubagentTaskInput,
 } from "./agents.ts";
 import { SubagentCoordinator } from "./coordinator.ts";
+import { registerOutcomeRenderer } from "./outcome.ts";
+import { renderReceipt } from "./receipt.ts";
+import { SubagentWidget } from "./widget.ts";
 import { SubagentManager, type SubagentSnapshot } from "./manager.ts";
 import { resolvePiInvocation } from "./rpc.ts";
 import { upgradeSubagentSnapshot } from "./state.ts";
@@ -74,6 +77,7 @@ interface SubagentHistory {
 	ctx: ExtensionContext;
 	manager: SubagentManager;
 	coordinator: SubagentCoordinator;
+	widget?: SubagentWidget;
 	stopping?: Promise<void>;
 }
 
@@ -156,12 +160,19 @@ function renderSubagentResult(
 	const details = result.details;
 	if (!details) return new Text(result.content[0]?.type === "text" ? result.content[0].text : "", 0, 0);
 	const results = details.results.map(upgradeSubagentSnapshot);
+	const { operation } = details;
 	if (!expanded) {
 		try {
 			parentCwd = realpathSync(parentCwd);
 		} catch {
 			// Historical working directories may be unavailable.
 		}
+	}
+	// Preserve final results embedded in historical synchronous tool calls.
+	if ((operation === "spawn" || operation === "continue") && results.every((item) => item.status === "running" || item.status === "starting")) {
+		return renderReceipt(operation, results, expanded, theme, parentCwd);
+	}
+	if (!expanded) {
 		const text = results.map((item) => formatRunStatus(item) + (item.cwd !== parentCwd ? theme.fg("dim", `\n  cwd: ${item.cwd}`) : "")).join("\n");
 		return new Text(text, 0, 0);
 	}
@@ -264,6 +275,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		return;
 	}
 
+	registerOutcomeRenderer(pi);
 	const invocation = resolvePiInvocation();
 	const discovery = discoverNamedAgents();
 	const namedAgents = discovery.agents;
@@ -289,17 +301,20 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			onGuidanceRequest: (request, ctx) => requestGuidance(pi, ctx, request),
 			onApprovalRequest: (ctx, title, choices) => requestApprovalDialog(pi, ctx, title, choices),
 			onEvaluateCall: (ctx, tool, rawInput) => evaluateVibeCall(pi, ctx, tool, rawInput, ctx.cwd),
+			onActivity: () => widget?.update(),
 			onTaskStart: (snapshot, toolCallId) => coordinator.onTaskStart(snapshot, toolCallId),
 			onTaskEnd: (snapshot, delta) => coordinator.onTaskEnd(snapshot, delta),
 			onStateChange: (runs) => {
 				coordinator.onStateChange(runs);
 				if (history && history.manager === manager && !history.stopping) {
+					widget?.update();
 					refreshStatus(ctx, manager.activeCount(), runs.map((run) => run.snapshot));
 				}
 			},
 		});
 		const coordinator = new SubagentCoordinator(pi, ctx, manager);
-		const next = { ctx, manager, coordinator };
+		const widget = ctx.mode === "tui" ? new SubagentWidget(ctx, manager) : undefined;
+		const next = { ctx, manager, coordinator, widget };
 		history = next;
 		coordinator.restore();
 		refreshStatus(ctx, manager.activeCount(), manager.status());
@@ -317,6 +332,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		const current = history;
 		if (!current) return;
 		if (current.stopping) return current.stopping;
+		current.widget?.dispose();
 		current.coordinator.beforeShutdown();
 		current.stopping = current.manager.shutdown().finally(() => {
 			try { current.coordinator.afterShutdown(); }
@@ -491,11 +507,16 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		},
 	});
 
+	pi.registerShortcut(Key.ctrlAlt("s"), {
+		description: "Toggle compact or expanded live subagent status",
+		handler: async () => { history?.widget?.toggle(); },
+	});
 	pi.registerCommand("subagents", {
-		description: "Show subagent status, or /subagents cancel <id|all>",
+		description: "Show status, inspect active tasks with /subagents live, or /subagents cancel <id|all>",
 		handler: async (args, ctx) => {
-			const { manager } = requireHistory(ctx);
+			const { manager, widget } = requireHistory(ctx);
 			const [action, id] = (args ?? "").trim().split(/\s+/, 2);
+			if (action === "live" && widget) return widget.inspect();
 			if (action === "cancel") {
 				const results = await manager.cancel(id && id !== "all" ? id : undefined);
 				ctx.ui.notify(formatStatusResults(results), "info");

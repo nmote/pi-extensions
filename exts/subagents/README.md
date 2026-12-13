@@ -4,7 +4,7 @@ Delegates focused work to isolated Pi and Vibe children that retain context for 
 
 ## Slash commands
 
-- `/subagents` — Show child status and named-agent discovery errors; `/subagents cancel <id|all>` ends children.
+- `/subagents` — Show child status and named-agent discovery errors. `/subagents live` opens the full live view in the TUI. `/subagents cancel <id|all>` ends children.
 - `/subagent-models [routine|complex [clear|effort <level|clear>]]` — Show preferences, pick a model for a task tier, or clear that tier. Use `effort <level>` to set its thinking-level recommendation and `effort clear` to remove only that recommendation. Levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Set a model before setting effort; changing the model preserves effort. Unset tiers inherit the session model. The model picker includes a synthetic `vibe` entry that points the slot at the vibe backend.
 - `/vibe-subagent-model [pick|clear]` — Show the model alias used by vibe-backend runs, probe `vibe-acp` for its advertised aliases and pick one, or clear it.
 - `/_subagent-task` — Internal child-only approval-policy update; not for manual use.
@@ -46,7 +46,12 @@ Shutdown, `/reload`, session switches, and history navigation (including `/tree`
 
 Interrupted tasks are never retried automatically. Failed or cancelled children with a usable saved session can recover through explicit `subagent_continue`; consider side effects before continuing. Recovery reopens the session with the current approval policy and notes the interruption. Explicitly loading a Vibe session may resume unfinished work. Status reports recovery eligibility and the saved session path. Protocol or approval-policy failures and missing or unreadable sessions cannot be recovered.
 
-Task displays show context usage as `30.0%/200k` (`?` when unavailable or awaiting a post-compaction response). Collapsed displays show the working directory when it differs from the parent's. The footer distinguishes active and retained idle children, for example `[subagents: 1 active · 0 idle]`, and disappears when none remain.
+## Interactive display
+
+- **Dispatch receipts** show which tasks were accepted. Expand with `Ctrl+O` for the full assignments.
+- **Live status** appears above the editor while tasks run. `Ctrl+Alt+S` toggles compact and detailed views. Use `/subagents live` to inspect tasks that don't fit. Elapsed time advances every second; costs and context update as the backend reports them. `30.0%/200k` means 30% of a 200k context window; `?` means unavailable.
+- **Outcome cards** stay in the transcript with final time, cost and tokens. `Ctrl+O` expands them for lifetime totals and recent activity.
+- **Footer** counts active and retained idle children, for example `[subagents: 1 active · 0 idle]`.
 
 ## Usage
 

@@ -190,7 +190,7 @@ try {
 		let failPersistence = false;
 		const pi = {
 			registerTool(tool: any) { tools.set(tool.name, tool); },
-			registerCommand() {},
+			registerCommand() {}, registerMessageRenderer() {}, registerShortcut() {},
 			appendUsage(record: UsageRecord) {
 				usageEntries.push(record);
 				entries.push({ type: "usage", ...record });
@@ -345,6 +345,13 @@ try {
 		const displayTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 		const renderDisplay = (tool: any, result: any, cwd = ctx.cwd, expanded = false) =>
 			tool.renderResult(result, { expanded }, displayTheme, { cwd }).render(240).join("\n");
+		const receipt = renderDisplay(spawn, mixed);
+		const followUp = renderDisplay(tools.get("subagent_continue"), continuationAccepted.ack, ctx.cwd, true);
+		check("dispatch receipts identify accepted tasks without frozen progress", receipt.includes("Dispatched 2 tasks")
+			&& receipt.includes("correctness-reviewer") && followUp.includes("Dispatched follow-up")
+			&& followUp.includes(generalAck.id) && followUp.includes("recall") && !/[◐$]|Elapsed:/.test(receipt + followUp));
+		const historical = { ...mixed, details: { ...mixed.details, results: mixedFinished.snapshots } };
+		check("historical dispatch cards retain final results", renderDisplay(spawn, historical, ctx.cwd, true).includes("Output"));
 		const differentCwd = join(testDir, "fixtures");
 		const mixedCwdDisplay = { ...mixed, details: { ...mixed.details, results: [
 			mixed.details.results[0], { ...mixed.details.results[1], cwd: differentCwd },
