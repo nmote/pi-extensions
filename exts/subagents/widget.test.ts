@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { emptyUsage, type SubagentManager, type SubagentSnapshot } from "./manager.ts";
+import { SubagentWidget } from "./widget.ts";
+
+function snapshot(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
+	const usage = emptyUsage();
+	usage.totalTokens = 123;
+	usage.cost.total = 0.012;
+	const totalUsage = emptyUsage();
+	totalUsage.totalTokens = 456;
+	totalUsage.cost.total = 0.034;
+	return {
+		id: "abc123", agent: "helper", task: "Review tests", taskNumber: 2, cwd: process.cwd(),
+		model: "provider/model", thinkingLevel: "high", phase: "model thinking", status: "running",
+		startedAt: Date.now(), updatedAt: Date.now(), activity: [], usage, totalUsage,
+		contextUsage: { tokens: 2_000, percent: 2, contextWindow: 100_000 }, ...overrides,
+	};
+}
+
+function harness(mode = "tui") {
+	const terminal = { rows: 24 };
+	let installs = 0;
+	let clears = 0;
+	let renders = 0;
+	let reads = 0;
+	let disposals = 0;
+	let runs: SubagentSnapshot[] = [];
+	let component: Component | undefined;
+	let inspector: Component | undefined;
+	const tui = { terminal, requestRender: () => { renders++; } };
+	const theme = { fg: (color: string, text: string) => color === "warning" ? `\x1b[33m${text}\x1b[0m` : text };
+	const ctx = { mode, cwd: process.cwd(), ui: {
+		theme,
+		setWidget(_key: string, factory?: (t: typeof tui) => Component, options?: { placement: string }) {
+			if (factory) {
+				assert.equal(options?.placement, "aboveEditor");
+				installs++;
+				component = factory(tui);
+			} else {
+				clears++;
+				component = undefined;
+			}
+		},
+		custom(factory: (t: typeof tui, themeArg: typeof theme, kb: unknown, done: () => void) => Component, options?: { overlay?: boolean }) {
+			assert.ok(!options?.overlay, "the inline dialog stack gives later approvals priority");
+			return new Promise<void>((resolve) => {
+				inspector = factory(tui, theme, { matches: (data: string, action: string) => action === `tui.select.${data}` }, () => {
+					inspector = undefined;
+					disposals++;
+					resolve();
+				});
+			});
+		},
+	} } as unknown as ExtensionContext;
+	const manager = { activeSnapshots: () => { reads++; return runs; } } as unknown as SubagentManager;
+	return {
+		widget: new SubagentWidget(ctx, manager), terminal,
+		counts: () => ({ installs, clears, renders, reads, disposals }),
+		setRuns: (...value: SubagentSnapshot[]) => { runs = value; },
+		render: (width: number) => component?.render(width) ?? [],
+		inspectRows: (width: number) => inspector!.render(width),
+		key: (data: string) => inspector!.handleInput!(data),
+	};
+}
+
+await test("active widget batches streamed updates, ticks elapsed time, and stops when idle or disposed", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+	const h = harness();
+	try {
+		h.setRuns(snapshot());
+		h.widget.update();
+		h.widget.update();
+		await Promise.resolve();
+		assert.deepEqual(h.counts(), { installs: 1, clears: 0, renders: 0, reads: 1, disposals: 0 });
+		assert.deepEqual(h.render(160), [
+			"◐ helper abc123 · task 2 · provider/model (high) — Review tests",
+			"  0s · $0.012 · 2.0%/100k · model thinking",
+		]);
+		t.mock.timers.tick(1000);
+		assert.equal(h.counts().renders, 1);
+		assert.match(h.render(160).join("\n"), /1s · \$0\.012/);
+
+		h.setRuns(snapshot({ phase: "receiving response" }));
+		h.widget.update();
+		h.widget.update();
+		await Promise.resolve();
+		assert.equal(h.counts().installs, 1);
+		assert.equal(h.counts().renders, 2);
+		assert.match(h.render(160).join("\n"), /receiving response/);
+
+		h.setRuns();
+		h.widget.update();
+		await Promise.resolve();
+		assert.deepEqual(h.render(160), []);
+		t.mock.timers.tick(1000);
+		assert.equal(h.counts().renders, 2);
+
+		h.setRuns(snapshot());
+		h.widget.update();
+		await Promise.resolve();
+		h.widget.update();
+		h.widget.dispose();
+		await Promise.resolve();
+		t.mock.timers.tick(1000);
+		assert.equal(h.counts().installs, 2);
+		assert.equal(h.counts().clears, 2);
+		assert.equal(h.counts().renders, 2);
+	} finally { h.widget.dispose(); }
+
+	const rpc = harness("rpc");
+	rpc.setRuns(snapshot());
+	rpc.widget.update();
+	rpc.widget.toggle();
+	await rpc.widget.inspect();
+	rpc.widget.dispose();
+	assert.deepEqual(rpc.counts(), { installs: 0, clears: 0, renders: 0, reads: 0, disposals: 0 });
+});
+
+await test("widget condenses whole runs before hiding them and prioritizes approvals", async () => {
+	const h = harness();
+	try {
+		const waiting = snapshot({
+			id: "waiting", cwd: "/elsewhere", task: "🧪 検証\n\x1b[31mfix\x1b[0m results",
+			phase: "waiting for user approval", activity: [{ at: Date.now(), message: "Approval arrived" }],
+		});
+		h.setRuns(snapshot(), waiting);
+		await Promise.resolve();
+		const wide = h.render(160).join("\n");
+		assert.match(wide, /^\x1b\[33m! helper waiting .* — 🧪 検証 fix results/);
+		assert.match(wide, /cwd: \/elsewhere/);
+		assert.doesNotMatch(wide, /\x1b\[31m/);
+		h.terminal.rows = 16;
+		const summaries = h.render(70);
+		assert.equal(summaries.length, 2);
+		assert.match(stripTerminalSequences(summaries[0]!), /^! waiting · \d+s · \$0\.012 · waiting for user approval/);
+		assert.match(summaries[1]!, /^◐ abc123 · \d+s · \$0\.012 · model thinking/);
+
+		h.setRuns(...[1, 2, 3, 4].map((id) => snapshot({ id: `agent-${id}` })), waiting);
+		h.widget.update();
+		await Promise.resolve();
+		const narrow = h.render(45);
+		assert.equal(narrow.length, 4);
+		assert.ok(narrow.every((line) => visibleWidth(line) <= 45));
+		assert.match(narrow[0]!, /^\x1b\[33m! waiting/);
+		assert.match(narrow[2]!, /^◐ agent-2/);
+		assert.equal(narrow[3]!, "2 hidden · /subagents live");
+
+		h.terminal.rows = 52;
+		h.widget.toggle();
+		const expanded = stripTerminalSequences(h.render(125).join("\n"));
+		assert.match(expanded, /123 this task \/ 456 lifetime/);
+		assert.match(expanded, /Lifetime cost: \$0\.034/);
+		assert.match(expanded, /Recent: .*Approval arrived/);
+		assert.match(expanded, /4 hidden · \/subagents live/);
+	} finally { h.widget.dispose(); }
+});
+
+await test("inspection hides the widget, pages through live details, and restores the widget on close", async () => {
+	const h = harness();
+	h.terminal.rows = 28;
+	h.setRuns(snapshot({ sessionFile: "/tmp/saved-session", activity: [{ at: Date.now(), message: "Read final file" }] }), snapshot({ id: "second" }));
+	await Promise.resolve();
+	assert.ok(h.render(80).length);
+	const inspected = h.widget.inspect();
+	try {
+		assert.deepEqual(h.render(80), []);
+		h.terminal.rows = 14;
+		const pages: string[] = [];
+		for (let i = 0; i < 7; i++) {
+			const rows = h.inspectRows(42);
+			assert.ok(rows.length <= 7 && rows.every((row) => visibleWidth(row) <= 42));
+			pages.push(rows.join("\n"));
+			h.key("pageDown");
+		}
+		const text = pages.join("\n");
+		assert.match(text, /Live subagents · 2 running/);
+		assert.match(text, /Saved session: \/tmp\/saved-session/);
+		assert.match(text, /Read final file/);
+		assert.match(text, /helper \(second\)/);
+
+		h.setRuns(snapshot({ task: "New task" }));
+		h.widget.update();
+		await Promise.resolve();
+		assert.match(h.inspectRows(42).join("\n"), /Live subagents · 1 running/);
+		assert.deepEqual(h.render(80), []);
+		h.key("cancel");
+		await inspected;
+		assert.match(h.render(80).join("\n"), /New task/);
+	} finally { h.widget.dispose(); }
+});

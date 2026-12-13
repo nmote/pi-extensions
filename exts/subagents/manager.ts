@@ -361,7 +361,7 @@ class SubagentRun {
 		throw new Error(`Subagent ${this.id} cannot accept a task while ${this.status}${this.failureKind ? ` (${this.failureKind})` : ""}`);
 	}
 
-	snapshot(): SubagentSnapshot {
+	snapshot(includeOutput = true): SubagentSnapshot {
 		const sessionFile = this.status === "starting" || this.status === "running" ? undefined : this.savedSession();
 		return {
 			id: this.id,
@@ -376,7 +376,7 @@ class SubagentRun {
 			startedAt: this.startedAt,
 			taskEndedAt: this.taskEndedAt,
 			updatedAt: this.updatedAt,
-			output: this.output,
+			output: includeOutput ? this.output : undefined,
 			error: this.error,
 			failureKind: this.failureKind,
 			previousFailure: this.previousFailure ? { ...this.previousFailure } : undefined,
@@ -950,6 +950,7 @@ export interface SubagentManagerOptions {
 	programBudgetMs?: number;
 	onApprovalRequest?: (ctx: ExtensionContext, title: string, choices: string[]) => Promise<string | undefined>;
 	onStateChange?: (runs: PersistedSubagentRun[]) => void;
+	onActivity?: () => void;
 	onTaskStart?: (snapshot: SubagentSnapshot, toolCallId: string) => void;
 	/** Accepts ownership of the delta. Persist it with persistedState() in the same write. */
 	onTaskEnd?: (snapshot: SubagentSnapshot, delta: UsageTotals) => boolean | void;
@@ -1054,6 +1055,7 @@ export class SubagentManager {
 	private taskHooks(run: ManagedRun, ctx: ExtensionContext, toolCallId: string, accept: (snapshot: SubagentSnapshot) => void): OperationHooks {
 		return {
 			ctx: { ...ctx, signal: undefined },
+			onUpdate: this.options.onActivity,
 			onStart: (snapshot) => {
 				accept(snapshot);
 				this.options.onTaskStart?.(snapshot, toolCallId);
@@ -1142,6 +1144,11 @@ export class SubagentManager {
 		} finally {
 			signal?.removeEventListener("abort", abort);
 		}
+	}
+
+	// Avoid resolving saved sessions for retained children on every live UI update.
+	activeSnapshots(): SubagentSnapshot[] {
+		return [...this.runs.values()].filter((run) => run.isActive()).map((run) => run.snapshot(false));
 	}
 
 	activeCount(): number {

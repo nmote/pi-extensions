@@ -46,14 +46,14 @@ function formatTokens(tokens: number): string {
 	return `${Number((tokens / divisor).toFixed(1))}${divisor === 1_000 ? "k" : "m"}`;
 }
 
-function formatContextUsage(result: SubagentSnapshot): string {
+export function formatContextUsage(result: SubagentSnapshot): string {
 	const usage = result.contextUsage;
 	if (!usage) return "?";
 	const percent = usage.percent === null ? "?" : usage.percent.toFixed(1);
 	return `${percent}%/${formatTokens(usage.contextWindow)}`;
 }
 
-function formatModel(result: SubagentSnapshot): string {
+export function formatModel(result: SubagentSnapshot): string {
 	return `${result.model ?? "default"}${result.thinkingLevel ? ` (${result.thinkingLevel})` : ""}`;
 }
 

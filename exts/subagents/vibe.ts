@@ -248,14 +248,15 @@ export class VibeRun {
 
 	private sessionCtx?: ExtensionContext;
 
-	snapshot(): SubagentSnapshot {
-		return structuredClone({ ...this.state, recoverable: this.isRecoverable() });
+	snapshot(includeOutput = true): SubagentSnapshot {
+		const snapshot = { ...this.state, recoverable: this.isRecoverable() };
+		if (!includeOutput) delete snapshot.output;
+		return structuredClone(snapshot);
 	}
 
 	persistedState(): PersistedSubagentRun {
-		const snapshot = this.snapshot();
 		// ACP replay retains the conversation; do not duplicate agent payloads in the state entry.
-		delete snapshot.output;
+		const snapshot = this.snapshot(false);
 		snapshot.activity = snapshot.activity.map((entry) => /^(running|finished|failed) /.test(entry.message)
 			? { ...entry, message: "tool activity" } : entry);
 		if (/^(running|finished|failed) /.test(snapshot.phase)) snapshot.phase = "tool activity";
@@ -617,7 +618,9 @@ export class VibeRun {
 				if (Array.isArray(update.configOptions)) conn.config = update.configOptions;
 				break;
 		}
-		if (this.state.status === "running") this.phase(phase);
+		if (this.state.status !== "running") return;
+		if (phase !== this.state.phase || kind === "usage_update") this.phase(phase);
+		else this.state.updatedAt = Date.now();
 	}
 
 	private updateUsage(usage: Record<string, unknown> | undefined, cost?: number): void {
