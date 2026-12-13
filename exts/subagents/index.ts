@@ -7,7 +7,6 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 	getMarkdownTheme,
-	type SessionManager,
 	type Theme,
 	type ToolRenderResultOptions,
 	truncateHead,
@@ -99,22 +98,22 @@ function usageIsEmpty(usage: UsageTotals): boolean {
 	return usage.totalTokens === 0 && usage.cost.total === 0;
 }
 
-// Record consumed subagent usage on the parent session as model-attributed usage
-// entries (keyed "subagent/<provider>/<model>") so /session breaks subagent cost
-// out per model. The tool result itself carries no usage field, so the session
-// total does not double-count. ctx.sessionManager is typed read-only, but the
-// runtime object is the full SessionManager.
-function recordSubagentUsage(ctx: ExtensionContext | undefined, consumed: ConsumedRunUsage[]): void {
-	const sessionManager = ctx?.sessionManager as SessionManager | undefined;
-	if (!sessionManager?.appendUsage) return;
+// Keep subagent costs separate in /session and off tool results to avoid double-counting.
+function recordSubagentUsage(pi: ExtensionAPI, ctx: ExtensionContext, consumed: ConsumedRunUsage[]): void {
 	for (const entry of consumed) {
 		if (usageIsEmpty(entry.usage)) continue;
 		try {
-			sessionManager.appendUsage("subagent", "subagent", entry.model ?? "unknown", entry.usage, `subagent ${entry.id}`);
+			pi.appendUsage({
+				kind: "subagent",
+				provider: "subagent",
+				model: entry.model ?? "unknown",
+				usage: entry.usage,
+				note: `subagent ${entry.id}`,
+			});
 		} catch (error) {
 			// Accounting must not fail the tool call.
 			const message = `Could not record subagent usage: ${error instanceof Error ? error.message : String(error)}`;
-			if (ctx?.hasUI) ctx.ui.notify(message, "error");
+			if (ctx.hasUI) ctx.ui.notify(message, "error");
 			else console.error(message);
 		}
 	}
@@ -383,7 +382,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 				} finally {
 					reporter.stop();
 				}
-				recordSubagentUsage(ctx, manager.consumeUsageEntries(results.map((result) => result.id)));
+				recordSubagentUsage(pi, ctx, manager.consumeUsageEntries(results.map((result) => result.id)));
 				return subagentResult("spawn", results);
 			},
 			renderCall(args, theme) {
@@ -418,7 +417,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			} finally {
 				reporter.stop();
 			}
-			recordSubagentUsage(ctx, manager.consumeUsageEntries([result.id]));
+			recordSubagentUsage(pi, ctx, manager.consumeUsageEntries([result.id]));
 			return subagentResult("continue", [result]);
 		},
 		renderResult: renderSubagentResult,
@@ -441,7 +440,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		parameters: Type.Object({ id: Type.Optional(Type.String({ description: "Subagent ID; omit to end all live subagents" })) }),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const results = await manager.cancel(params.id);
-			recordSubagentUsage(ctx, manager.consumeUsageEntries(results.map((result) => result.id)));
+			recordSubagentUsage(pi, ctx, manager.consumeUsageEntries(results.map((result) => result.id)));
 			return subagentResult("cancel", results);
 		},
 	});
@@ -452,7 +451,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			const [action, id] = (args ?? "").trim().split(/\s+/, 2);
 			if (action === "cancel") {
 				const results = await manager.cancel(id && id !== "all" ? id : undefined);
-				recordSubagentUsage(ctx, manager.consumeUsageEntries(results.map((result) => result.id)));
+				recordSubagentUsage(pi, ctx, manager.consumeUsageEntries(results.map((result) => result.id)));
 				ctx.ui.notify(formatStatusResults(results), "info");
 				return;
 			}

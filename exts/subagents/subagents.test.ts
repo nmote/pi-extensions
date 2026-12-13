@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } fr
 import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { initTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { initTheme, type ExtensionAPI, type ExtensionContext, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { type AutoApproveStat, FAST_MODE_STATE_CHANNEL, SUBAGENT_RUN_ID_ENV, SUBAGENT_TOKEN_ENV, SUBAGENT_PROTOCOL_ENV, SUBAGENT_PROTOCOL_VERSION, SUBAGENT_HANDSHAKE_COMMAND, protocolAck } from "../shared/subagent-protocol.ts";
 import {
 	BUILTIN_VIBE_AGENT,
@@ -174,6 +174,7 @@ try {
 
 	const shutdowns: Array<() => Promise<void>> = [];
 	const register = (entries: any[] = []) => {
+		const usageEntries: UsageRecord[] = [];
 		const tools = new Map<string, any>();
 		let beginTurn = () => {};
 		let beginSession = (_ctx: ExtensionContext) => {};
@@ -184,6 +185,9 @@ try {
 		const pi = {
 			registerTool(tool: any) { tools.set(tool.name, tool); },
 			registerCommand() {},
+			appendUsage(record: UsageRecord) {
+				usageEntries.push(record);
+			},
 			appendEntry(customType: string, data: unknown) {
 				if (failPersistence) throw new Error("disk full");
 				entries.push({ type: "custom", customType, data });
@@ -208,31 +212,22 @@ try {
 		} finally {
 			process.argv[1] = originalScript;
 		}
-		return { tools, beginSession, shutdown: () => endSession(), beginTurn: () => beginTurn(), setMode: (mode: string) => { approvalMode = mode; }, setFastMode: (enabled: boolean) => { fastMode = enabled; }, failPersistence: () => { failPersistence = true; } };
+		return { tools, usageEntries, beginSession, shutdown: () => endSession(), beginTurn: () => beginTurn(), setMode: (mode: string) => { approvalMode = mode; }, setFastMode: (enabled: boolean) => { fastMode = enabled; }, failPersistence: () => { failPersistence = true; } };
 	};
 	try {
-		const { tools, beginSession, beginTurn, setMode } = register();
+		const { tools, usageEntries, beginSession, beginTurn, setMode } = register();
 		beginTurn();
 		const spawn = tools.get("subagent");
 		const list = tools.get("list_subagents");
 		const footer: Array<{ key: string; value: string | undefined }> = [];
-		const usageEntries: any[] = [];
-		const sessionManager = {
-			getBranch: () => usageEntries,
-			appendUsage: (kind: string, provider: string, model: string, usage: unknown, note?: string) => {
-				const entry = { type: "usage", kind, provider, model, usage, note };
-				usageEntries.push(entry);
-				return entry;
-			},
-		};
-		const ctx = { ...context({ setStatus: (key, value) => footer.push({ key, value }) }), cwd: process.cwd(), mode: "json", model: { provider: "fake", id: "fake-model" }, thinkingLevel: "off", sessionManager };
+		const ctx = { ...context({ setStatus: (key, value) => footer.push({ key, value }) }), cwd: process.cwd(), mode: "json", model: { provider: "fake", id: "fake-model" }, thinkingLevel: "off" };
 		beginSession(ctx as unknown as ExtensionContext);
 		check("empty session omits the subagent footer", footer.at(-1)?.key === "000-pi-04-subagents" && footer.at(-1)?.value === undefined);
 		check("catalog is a read-only tool with no parameters", !!list && Object.keys(list.parameters.properties).length === 0);
 		check("spawn prompt omits named agent names", !spawn.description.includes("correctness-reviewer"));
 		const general = await spawn.execute("general", { task: "done general" }, undefined, undefined, ctx);
 		check("general delegation works before catalog lookup", general.details.results[0]?.agent === "general" && general.details.results[0]?.output === "done");
-		check("spawn records usage as a subagent usage entry keyed by model", usageEntries.length === 1 && usageEntries[0]?.type === "usage" && usageEntries[0]?.kind === "subagent" && usageEntries[0]?.provider === "subagent" && usageEntries[0]?.model === "fake/fake-model" && usageEntries[0]?.usage.totalTokens === 18 && general.usage === undefined);
+		check("spawn records usage as a subagent usage entry keyed by model", usageEntries.length === 1 && usageEntries[0]?.kind === "subagent" && usageEntries[0]?.provider === "subagent" && usageEntries[0]?.model === "fake/fake-model" && usageEntries[0]?.usage.totalTokens === 18 && general.usage === undefined);
 		check("idle child remains in the persistent footer", footer.at(-1)?.value === "[subagents: 1 live]");
 		const footerUpdatesBeforeContinuation = footer.length;
 		setMode("manual");
@@ -339,7 +334,7 @@ try {
 			const info = JSON.parse(followup.details.results[0].output);
 			check(`${boundary} reopens retained history with current approval and Fast preferences`, info.pid !== previousInfo.pid && info.mode === "manual" && info.fastEnabled === (boundary === "resume") && info.history[0].text === "Task: recall persistent");
 			check(`${boundary} retains launch settings and instructions`, info.args[info.args.indexOf("--model") + 1] === "fake/fake-model" && info.args[info.args.indexOf("--thinking") + 1] === "low" && await readFile(info.args[info.args.indexOf("--append-system-prompt") + 1], "utf8") === initialPrompt);
-			check(`${boundary} accounts only new usage`, usageEntries.at(-1)?.usage.totalTokens === 18 && followup.usage === undefined && followup.details.results[0].totalUsage.totalTokens === (boundary === "reload" ? 36 : 54));
+			check(`${boundary} accounts only new usage`, runtime.usageEntries.length === 1 && runtime.usageEntries[0]?.usage.totalTokens === 18 && followup.usage === undefined && followup.details.results[0].totalUsage.totalTokens === (boundary === "reload" ? 36 : 54));
 			previousInfo = info;
 		}
 		await runtime.tools.get("subagent_cancel").execute("cancel", { id: persistentId });
