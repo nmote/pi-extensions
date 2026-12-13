@@ -3,7 +3,6 @@ import {
 	DEFAULT_MAX_LINES,
 	defineTool,
 	type ExtensionAPI,
-	type ExtensionContext,
 	truncateHead,
 } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
@@ -106,33 +105,37 @@ function operationSummary(operations: Array<{ action: string }>): string {
 export function registerSessionMemory(pi: ExtensionAPI): void {
 	let state: SessionMemoryState = restoreSessionMemory([]);
 
-	function updateTodoWidget(ctx: ExtensionContext): void {
-		if (ctx.mode !== "tui") return;
-		const summary = summarizeTodosForWidget([...state.todos.values()]);
-		if (!summary) {
-			ctx.ui.setWidget(TODO_WIDGET, undefined);
-			return;
-		}
-		ctx.ui.setWidget(TODO_WIDGET, (_tui, theme) => ({
-			invalidate() {},
-			render(width: number): string[] {
-				const lines = [formatTodoSummary(summary, theme)];
-				const numberWidth = todoNumberWidth(summary.shown);
-				for (const todo of summary.shown) lines.push(formatTodo(todo, theme, numberWidth));
-				if (summary.hiddenCount > 0) lines.push(theme.fg("dim", `… ${summary.hiddenCount} more`));
-				return lines.map((line) => truncateToWidth(line, width, "…"));
-			},
-		}));
-	}
+	let updateTodoWidget: (() => void) | undefined;
 
-	function restore(ctx: ExtensionContext): void {
+	pi.on("session_start", (_event, ctx) => {
 		state = restoreSessionMemory(ctx.sessionManager.getBranch());
-		updateTodoWidget(ctx);
-	}
-
-	pi.on("session_start", (_event, ctx) => restore(ctx));
-	pi.on("session_tree", (_event, ctx) => restore(ctx));
+		if (ctx.mode !== "tui") return;
+		// Pi appends replaced widgets. Keep this slot above Background tasks even when empty.
+		ctx.ui.setWidget(TODO_WIDGET, (tui, theme) => {
+			let summary = summarizeTodosForWidget([...state.todos.values()]);
+			updateTodoWidget = () => {
+				summary = summarizeTodosForWidget([...state.todos.values()]);
+				tui.requestRender();
+			};
+			return {
+				invalidate() {},
+				render(width: number): string[] {
+					if (!summary || width < 1) return [];
+					const lines = [formatTodoSummary(summary, theme, width)];
+					const numberWidth = todoNumberWidth(summary.shown);
+					for (const todo of summary.shown) lines.push(formatTodo(todo, theme, numberWidth));
+					if (summary.hiddenCount > 0) lines.push(theme.fg("dim", `… ${summary.hiddenCount} more`));
+					return lines.map((line) => truncateToWidth(line, width, "…"));
+				},
+			};
+		});
+	});
+	pi.on("session_tree", (_event, ctx) => {
+		state = restoreSessionMemory(ctx.sessionManager.getBranch());
+		updateTodoWidget?.();
+	});
 	pi.on("session_shutdown", (_event, ctx) => {
+		updateTodoWidget = undefined;
 		if (ctx.mode === "tui") ctx.ui.setWidget(TODO_WIDGET, undefined);
 	});
 
@@ -147,10 +150,9 @@ export function registerSessionMemory(pi: ExtensionAPI): void {
 			],
 			parameters: noteParameters,
 			executionMode: "sequential",
-			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			async execute(_toolCallId, params) {
 				const result = applyNoteOperations(state, params.operations);
 				state = result.state;
-				updateTodoWidget(ctx);
 				return {
 					content: [{ type: "text", text: output(result.lines) }],
 					details: noteDetails(result.mutations),
@@ -177,10 +179,10 @@ export function registerSessionMemory(pi: ExtensionAPI): void {
 			],
 			parameters: todoParameters,
 			executionMode: "sequential",
-			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			async execute(_toolCallId, params) {
 				const result = applyTodoOperations(state, params.operations);
 				state = result.state;
-				updateTodoWidget(ctx);
+				updateTodoWidget?.();
 				return {
 					content: [{ type: "text", text: output(result.lines) }],
 					details: todoDetails(result.mutations),

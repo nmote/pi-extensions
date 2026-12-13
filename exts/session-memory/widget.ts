@@ -36,8 +36,9 @@ export function summarizeTodosForWidget(todos: readonly SessionTodo[]): TodoWidg
 	};
 }
 
-export function formatTodoSummary(summary: TodoSummary, theme: Theme): string {
-	return theme.fg("muted", `Todos: ${summary.activeCount} active · ${summary.doneCount} done`);
+export function formatTodoSummary(summary: TodoSummary, theme: Theme, width?: number): string {
+	const title = `Todos: ${summary.activeCount} active · ${summary.doneCount} done`;
+	return width === undefined ? theme.fg("muted", title) : theme.fg("dim", `─ ${title} `.padEnd(width, "─"));
 }
 
 export function todoNumberWidth(todos: readonly SessionTodo[]): number {
