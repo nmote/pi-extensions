@@ -154,6 +154,17 @@ function harness(session = SessionManager.inMemory("/")) {
 	assert.equal(original.sent.length, 0, "restore wakeup is deferred");
 	await tick();
 	assert.match(String(original.sent[0]?.content), /Pending on its own branch/);
+	// No recorded message: the queued wakeup was discarded before delivery.
+	original.coordinator.beforeShutdown();
+	original.coordinator.afterShutdown();
+	const busy = harness(h.session);
+	busy.coordinator.restore();
+	const promptId = h.session.appendMessage({ role: "user", content: "New prompt", timestamp: 3 });
+	await tick();
+	assert.equal(busy.sent.length, 0, "a startup prompt takes precedence over a restored wakeup");
+	const outcome = busy.commit(busy.coordinator.beforeSettle(boundary, busy.ctx));
+	assert.match(String(outcome.content), /Pending on its own branch/);
+	assert.ok(h.session.getBranch().some((entry) => entry.id === promptId));
 	const native = h.session.getEntries().filter((entry) => entry.type === "usage");
 	assert.equal(native.length, 1, "an uncertain native append on a sibling branch is not charged again");
 	assert.equal(native[0]?.model, initial.model);
