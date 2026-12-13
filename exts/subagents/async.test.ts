@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import {
+	createAssistantMessageEventStream, type AssistantMessage, type TranscriptContext,
+} from "@earendil-works/pi-ai";
+import {
+	createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime, SessionManager, SettingsManager,
+	type AgentSession, type ExtensionAPI,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { registerSubagents } from "./index.ts";
+
+const fixture = fileURLToPath(new URL("./fixtures/fake-rpc-child.mjs", import.meta.url));
+const root = await mkdtemp(join(tmpdir(), "pi-subagent-async-"));
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+process.env.PI_CODING_AGENT_DIR = root;
+
+type Request = TranscriptContext["messages"];
+type Reply = AssistantMessage["content"];
+const text = (value: string): Reply => [{ type: "text", text: value }];
+const call = (id: string, name: string, args: Extract<Reply[number], { type: "toolCall" }>["arguments"]): Reply[number] => ({
+	type: "toolCall", id, name, arguments: args,
+});
+const contentText = (content: string | Array<{ type: string; text?: string }>) =>
+	typeof content === "string" ? content : content.map((block) => block.type === "text" ? block.text : "").join("");
+const hasLine = (content: Parameters<typeof contentText>[0], line: string) => contentText(content).split("\n").includes(line);
+const sees = (request: Request, line: string) => request.some((message) =>
+	message.role === "user" && hasLine(message.content, line));
+
+async function until(predicate: () => boolean, what: string): Promise<void> {
+	const end = Date.now() + 5_000;
+	while (!predicate()) {
+		assert.ok(Date.now() < end, `Timed out waiting for ${what}`);
+		await delay(10);
+	}
+}
+
+async function settled(promise: Promise<unknown>, what: string): Promise<void> {
+	let done = false;
+	const completion = promise.finally(() => { done = true; });
+	// Observe errors immediately, including while the deadline check is polling.
+	void completion.catch(() => {});
+	await until(() => done, what);
+	await completion;
+}
+
+async function inSession(
+	mode: "rpc" | "json",
+	respond: (request: Request, number: number) => Reply,
+	run: (session: AgentSession, requests: Request[]) => Promise<void>,
+	extra?: (pi: ExtensionAPI) => void,
+	select?: () => Promise<string | undefined>,
+) {
+	const requests: Request[] = [];
+	const errors: unknown[] = [];
+	const settingsManager = SettingsManager.inMemory();
+	const modelRuntime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null, refreshOnCreate: false });
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: root, agentDir: root, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true,
+		noPromptTemplates: true, noThemes: true,
+		extensionFactories: [(pi) => {
+			pi.registerProvider("fixture", {
+				api: "subagent-async-test", baseUrl: "http://127.0.0.1", apiKey: "test",
+				models: [{ id: "mock", name: "Mock", input: ["text"], reasoning: false,
+					contextWindow: 100_000, maxTokens: 1_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+				streamSimple(model, { messages }) {
+					const request = structuredClone(messages);
+					requests.push(request);
+					const content = respond(request, requests.length);
+					const stopReason = content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
+					const message: AssistantMessage = {
+						role: "assistant", provider: model.provider, model: model.id, api: model.api,
+						content, stopReason, timestamp: Date.now(),
+						usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+					};
+					const stream = createAssistantMessageEventStream();
+					stream.push({ type: "done", reason: stopReason, message });
+					stream.end();
+					return stream;
+				},
+			});
+			extra?.(pi);
+			const script = process.argv[1];
+			try {
+				process.argv[1] = fixture;
+				registerSubagents(pi);
+			} finally {
+				process.argv[1] = script;
+			}
+		}],
+	});
+	await resourceLoader.reload();
+	const { session } = await createAgentSession({
+		cwd: root, agentDir: root, modelRuntime, settingsManager, resourceLoader,
+		sessionManager: SessionManager.inMemory(root), noTools: "builtin",
+	});
+	try {
+		if (select) initTheme("dark");
+		await session.bindExtensions({
+			mode, onError: (error) => errors.push(error),
+			uiContext: select && { ...session.extensionRunner.getUIContext(), select },
+		});
+		const model = modelRuntime.getModel("fixture", "mock");
+		assert.ok(model);
+		await session.setModel(model);
+		await run(session, requests);
+		assert.deepEqual(errors, []);
+	} finally {
+		await session.abort();
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+	}
+}
+
+function acknowledgedChild(request: Request, index: number): string {
+	const result = request.find((message) => message.role === "toolResult" && message.toolCallId === "dispatch");
+	assert.ok(result?.role === "toolResult" && !result.isError, "dispatch acknowledgment is in model context");
+	const details = result.details as { results?: Array<{ id: string }> } | undefined;
+	const id = details?.results?.[index]?.id;
+	assert.ok(id, "dispatch acknowledgment identifies the child");
+	return id;
+}
+
+const subagentUsage = (session: AgentSession) => session.sessionManager.getEntries().flatMap((entry) =>
+	entry.type === "usage" && entry.kind === "subagent" ? [entry.usage.totalTokens] : []);
+
+try {
+	// The hanging sibling must not delay either result. Only real results may wake a one-shot wait.
+	const question = "Blocked: Which option, one or two?";
+	const followUpOutput = "done";
+	let oneShotWaiting = false;
+	let continued = false;
+	await inSession("json", (request, number) => {
+		if (number === 1) return [call("dispatch", "subagent", { tasks: [{ task: "hang" }, { task: "ask" }] })];
+		if (!continued && sees(request, question)) {
+			continued = true;
+			return [call("answer", "subagent_continue", { id: acknowledgedChild(request, 1), task: "Choose option two" })];
+		}
+		return text(continued && sees(request, followUpOutput) ? "follow-up received" : "waiting for results");
+	}, async (session, requests) => {
+		let finished = false;
+		const prompt = session.prompt("Delegate both tasks").finally(() => { finished = true; });
+		void prompt.catch(() => {});
+		await until(() => oneShotWaiting, "the continuation outcome with its sibling still hanging");
+		const count = requests.length;
+		await delay(80);
+		assert.equal(finished, false, "a hanging child holds a one-shot invocation open");
+		assert.equal(requests.length, count, "waiting does not request another model response");
+		await settled(session.abort(), "abort of a one-shot wait");
+		await settled(prompt, "prompt after abort");
+		assert.equal(requests.length, count, "aborted child does not wake the supervisor");
+		const branch = session.sessionManager.getBranch();
+		for (const [toolCallId, output] of [["dispatch", question], ["answer", followUpOutput]] as const) {
+			const ack = branch.findIndex((entry) => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === toolCallId);
+			const notifications = branch.flatMap((entry, index) =>
+				entry.type === "custom_message" && hasLine(entry.content, output) ? [index] : []);
+			assert.equal(notifications.length, 1, `one captured outcome for ${toolCallId}`);
+			assert.ok(ack >= 0 && notifications[0]! > ack, `outcome follows acknowledgment for ${toolCallId}`);
+		}
+		assert.deepEqual(subagentUsage(session), [18, 18]);
+	}, (pi) => pi.on("turn_end", (event) => {
+		if (event.message.role === "assistant" && contentText(event.message.content) === "follow-up received") oneShotWaiting = true;
+	}));
+	console.log("  ok  JSON waits without polling, continues a finished sibling, and aborts");
+
+	// Generic RPC permission dialogs let the fixture finish at a controlled instant without sleeps.
+	const dialogs: Array<(choice: string) => void> = [];
+	let releaseHold!: () => void;
+	const hold = new Promise<void>((resolve) => { releaseHold = resolve; });
+	let holding = false;
+	await inSession("rpc", (request, number) => {
+		if (number === 1) return [call("dispatch", "subagent", { task: "permission" })];
+		if (number === 3) return [call("again", "subagent_continue", { id: acknowledgedChild(request, 0), task: "permission" })];
+		if (number === 5) return [call("unrelated", "hold", {})];
+		return text("ready");
+	}, async (session, requests) => {
+		try {
+			await settled(session.prompt("Delegate an approval task"), "initial RPC settlement");
+			await until(() => dialogs.length === 1, "first child dialog");
+			assert.equal(requests.length, 2, "RPC prompt settles with a child still working");
+			dialogs[0]!("Approve once");
+			await until(() => dialogs.length === 2 && session.isIdle, "idle wakeup and continuation");
+			assert.equal(requests.length, 4);
+			assert.ok(sees(requests[2]!, "user decision: Approve once"), "idle supervisor receives the child outcome without a prompt");
+
+			const prompt = session.prompt("Run an unrelated tool");
+			void prompt.catch(() => {});
+			await until(() => holding, "unrelated tool execution");
+			dialogs[1]!("Deny");
+			await until(() => subagentUsage(session).length === 2, "child finalization during an unrelated tool");
+			assert.equal(requests.length, 5, "the outcome does not interrupt the running tool");
+			releaseHold();
+			await settled(prompt, "busy RPC settlement");
+			assert.equal(requests.length, 6, "no duplicate outcome turn");
+			assert.ok(sees(requests[5]!, "user decision: Deny"), "result is available at the very next model request");
+		} finally {
+			releaseHold();
+			for (const respond of dialogs) respond("Deny");
+		}
+	}, (pi) => pi.registerTool({
+		name: "hold", label: "Hold", description: "Wait for the test to release the tool", parameters: Type.Object({}),
+		async execute() {
+			holding = true;
+			await hold;
+			return { content: [{ type: "text", text: "unrelated tool done" }], details: {} };
+		},
+	}), () => new Promise((resolve) => dialogs.push(resolve)));
+	console.log("  ok  RPC wakes idle and delivers to busy supervisors at the next safe boundary");
+} finally {
+	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+	await rm(root, { force: true, recursive: true });
+}
