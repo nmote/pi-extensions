@@ -39,6 +39,7 @@ export class RpcProcess {
 	private eventQueue = Promise.resolve();
 	private stopping = false;
 	private stopPromise?: Promise<void>;
+	private closed?: Promise<void>;
 
 	constructor(
 		private readonly invocation: PiInvocation,
@@ -58,6 +59,7 @@ export class RpcProcess {
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		this.process = child;
+		this.closed = new Promise((resolve) => child.once("close", () => resolve()));
 
 		const decoder = new StringDecoder("utf8");
 		let buffer = "";
@@ -112,8 +114,9 @@ export class RpcProcess {
 			}
 		});
 
+		child.stdin.on("error", (error) => { if (!this.stopping) this.fail(error); });
 		child.once("error", (error) => this.fail(new Error(`Could not start subagent: ${error.message}`)));
-		child.once("exit", (code, signal) => {
+		child.once("close", (code, signal) => {
 			const error =
 				this.stopping || code === 0
 					? undefined
@@ -129,7 +132,7 @@ export class RpcProcess {
 		await this.send({ type: "get_state" });
 	}
 
-	async send(command: Record<string, unknown>): Promise<Record<string, any>> {
+	async send(command: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Record<string, any>> {
 		const child = this.process;
 		if (!child || child.exitCode !== null || child.signalCode !== null || !child.stdin.writable) {
 			throw new Error(`Subagent process is not running${this.stderr ? `: ${this.stderr.trim()}` : ""}`);
@@ -141,7 +144,7 @@ export class RpcProcess {
 			const timer = setTimeout(() => {
 				this.pending.delete(id);
 				reject(new Error(`Timed out waiting for RPC response to ${String(command.type)}`));
-			}, REQUEST_TIMEOUT_MS);
+			}, timeoutMs);
 			this.pending.set(id, { resolve, reject, timer });
 			child.stdin.write(message, (error) => {
 				if (!error) return;
@@ -170,21 +173,16 @@ export class RpcProcess {
 	}
 
 	async stop(): Promise<void> {
-		const child = this.process;
-		if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
 		if (this.stopPromise) return this.stopPromise;
+		const child = this.process;
+		if (!child || !this.closed) return;
 		this.stopping = true;
+		if (!child.pid || child.exitCode !== null || child.signalCode !== null) return this.closed;
 		child.kill("SIGTERM");
-		this.stopPromise = new Promise<void>((resolve) => {
-			const timer = setTimeout(() => {
-				if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-			}, 1_000);
-			child.once("exit", () => {
-				clearTimeout(timer);
-				resolve();
-			});
-		});
-		return this.stopPromise;
+		const timer = setTimeout(() => {
+			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		}, 1_000);
+		return this.stopPromise = this.closed.finally(() => clearTimeout(timer));
 	}
 
 	private fail(error: Error): void {

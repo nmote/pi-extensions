@@ -1,6 +1,6 @@
 # Subagents
 
-Delegates focused work to isolated Pi and Vibe children that retain context for follow-up tasks. Children can run concurrently, but write-capable tasks sharing a worktree need explicitly partitioned changes; model calls may incur costs.
+Delegates focused work to isolated Pi and Vibe children that retain context for follow-up tasks. A batch can mix backends. Partition write-capable tasks that share a worktree, and keep delegated files reserved until the task finishes or cancellation completes. Model calls may incur costs.
 
 ## Slash commands
 
@@ -14,14 +14,23 @@ Delegates focused work to isolated Pi and Vibe children that retain context for 
 ## Agent tools
 
 - `list_subagents` — List named-agent definitions and discovery errors without a model call; the parent must read this result before selecting a named agent. Configure definitions through [agent-config](../agent-config/README.md).
-- `subagent` — Start one task or up to eight concurrent tasks, optionally choosing a named agent, backend (`pi`, the default, or `vibe` for Mistral Vibe via vibe-acp), slot, model, thinking level, and cwd. Only paths outside the parent's directory tree require your direct approval, after resolving symlinks.
-- `subagent_continue` — Give an idle, failed, or cancelled child with a usable saved session a related task or the answer to a blocking question.
-- `subagent_status` — Inspect a child by ID, or omit the ID to inspect all children.
-- `subagent_cancel` — End a child and release its process/context, or omit the ID to end all live children.
+- `subagent` — Dispatch one task or up to eight concurrent tasks. You can choose a named agent, backend (`pi`, the default, or `vibe` via vibe-acp), slot, model, thinking level, and cwd. Paths outside the parent's directory tree require your direct approval after resolving symlinks, before dispatch.
+- `subagent_continue` — Dispatch a related task or answer a blocking question for an eligible child with a usable saved session.
+- `subagent_status` — Get an immediate snapshot of progress, latest outcome, and usage for a child by ID. Omit the ID to inspect all children.
+- `subagent_cancel` — Stop a child and wait for cleanup, or omit the ID to stop all live children. Cancellation dismisses pending dialogs in the TUI and does not send a second failure notification. Pi's RPC protocol cannot close a client's dialog; cancellation releases the server queue and ignores late replies.
 
-A blocked child ends its turn with **Blocked:** and a question for its parent. The parent can answer through `subagent_continue`. Tool approvals go directly to you.
+Dispatch tools validate the request and return accepted child IDs, task numbers, and statuses without waiting for child model work. Acceptance is not success: pre-dispatch errors are tool errors, while later startup or execution failures arrive as outcomes. Tool approval and session guidance still route through the parent after dispatch.
 
 Model and effort preferences are saved in `<agent-dir>/extensions/subagent-models.json`. Both are advisory: the parent passes the recommended model and `thinkingLevel` explicitly when appropriate. Dispatch does not infer a tier or apply its effort automatically; explicit user requests take precedence.
+
+## Outcome delivery
+
+The parent receives each task's result or failure automatically after its dispatch acknowledgment is recorded. A busy parent receives it at the next safe opportunity, normally after the current tool batch and before the next model request; an idle parent wakes automatically. Notifications identify the child and task, include bounded output, and point to available detail. No polling is needed, and a result is never held for a sibling.
+
+A child that returns **Blocked:** has finished its task and is idle. The question arrives like any other result. Answer with `subagent_continue`, asking the user first when needed.
+
+- **Interactive and RPC:** You can send input while children work. RPC clients should stay connected and keep reading after `agent_settled`; child outcomes can start another turn without an additional prompt.
+- **Print and JSON:** One-shot runs wait for active tasks and undelivered outcomes, without a timeout or model calls just to wait. Retained idle children do not delay exit. Abort or graceful shutdown interrupts the wait. JSON streams events as they occur; print mode emits its final response only when the run finishes.
 
 ## Lifecycle
 
@@ -31,11 +40,17 @@ Successful children remain idle for related follow-up work, retaining their conv
 
 The parent's current Fast preference is inherited before launch and each continuation. Off explicitly clears inherited Fast state; unsupported child models silently ignore Fast. Changes during an assigned task take effect at the next boundary, not immediately. Inheritance is limited to managed subagents, not independent sessions or background model calls. If Fast is on but the child lacks its update command, the operation fails before starting or resuming model work.
 
-Parent shutdown stops child processes. Resume and `/reload` preserve reusable children through saved sessions under `<agent-dir>/subagents`; processes reopen on continuation. Interrupted tasks need explicit continuation. Failed and cancelled children with usable saved sessions can recover through an explicit `subagent_continue` after considering the interruption. Recovery reopens the session with the current parent approval policy and includes a brief note that the previous attempt was interrupted and may have produced side effects; it does not retry automatically or switch models. Status reports recovery eligibility and the saved session path. Protocol or approval-policy failures and missing/unreadable sessions cannot be recovered.
+Aborting a parent run stops all active children, including tasks dispatched on earlier turns, without waking the parent for cancelled work. Idle children remain reusable. If the parent is already idle, use `/subagents cancel <id|all>` to stop background work. Cancellation does not undo edits.
 
-Task displays include context usage as `30.0%/200k` (`?` when unavailable or awaiting a post-compaction response). Collapsed displays show the working directory when it differs from the parent's. Status also reports latest-task and lifetime usage. The footer counts active and retained idle children, disappearing when none remain.
+Shutdown, `/reload`, session switches, and history navigation (including `/tree`) stop work belonging to the departing history. Reusable children retain saved sessions under `<agent-dir>/subagents`. On restore, missed outcomes can wake the parent only in their original history. Recorded outcomes are not repeated, and cancelled or superseded questions are not revived.
 
-Consumed subagent usage is appended to the parent session as `usage` entries keyed `subagent/<provider>/<model>`, so `/session` breaks subagent cost out per model, separate from the main session. The `subagent` tool results themselves carry no usage field, keeping the session total free of double-counting.
+Interrupted tasks are never retried automatically. Failed or cancelled children with a usable saved session can recover through explicit `subagent_continue`; consider side effects before continuing. Recovery reopens the session with the current approval policy and notes the interruption. Explicitly loading a Vibe session may resume unfinished work. Status reports recovery eligibility and the saved session path. Protocol or approval-policy failures and missing or unreadable sessions cannot be recovered.
+
+Task displays show context usage as `30.0%/200k` (`?` when unavailable or awaiting a post-compaction response). Collapsed displays show the working directory when it differs from the parent's. The footer distinguishes active and retained idle children, for example `[subagents: 1 active · 0 idle]`, and disappears when none remain.
+
+## Usage
+
+Pi 1.9.1 records reported subagent usage independently of outcome delivery, including on failure, cancellation, and orderly shutdown. `/session` breaks it out per assigned model (`subagent/<provider>/<model>`), separate from the main session; `subagent_status` shows latest-task and lifetime totals. Under orderly operation, each reported delta is counted once across session branches, even if the child is pruned. Recording failures are reported and pending usage is retried. Tool acknowledgments and status snapshots carry no child usage.
 
 `<agent-dir>` defaults to `~/.pi/agent`; `PI_CODING_AGENT_DIR` overrides it.
 

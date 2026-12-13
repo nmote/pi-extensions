@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { initTheme, type ExtensionAPI, type ExtensionContext, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { type AutoApproveStat, FAST_MODE_STATE_CHANNEL, SUBAGENT_RUN_ID_ENV, SUBAGENT_TOKEN_ENV, SUBAGENT_PROTOCOL_ENV, SUBAGENT_PROTOCOL_VERSION, SUBAGENT_HANDSHAKE_COMMAND, protocolAck } from "../shared/subagent-protocol.ts";
@@ -14,10 +15,9 @@ import {
 } from "./agents.ts";
 import { formatSpawnCall, summarizePurpose } from "./purpose.ts";
 import subagents from "./index.ts";
-import { SubagentManager, type SubagentManagerOptions } from "./manager.ts";
+import { SubagentManager, type SubagentManagerOptions, type SubagentSnapshot } from "./manager.ts";
 import { RpcProcess } from "./rpc.ts";
 import { restoreSubagents, SUBAGENT_STATE_ENTRY } from "./state.ts";
-import { createProgressReporter, type SubagentDetails } from "./progress.ts";
 import {
 	formatCost,
 	formatDuration,
@@ -176,9 +176,15 @@ try {
 	const register = (entries: any[] = []) => {
 		const usageEntries: UsageRecord[] = [];
 		const tools = new Map<string, any>();
-		let beginTurn = () => {};
-		let beginSession = (_ctx: ExtensionContext) => {};
-		let endSession = async () => {};
+		const handlers = new Map<string, (...args: any[]) => any>();
+		let sessionCtx: ExtensionContext;
+		let stopped = false;
+		const shutdown = async () => {
+			if (stopped || !sessionCtx) return;
+			stopped = true;
+			await handlers.get("session_shutdown")?.({ reason: "quit" }, sessionCtx);
+		};
+		shutdowns.push(shutdown);
 		let approvalMode = "yolo";
 		let fastMode: boolean | undefined;
 		let failPersistence = false;
@@ -187,19 +193,14 @@ try {
 			registerCommand() {},
 			appendUsage(record: UsageRecord) {
 				usageEntries.push(record);
+				entries.push({ type: "usage", ...record });
 			},
+			sendMessage(message: object) { entries.push({ ...message, type: "custom_message" }); },
 			appendEntry(customType: string, data: unknown) {
 				if (failPersistence) throw new Error("disk full");
 				entries.push({ type: "custom", customType, data });
 			},
-			on(event: string, handler: (...args: any[]) => any) {
-				if (event === "session_start") beginSession = (ctx) => handler({}, { ...ctx, sessionManager: { getBranch: () => entries } });
-				if (event === "session_shutdown") {
-					endSession = () => handler({}, context());
-					shutdowns.push(endSession);
-				}
-				if (event === "turn_start") beginTurn = handler;
-			},
+			on(event: string, handler: (...args: any[]) => any) { handlers.set(event, handler); },
 			events: { emit(name: string, request: any) {
 				if (name === "auto-approve:get-state") request.respond({ mode: approvalMode });
 				if (name === FAST_MODE_STATE_CHANNEL && fastMode !== undefined) request.respond({ enabled: fastMode });
@@ -212,66 +213,133 @@ try {
 		} finally {
 			process.argv[1] = originalScript;
 		}
-		return { tools, usageEntries, beginSession, shutdown: () => endSession(), beginTurn: () => beginTurn(), setMode: (mode: string) => { approvalMode = mode; }, setFastMode: (enabled: boolean) => { fastMode = enabled; }, failPersistence: () => { failPersistence = true; } };
+		const beginSession = async (ctx: ExtensionContext) => {
+			sessionCtx = {
+				...ctx, isIdle: () => false, hasPendingMessages: () => false,
+				sessionManager: { getBranch: () => entries.slice(), getEntries: () => entries.slice() },
+			} as ExtensionContext;
+			await handlers.get("session_start")?.({ reason: "startup" }, sessionCtx);
+		};
+		const beginTurn = () => handlers.get("turn_start")?.({}, sessionCtx);
+		const execute = (name: string, callId: string, params: object) => tools.get(name).execute(callId, params, undefined, undefined, sessionCtx);
+		const status = async (id?: string): Promise<SubagentSnapshot[]> => (await execute("subagent_status", "status", id ? { id } : {})).details.results;
+		const cancel = (id?: string) => execute("subagent_cancel", "cancel", id ? { id } : {});
+		async function waitForStatus(id: string, ready: (snapshot: SubagentSnapshot) => boolean): Promise<SubagentSnapshot> {
+			const deadline = Date.now() + 5_000;
+			for (;;) {
+				const [snapshot] = await status(id);
+				if (snapshot && ready(snapshot)) return snapshot;
+				if (Date.now() >= deadline) throw new Error(`Timed out waiting for child ${id}: ${snapshot?.phase}`);
+				await delay(10);
+			}
+		}
+		async function accept(toolName: "subagent" | "subagent_continue", toolCallId: string, params: object) {
+			const messageEntryId = `assistant-${entries.length}`;
+			const message = { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: toolCallId, name: toolName, arguments: params }] };
+			entries.push({ type: "message", id: messageEntryId, message });
+			const timer = new AbortController();
+			let ack;
+			try {
+				ack = await Promise.race([
+					execute(toolName, toolCallId, params),
+					delay(5_000, undefined, { signal: timer.signal }).then(() => { throw new Error(`No dispatch acknowledgment for ${toolCallId}`); }),
+				]);
+			} finally { timer.abort(); }
+			const snapshots = ack.details.results as SubagentSnapshot[];
+			if (snapshots.some(({ status }) => status !== "starting" && status !== "running")) {
+				throw new Error(`Dispatch ${toolCallId} acknowledged after task execution`);
+			}
+			const toolResult = { role: "toolResult", toolName, toolCallId, isError: false, content: ack.content, details: ack.details };
+			entries.push({ type: "message", message: toolResult });
+			return { ack, messageEntryId, message, toolResult, snapshots };
+		}
+		async function complete(dispatch: Awaited<ReturnType<typeof accept>>, ids = dispatch.snapshots.map(({ id }) => id)) {
+			const snapshots = await Promise.all(ids.map((id) => waitForStatus(id, ({ status }) => status !== "starting" && status !== "running")));
+			const { message, messageEntryId, toolResult } = dispatch;
+			const boundary = await handlers.get("turn_end")?.({ message, messageEntryId, outcome: "completed", toolResults: [toolResult], entries: [], context: { pendingMessages: [] } }, sessionCtx);
+			const drafts = boundary?.entries ?? [];
+			entries.push(...drafts);
+			return { ...dispatch, snapshots, notification: drafts.map((entry: { content: unknown }) => entry.content).join("\n") };
+		}
+		const runTask = async (...args: Parameters<typeof accept>) => complete(await accept(...args));
+		const treeEvent = (event: "session_before_tree" | "session_tree") => handlers.get(event)?.({}, sessionCtx);
+		return { tools, usageEntries, beginSession, shutdown, beginTurn, treeEvent, execute, status, cancel, waitForStatus, accept, complete, runTask,
+			setMode: (mode: string) => { approvalMode = mode; }, setFastMode: (enabled: boolean) => { fastMode = enabled; }, failPersistence: () => { failPersistence = true; } };
 	};
 	try {
-		const { tools, usageEntries, beginSession, beginTurn, setMode } = register();
-		beginTurn();
+		const rootRuntime = register();
+		const { tools, usageEntries, beginTurn, setMode, accept, complete, runTask } = rootRuntime;
 		const spawn = tools.get("subagent");
 		const list = tools.get("list_subagents");
 		const footer: Array<{ key: string; value: string | undefined }> = [];
-		const ctx = { ...context({ setStatus: (key, value) => footer.push({ key, value }) }), cwd: process.cwd(), mode: "json", model: { provider: "fake", id: "fake-model" }, thinkingLevel: "off" };
-		beginSession(ctx as unknown as ExtensionContext);
+		const ctx = { ...context({ setStatus: (key, value) => footer.push({ key, value }) }), cwd: process.cwd(), mode: "rpc", model: { provider: "fake", id: "fake-model" }, thinkingLevel: "off" } as ExtensionContext;
+		await rootRuntime.beginSession(ctx);
+		beginTurn();
 		check("empty session omits the subagent footer", footer.at(-1)?.key === "000-pi-04-subagents" && footer.at(-1)?.value === undefined);
 		check("catalog is a read-only tool with no parameters", !!list && Object.keys(list.parameters.properties).length === 0);
 		check("spawn prompt omits named agent names", !spawn.description.includes("correctness-reviewer"));
-		const general = await spawn.execute("general", { task: "done general" }, undefined, undefined, ctx);
-		check("general delegation works before catalog lookup", general.details.results[0]?.agent === "general" && general.details.results[0]?.output === "done");
-		check("spawn records usage as a subagent usage entry keyed by model", usageEntries.length === 1 && usageEntries[0]?.kind === "subagent" && usageEntries[0]?.provider === "subagent" && usageEntries[0]?.model === "fake/fake-model" && usageEntries[0]?.usage.totalTokens === 18 && general.usage === undefined);
-		check("idle child remains in the persistent footer", footer.at(-1)?.value === "[subagents: 1 live]");
-		const footerUpdatesBeforeContinuation = footer.length;
+		const generalAccepted = await accept("subagent", "general", { task: "done general" });
+		const [generalAck] = generalAccepted.snapshots;
+		check("general delegation is acknowledged before executing without catalog lookup", generalAck.agent === "general" && generalAck.taskNumber === 1 && generalAck.status === "starting" && generalAck.output === undefined);
+		check("the footer counts a dispatched child as active", footer.at(-1)?.value === "[subagents: 1 active · 0 idle]");
+		const general = await complete(generalAccepted);
+		check("general delegation reports a final outcome and model usage separately from acceptance", general.snapshots[0]?.output === "done"
+			&& general.notification.includes("\ndone\n") && usageEntries.length === 1 && usageEntries[0]?.kind === "subagent"
+			&& usageEntries[0]?.provider === "subagent" && usageEntries[0]?.model === "fake/fake-model" && usageEntries[0]?.usage.totalTokens === 18 && general.ack.usage === undefined);
+		check("idle child remains distinct from active work in the footer", footer.at(-1)?.value === "[subagents: 0 active · 1 idle]");
 		setMode("manual");
-		const continued = await tools.get("subagent_continue").execute("continue", { id: general.details.results[0].id, task: "recall" }, undefined, undefined, ctx);
-		const recalled = JSON.parse(continued.details.results[0].output);
-		check("continuation does not duplicate the live count", footer.length === footerUpdatesBeforeContinuation && footer.at(-1)?.value === "[subagents: 1 live]");
-		check("follow-up tool inherits current mode and records only new usage", recalled.mode === "manual" && usageEntries.length === 2 && usageEntries.at(-1)?.usage.totalTokens === 18 && usageEntries.at(-1)?.model === "fake/fake-model" && continued.usage === undefined && continued.details.results[0].totalUsage.totalTokens === 36);
-		check("idle result explains reuse and ending", continued.content[0].text.includes("subagent_continue") && continued.content[0].text.includes("subagent_cancel") && continued.content[0].text.includes("36 tokens / $0.066 lifetime"));
+		const continuationAccepted = await accept("subagent_continue", "continue", { id: generalAck.id, task: "recall" });
+		check("continuation claims the same child with a new task number", continuationAccepted.snapshots[0]?.id === generalAck.id
+			&& continuationAccepted.snapshots[0]?.status === "running" && continuationAccepted.snapshots[0]?.taskNumber === 2
+			&& footer.at(-1)?.value === "[subagents: 1 active · 0 idle]");
+		const continued = await complete(continuationAccepted);
+		const recalled = JSON.parse(continued.snapshots[0].output!);
+		check("follow-up inherits current mode and records only new usage", recalled.mode === "manual" && usageEntries.length === 2
+			&& usageEntries.at(-1)?.usage.totalTokens === 18 && usageEntries.at(-1)?.model === "fake/fake-model"
+			&& usageEntries.at(-1)?.usage.reasoning === 2 && usageEntries.at(-1)?.usage.cost.totalFromProvider === true
+			&& continued.ack.usage === undefined && continued.snapshots[0].totalUsage.totalTokens === 36);
+		check("idle outcome identifies the task and explains reuse", continued.notification.includes(`Subagent ${generalAck.id} · task 2`)
+			&& continued.notification.includes("subagent_continue"));
 		const namedError = await errorMessage(spawn.execute("named", { task: "done named", agent: "correctness-reviewer" }, undefined, undefined, ctx));
 		const batchError = await errorMessage(spawn.execute("batch", { tasks: [
 			{ task: "done general" }, { task: "done named", agent: "correctness-reviewer" },
 		] }, undefined, undefined, ctx));
-		const before = await tools.get("subagent_status").execute("status", {}, undefined, undefined, ctx);
+		const before = await rootRuntime.status();
 		check("named delegation requires catalog lookup", namedError.includes("Call list_subagents"));
-		check("mixed batches fail before starting any children", batchError.includes("Call list_subagents") && before.details.results.length === 1);
+		check("mixed batches fail before starting any children", batchError.includes("Call list_subagents") && before.length === 1);
 		const catalog = await list.execute("catalog", {}, undefined, undefined, ctx);
 		check("catalog returns the discovered definitions", catalog.content[0]?.text === formatNamedAgentCatalog(discovery));
 		const sameTurnError = await errorMessage(spawn.execute("same-turn", { task: "done named", agent: "correctness-reviewer" }, undefined, undefined, ctx));
 		check("named delegation waits until the parent has seen the catalog", sameTurnError.includes("read its result"));
 		beginTurn();
-		const named = await spawn.execute("named", { task: "done named", agent: "correctness-reviewer" }, undefined, undefined, ctx);
-		check("named delegation succeeds after catalog lookup", named.details.results[0]?.agent === "correctness-reviewer" && named.details.results[0]?.output === "done");
-		const mixed = await spawn.execute("mixed", { tasks: [
+		const named = await runTask("subagent", "named", { task: "done named", agent: "correctness-reviewer" });
+		check("named delegation succeeds after catalog lookup", named.snapshots[0]?.agent === "correctness-reviewer" && named.snapshots[0]?.output === "done");
+		const mixedAccepted = await accept("subagent", "mixed", { tasks: [
 			{ task: "done plain" }, { task: "done named", agent: "correctness-reviewer" },
-		] }, undefined, undefined, ctx);
-		check("mixed batches succeed after catalog lookup", mixed.details.results.map((result: { agent: string; output?: string }) => `${result.agent}:${result.output}`).join(",") === "general:done,correctness-reviewer:done");
-		check("parallel children are counted in the footer", footer.at(-1)?.value === "[subagents: 4 live]");
-		await tools.get("subagent_cancel").execute("end-one", { id: general.details.results[0].id });
-		check("ending a child decrements the footer", footer.at(-1)?.value === "[subagents: 3 live]");
-		await tools.get("subagent_cancel").execute("end-all", {});
+		] });
+		check("parallel children and retained idle children are counted separately", footer.at(-1)?.value === "[subagents: 2 active · 2 idle]");
+		const mixedFinished = await complete(mixedAccepted);
+		const mixed = mixedAccepted.ack;
+		check("mixed batches succeed after catalog lookup", mixedFinished.snapshots.map(({ agent, output }) => `${agent}:${output}`).join(",") === "general:done,correctness-reviewer:done");
+		await rootRuntime.cancel(generalAck.id);
+		check("ending an idle child decrements the footer", footer.at(-1)?.value === "[subagents: 0 active · 3 idle]");
+		await rootRuntime.cancel();
 		check("ending all children omits the footer", footer.at(-1)?.value === undefined);
-		const { tools: anotherRuntime, beginTurn: beginNewTurn } = register();
-		beginNewTurn();
-		const resetError = await errorMessage(anotherRuntime.get("subagent").execute("reset", { task: "done named", agent: "correctness-reviewer" }, undefined, undefined, ctx));
+		const anotherRuntime = register();
+		await anotherRuntime.beginSession(ctx);
+		anotherRuntime.beginTurn();
+		const resetError = await errorMessage(anotherRuntime.tools.get("subagent").execute("reset", { task: "done named", agent: "correctness-reviewer" }, undefined, undefined, ctx));
 		check("lookup gate resets in a new parent runtime", resetError.includes("Call list_subagents"));
 
 		await rm(join(agentDir, "extensions/agent-config.json"));
 		const unchangedCatalog = await list.execute("cached", {}, undefined, undefined, ctx);
 		check("catalog changes require reload", unchangedCatalog.content[0]?.text === formatNamedAgentCatalog(discovery));
-		const { tools: emptyRuntime } = register();
-		const emptyCatalog = await emptyRuntime.get("list_subagents").execute("empty", {}, undefined, undefined, ctx);
+		const emptyRuntime = register();
+		await emptyRuntime.beginSession(ctx);
+		const emptyCatalog = await emptyRuntime.tools.get("list_subagents").execute("empty", {}, undefined, undefined, ctx);
 		check("a new runtime discovers an absent default directory plus the built-in vibe agent", emptyCatalog.content[0]?.text === formatNamedAgentCatalog({ directory: join(agentDir, "agents"), agents: [BUILTIN_VIBE_AGENT], errors: [] }));
-		const emptyGeneral = await emptyRuntime.get("subagent").execute("general", { task: "done general" }, undefined, undefined, ctx);
-		check("general delegation needs no named definitions", emptyGeneral.details.results[0]?.agent === "general" && emptyGeneral.details.results[0]?.output === "done");
+		const emptyGeneral = await emptyRuntime.runTask("subagent", "general", { task: "done general" });
+		check("general delegation needs no named definitions", emptyGeneral.snapshots[0]?.agent === "general" && emptyGeneral.snapshots[0]?.output === "done");
 
 		initTheme("dark", false);
 		const displayTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
@@ -290,70 +358,81 @@ try {
 		check("parent cwd aliases do not add directory labels", !renderDisplay(spawn, mixed, parentCwdAlias).includes("cwd:"));
 		check("unavailable parent cwd preserves the result display", renderDisplay(spawn, mixedCwdDisplay, join(agentDir, "missing-cwd")).includes(`cwd: ${differentCwd}`));
 
-		const blocker = await spawn.execute("blocker", { task: "ask" }, undefined, undefined, ctx);
-		const [blocked] = blocker.details.results;
+		const blockers = await accept("subagent", "blockers", { tasks: [{ task: "ask" }, { task: "hang" }] });
+		const [{ id: blockedId }, { id: hangingId }] = blockers.snapshots;
 		const question = "Blocked: Which option, one or two?";
-		check("blocking question returns as ordinary idle output", blocked.status === "idle" && blocker.content[0].text.includes(question) && renderDisplay(spawn, blocker, ctx.cwd, true).includes(question));
+		const blocker = await complete(blockers, [blockedId]);
+		const blockerStatus = await rootRuntime.execute("subagent_status", "check-question", { id: blockedId });
+		check("blocking question is delivered as idle output without waiting for siblings", blocker.snapshots[0].status === "idle"
+			&& blocker.notification.includes(question) && renderDisplay(tools.get("subagent_status"), blockerStatus, ctx.cwd, true).includes(question));
 		const answerTask = "recall: Use option two and continue";
-		const answered = await tools.get("subagent_continue").execute("answer", { id: blocked.id, task: answerTask }, undefined, undefined, ctx);
-		const answerHistory = JSON.parse(answered.details.results[0].output).history;
-		check("continuation gives the same child the answer and its prior question", answered.details.results[0].id === blocked.id && answerHistory[1].text === question && answerHistory[2].text === `Task: ${answerTask}`);
+		const answered = await runTask("subagent_continue", "answer", { id: blockedId, task: answerTask });
+		const answerHistory = JSON.parse(answered.snapshots[0].output!).history;
+		const [hanging] = await rootRuntime.status(hangingId);
+		check("continuation retains the question and finishes before the hanging sibling", answered.snapshots[0].id === blockedId
+			&& answerHistory[1].text === question && answerHistory[2].text === `Task: ${answerTask}`
+			&& (hanging.status === "starting" || hanging.status === "running"));
+		await rootRuntime.cancel(hangingId);
 
 		const fastNotices: string[] = [];
 		const fastCtx = { ...ctx, ui: { ...ctx.ui, notify: (message: string) => fastNotices.push(message) } };
 		const fastRuntime = register();
-		fastRuntime.beginSession(fastCtx as unknown as ExtensionContext);
+		await fastRuntime.beginSession(fastCtx);
 		fastRuntime.setFastMode(true);
-		const fastLaunch = await fastRuntime.tools.get("subagent").execute("fast-launch", { task: "recall Fast launch" }, undefined, undefined, fastCtx);
-		const fastId = fastLaunch.details.results[0].id;
-		const fastLaunchInfo = JSON.parse(fastLaunch.details.results[0].output);
+		const fastLaunch = await fastRuntime.runTask("subagent", "fast-launch", { task: "recall Fast launch" });
+		const fastId = fastLaunch.snapshots[0].id;
+		const fastLaunchInfo = JSON.parse(fastLaunch.snapshots[0].output!);
 		fastRuntime.setFastMode(false);
-		const fastFollowup = await fastRuntime.tools.get("subagent_continue").execute("fast-off", { id: fastId, task: "recall Fast off" }, undefined, undefined, fastCtx);
-		const fastFollowupInfo = JSON.parse(fastFollowup.details.results[0].output);
+		const fastFollowup = await fastRuntime.runTask("subagent_continue", "fast-off", { id: fastId, task: "recall Fast off" });
+		const fastFollowupInfo = JSON.parse(fastFollowup.snapshots[0].output!);
 		check("Fast preference inherits at launch and clears on live continuation", fastLaunchInfo.fastEnabled === true && fastFollowupInfo.fastEnabled === false && fastLaunchInfo.pid === fastFollowupInfo.pid);
 		check("Fast acknowledgements stay internal", fastNotices.length === 0);
 
 		const entries: any[] = [];
 		let runtime = register(entries);
-		runtime.beginSession(ctx as unknown as ExtensionContext);
+		await runtime.beginSession(ctx);
 		runtime.setFastMode(true);
-		const initial = await runtime.tools.get("subagent").execute("persistent", { task: "recall persistent", model: "fake/fake-model", thinkingLevel: "low" }, undefined, undefined, ctx);
-		const persistentId = initial.details.results[0].id;
-		let previousInfo = JSON.parse(initial.details.results[0].output);
+		const initial = await runtime.runTask("subagent", "persistent", { task: "recall persistent", model: "fake/fake-model", thinkingLevel: "low" });
+		const persistentId = initial.snapshots[0].id;
+		let previousInfo = JSON.parse(initial.snapshots[0].output!);
 		const initialPrompt = await readFile(previousInfo.args[previousInfo.args.indexOf("--append-system-prompt") + 1], "utf8");
 		for (const boundary of ["reload", "resume"]) {
 			await runtime.shutdown();
 			check(`${boundary} stops the old child`, childStopped(previousInfo.pid));
 			runtime = register(entries);
-			runtime.beginSession(ctx as unknown as ExtensionContext);
-			const restoredStatus = await runtime.tools.get("subagent_status").execute("status", { id: persistentId });
-			check(`${boundary} restores the original idle ID, configuration, and context usage`, restoredStatus.details.results[0].status === "idle" && restoredStatus.details.results[0].thinkingLevel === "low" && restoredStatus.details.results[0].contextUsage?.tokens === 60_000);
+			await runtime.beginSession(ctx);
+			const [restoredStatus] = await runtime.status(persistentId);
+			check(`${boundary} restores the original idle ID, configuration, and context usage`, restoredStatus.status === "idle" && restoredStatus.thinkingLevel === "low" && restoredStatus.contextUsage?.tokens === 60_000);
 			runtime.setMode("manual");
 			runtime.setFastMode(boundary === "resume");
-			const followup = await runtime.tools.get("subagent_continue").execute("followup", { id: persistentId, task: `recall after ${boundary}` }, undefined, undefined, ctx);
-			const info = JSON.parse(followup.details.results[0].output);
+			const followup = await runtime.runTask("subagent_continue", "followup", { id: persistentId, task: `recall after ${boundary}` });
+			const info = JSON.parse(followup.snapshots[0].output!);
 			check(`${boundary} reopens retained history with current approval and Fast preferences`, info.pid !== previousInfo.pid && info.mode === "manual" && info.fastEnabled === (boundary === "resume") && info.history[0].text === "Task: recall persistent");
 			check(`${boundary} retains launch settings and instructions`, info.args[info.args.indexOf("--model") + 1] === "fake/fake-model" && info.args[info.args.indexOf("--thinking") + 1] === "low" && await readFile(info.args[info.args.indexOf("--append-system-prompt") + 1], "utf8") === initialPrompt);
-			check(`${boundary} accounts only new usage`, runtime.usageEntries.length === 1 && runtime.usageEntries[0]?.usage.totalTokens === 18 && followup.usage === undefined && followup.details.results[0].totalUsage.totalTokens === (boundary === "reload" ? 36 : 54));
+			check(`${boundary} accounts only new usage`, runtime.usageEntries.length === 1 && runtime.usageEntries[0]?.usage.totalTokens === 18 && followup.ack.usage === undefined && followup.snapshots[0].totalUsage.totalTokens === (boundary === "reload" ? 36 : 54));
 			previousInfo = info;
 		}
-		await runtime.tools.get("subagent_cancel").execute("cancel", { id: persistentId });
+		await runtime.cancel(persistentId);
 		await runtime.shutdown();
 		runtime = register(entries);
-		runtime.beginSession(ctx as unknown as ExtensionContext);
-		const resumedCancellation = await runtime.tools.get("subagent_continue").execute("continue", { id: persistentId, task: "recall after cancellation" }, undefined, undefined, ctx);
-		check("cancelled children recover with retained history and default-off Fast", resumedCancellation.details.results[0].status === "idle" && JSON.parse(resumedCancellation.details.results[0].output).fastEnabled === false && JSON.parse(resumedCancellation.details.results[0].output).history[0].text === "Task: recall persistent");
+		await runtime.beginSession(ctx);
+		const resumedCancellation = await runtime.runTask("subagent_continue", "continue", { id: persistentId, task: "recall after cancellation" });
+		const resumedInfo = JSON.parse(resumedCancellation.snapshots[0].output!);
+		check("cancelled children recover with retained history and default-off Fast", resumedCancellation.snapshots[0].status === "idle"
+			&& resumedInfo.fastEnabled === false && resumedInfo.history[0].text === "Task: recall persistent");
 
-		const stale = await runtime.tools.get("subagent").execute("stale", { task: "done" }, undefined, undefined, ctx);
-		const staleId = stale.details.results[0].id;
+		const stale = await runtime.runTask("subagent", "stale", { task: "done" });
+		const staleId = stale.snapshots[0].id;
 		await runtime.shutdown();
 		const state = restoreSubagents(entries).find((run) => run.snapshot.id === staleId)!;
 		await rm(state.sessionDir, { recursive: true });
 		runtime = register(entries);
-		runtime.beginSession(ctx as unknown as ExtensionContext);
-		const missing = await runtime.tools.get("subagent_continue").execute("missing", { id: staleId, task: "do not rerun" }, undefined, undefined, ctx);
-		check("missing child sessions fail instead of starting fresh", missing.details.results[0].status === "failed" && missing.details.results[0].error.includes("Saved session") && !existsSync(state.sessionDir));
-		const legacy = entries.at(-1).data.runs.find((run: any) => run.snapshot.id === persistentId);
+		await runtime.beginSession(ctx);
+		const missing = await runtime.runTask("subagent_continue", "missing", { id: staleId, task: "do not rerun" });
+		check("missing child sessions fail instead of starting fresh", missing.snapshots[0].status === "failed" && missing.notification.includes("Saved session") && !existsSync(state.sessionDir));
+		await runtime.shutdown();
+		const legacyRuns = restoreSubagents(entries);
+		const legacy = legacyRuns.find((run) => run.snapshot.id === persistentId)!;
 		Object.assign(legacy.snapshot, { status: "waiting", question: { question: "Which option?" }, output: undefined });
 		legacy.task.tools = ["ask_supervisor"];
 		legacy.task.systemPrompt = [
@@ -362,23 +441,48 @@ try {
 			"You cannot spawn subagents. Follow all global and repository instructions loaded by Pi.",
 			"Named agent instructions.",
 		].join("\n\n");
-		await runtime.shutdown();
+		entries.push({ type: "custom", customType: SUBAGENT_STATE_ENTRY, data: { version: 1, runs: legacyRuns } });
 		runtime = register(entries);
-		runtime.beginSession(ctx as unknown as ExtensionContext);
-		const migrated = await runtime.tools.get("subagent_status").execute("status", { id: persistentId });
-		check("saved supervisor questions remain available as idle output", migrated.details.results[0].status === "idle" && migrated.content[0].text.includes("Blocked: Which option?"));
-		const recovered = await runtime.tools.get("subagent_continue").execute("recover", { id: persistentId, task: "recall recovery" }, undefined, undefined, ctx);
-		const { args, history } = JSON.parse(recovered.details.results[0].output);
+		await runtime.beginSession(ctx);
+		const [migrated] = await runtime.status(persistentId);
+		check("saved supervisor questions remain available as idle output", migrated.status === "idle" && migrated.output === "Blocked: Which option?");
+		const recovered = await runtime.runTask("subagent_continue", "recover", { id: persistentId, task: "recall recovery" });
+		const { args, history } = JSON.parse(recovered.snapshots[0].output!);
 		const prompt = await readFile(args[args.indexOf("--append-system-prompt") + 1], "utf8");
 		check("legacy children reopen with prior context, current guidance, and an empty tool allowlist", history[0].text === "Task: recall persistent" && !args.includes("--tools") && args.includes("--no-tools") && prompt === `${initialPrompt}\n\nNamed agent instructions.`);
 		check("restoration rejects incompatible registry versions", (await errorMessage(Promise.resolve().then(() => restoreSubagents([{ type: "custom", customType: SUBAGENT_STATE_ENTRY, data: { version: 999, runs: [] } }] as any)))).includes("unsupported"));
+		const shutdownEntries: any[] = [];
+		const shuttingDown = register(shutdownEntries);
+		await shuttingDown.beginSession(ctx);
+		const late = await shuttingDown.accept("subagent", "late", { task: "fail slow cleanup" });
+		const lateId = late.snapshots[0].id;
+		await shuttingDown.waitForStatus(lateId, ({ status }) => status === "failed");
+		await shuttingDown.shutdown();
+		const lateSaved = restoreSubagents(shutdownEntries).find(({ snapshot }) => snapshot.id === lateId);
+		check("shutdown records usage emitted during Pi cleanup", shuttingDown.usageEntries.length === 1
+			&& shuttingDown.usageEntries[0]?.usage.totalTokens === 36 && lateSaved?.accountedUsage.totalTokens === 36);
+
 		const saveErrors: string[] = [];
+		const branchEntries: any[] = [];
+		const tree = register(branchEntries);
+		await tree.beginSession(ctx);
+		await tree.runTask("subagent", "tree", { task: "done" });
+		await tree.treeEvent("session_before_tree");
+		// Veto: no session_tree event before the next turn.
+		tree.beginTurn();
+		check("vetoed tree navigation keeps the original child", (await tree.status()).length === 1);
+		await tree.treeEvent("session_before_tree");
+		const duringSummary = await errorMessage(tree.status());
+		branchEntries.length = 0;
+		await tree.treeEvent("session_tree");
+		check("status during tree summarization cannot reopen the old history", duringSummary.includes("history is closing") && (await tree.status()).length === 0);
+
 		const failingRuntime = register();
-		failingRuntime.beginSession(context({ notify: (message) => saveErrors.push(message) }));
+		await failingRuntime.beginSession({ ...ctx, ui: { ...ctx.ui, notify: (message) => saveErrors.push(message) } });
 		failingRuntime.failPersistence();
-		const unsaved = await failingRuntime.tools.get("subagent").execute("unsaved", { task: "recall unsaved" }, undefined, undefined, ctx);
-		const unsavedInfo = JSON.parse(unsaved.details.results[0].output);
-		await failingRuntime.tools.get("subagent_cancel").execute("cancel", { id: unsaved.details.results[0].id });
+		const unsaved = await failingRuntime.runTask("subagent", "unsaved", { task: "recall unsaved" });
+		const unsavedInfo = JSON.parse(unsaved.snapshots[0].output!);
+		await failingRuntime.cancel(unsaved.snapshots[0].id);
 		check("persistence failures warn without blocking checkpoints or cleanup", saveErrors.some((message) => message.includes("disk full")) && childStopped(unsavedInfo.pid) && !existsSync(unsavedInfo.args[unsavedInfo.args.indexOf("--append-system-prompt") + 1]));
 	} finally {
 		await Promise.all(shutdowns.map((shutdown) => shutdown()));
@@ -517,17 +621,19 @@ try {
 	let recoveryFastMode = true;
 	const failedAgent = makeManager(undefined, undefined, undefined, { getFastMode: () => recoveryFastMode });
 	const failedTask = (await failedAgent.start([task("fail slow cleanup")], process.cwd(), context()))[0]!;
-	failedAgent.consumeUsage([failedTask.id]);
-	check("provider failure exposes saved context and explicit recovery", failedTask.status === "failed" && failedTask.failureKind === "provider" && failedTask.recoverable === true && !!failedTask.sessionFile && formatExpandedMetadata(failedTask).includes("continue explicitly"));
+	const failedUsage = failedAgent.consumeUsage([failedTask.id]);
+	check("provider failure captures cleanup usage before explicit recovery", failedTask.status === "failed" && failedTask.failureKind === "provider"
+		&& failedTask.recoverable === true && !!failedTask.sessionFile && formatExpandedMetadata(failedTask).includes("continue explicitly")
+		&& failedTask.usage.totalTokens === 36 && failedUsage.totalTokens === 36);
 	recoveryFastMode = false;
 	const recovering = failedAgent.continue(failedTask.id, "recall after quota", () => "manual", context());
 	const duplicateRecovery = await errorMessage(failedAgent.continue(failedTask.id, "wrong", () => "manual", context()));
 	const recoveredTask = await recovering;
 	const recoveredInfo = JSON.parse(recoveredTask.output!);
 	check("recovery reserves the run and ignores late old-process events", duplicateRecovery.includes("while running") && recoveredTask.status === "idle" && recoveredTask.usage.totalTokens === 18);
-	check("recovery retains identity, context, settings and lifetime accounting", recoveredTask.id === failedTask.id && recoveredTask.taskNumber === 2 && recoveredInfo.history[0].text === "Task: fail slow cleanup" && recoveredInfo.mode === "manual" && recoveredInfo.fastEnabled === false && recoveredInfo.args[recoveredInfo.args.indexOf("--model") + 1] === failedTask.model && recoveredTask.totalUsage.totalTokens === 36 && failedAgent.consumeUsage([failedTask.id]).totalTokens === 18 && recoveredTask.previousFailure?.message === failedTask.error);
+	check("recovery retains identity, context, settings and lifetime accounting", recoveredTask.id === failedTask.id && recoveredTask.taskNumber === 2 && recoveredInfo.history[0].text === "Task: fail slow cleanup" && recoveredInfo.mode === "manual" && recoveredInfo.fastEnabled === false && recoveredInfo.args[recoveredInfo.args.indexOf("--model") + 1] === failedTask.model && recoveredTask.totalUsage.totalTokens === 54 && failedAgent.consumeUsage([failedTask.id]).totalTokens === 18 && recoveredTask.previousFailure?.message === failedTask.error);
 	const repeatedFailure = await failedAgent.continue(failedTask.id, "fail again", () => "manual", context());
-	check("repeated quota failure remains explicitly recoverable", repeatedFailure.status === "failed" && repeatedFailure.recoverable === true && repeatedFailure.totalUsage.totalTokens === 54);
+	check("repeated quota failure remains explicitly recoverable", repeatedFailure.status === "failed" && repeatedFailure.recoverable === true && repeatedFailure.totalUsage.totalTokens === 72);
 	const savedFailure = failedAgent.persistedState();
 	await failedAgent.shutdown();
 	const restoredFailure = makeManager();
@@ -543,7 +649,7 @@ try {
 	check("historical failures remain recoverable without provider verification", unverified.status(failedTask.id)[0].recoverable === true);
 	let recoveryApprovals = 0;
 	const restoredApproval = await restoredFailure.continue(failedTask.id, "approval after reload", () => "manual", context({ select: async () => { recoveryApprovals++; return "Deny"; } }));
-	check("provider recovery after reload rebuilds the UI lifetime", restoredApproval.status === "idle" && restoredApproval.output === "user decision: Deny" && recoveryApprovals === 1 && restoredApproval.totalUsage.totalTokens === 72);
+	check("provider recovery after reload rebuilds the UI lifetime", restoredApproval.status === "idle" && restoredApproval.output === "user decision: Deny" && recoveryApprovals === 1 && restoredApproval.totalUsage.totalTokens === 90);
 
 	for (const lateReject of [false, true]) {
 		let calls = 0;
@@ -798,41 +904,6 @@ try {
 		"completed elapsed time stops while active elapsed time advances",
 		firstCompletedStatus === laterCompletedStatus && firstLiveStatus !== laterLiveStatus,
 	);
-
-	let progressUpdates = 0;
-	let latestProgress: SubagentDetails | undefined;
-	let latestProgressText = "";
-	const reporter = createProgressReporter(
-		true,
-		"spawn",
-		(update) => {
-			progressUpdates++;
-			latestProgress = update.details;
-			latestProgressText = update.content[0]?.type === "text" ? update.content[0].text : "";
-		},
-		10,
-	);
-	reporter.publish([liveResult]);
-	await new Promise((resolve) => setTimeout(resolve, 25));
-	check("progress heartbeat refreshes the transcript during silent runs", progressUpdates >= 2);
-	check(
-		"progress heartbeat republishes the latest snapshot",
-		latestProgress?.operation === "spawn" &&
-			latestProgress.results[0]?.id === liveResult.id &&
-			latestProgress.results[0]?.status === "running" &&
-			latestProgressText === "Subagents: 1 running",
-	);
-	reporter.stop();
-	reporter.stop();
-	const stoppedAt = progressUpdates;
-	await new Promise((resolve) => setTimeout(resolve, 15));
-	check("stopping progress clears the heartbeat", progressUpdates === stoppedAt);
-	let nonTuiUpdates = 0;
-	const nonTuiReporter = createProgressReporter(false, "spawn", () => nonTuiUpdates++, 10);
-	nonTuiReporter.publish([liveResult]);
-	await new Promise((resolve) => setTimeout(resolve, 25));
-	nonTuiReporter.stop();
-	check("non-TUI progress does not start a heartbeat", nonTuiUpdates === 1);
 
 	const crossRepository = makeManager();
 	const canonicalHome = await realpath(homedir());

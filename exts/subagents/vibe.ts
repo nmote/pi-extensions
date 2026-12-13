@@ -164,6 +164,8 @@ type Connection = {
 	captureInitialThinking: boolean;
 	initialThinking?: string;
 	replaying: boolean;
+	exited?: boolean;
+	acceptingUsage?: boolean;
 	prompt?: ReturnType<AcpClient["prompt"]>;
 };
 type ToolCall = { title?: string; name?: string; rawInput?: Record<string, unknown>; locations?: unknown };
@@ -184,6 +186,7 @@ export class VibeRun {
 	private readonly state: SubagentSnapshot;
 	private accountedUsage = emptyUsage();
 	private hooks?: OperationHooks;
+	private taskLifetime = new AbortController();
 	private connection?: Connection;
 	private stopping?: Promise<void>;
 	private vibeSessionId?: string;
@@ -241,8 +244,6 @@ export class VibeRun {
 	isLive(): boolean { return !["failed", "cancelled", "completed"].includes(this.state.status); }
 	setHooks(hooks: OperationHooks | undefined): void {
 		this.hooks = hooks;
-		// Escalation dialogs can outlive the turn and still need the parent context.
-		if (hooks?.ctx) this.sessionCtx = hooks.ctx;
 	}
 
 	private sessionCtx?: ExtensionContext;
@@ -265,11 +266,21 @@ export class VibeRun {
 		};
 	}
 
-	consumeUsage() {
-		const usage = usageDifference(this.state.totalUsage, this.accountedUsage);
+	isActive(): boolean { return this.checkpoint !== undefined; }
+
+	transferUsage(transfer: (delta: ReturnType<typeof emptyUsage>) => boolean | void): void {
+		const previous = this.accountedUsage;
 		this.accountedUsage = structuredClone(this.state.totalUsage);
+		let accepted = false;
+		try { accepted = transfer(usageDifference(this.state.totalUsage, previous)) !== false; }
+		finally { if (!accepted) this.accountedUsage = previous; }
+	}
+
+	consumeUsage() {
+		let delta = emptyUsage();
+		this.transferUsage((usage) => { delta = usage; });
 		this.deps.onStateChange();
-		return usage;
+		return delta;
 	}
 
 	private isRecoverable(): boolean {
@@ -278,60 +289,80 @@ export class VibeRun {
 	}
 
 	assertCanContinue(): void {
-		if (this.stopping || (this.state.status !== "idle" && !this.isRecoverable())) {
+		if (this.stopping || this.checkpoint || (this.state.status !== "idle" && !this.isRecoverable())) {
 			throw new Error(`Subagent ${this.id} cannot accept a task while ${this.state.status}`);
 		}
 	}
 
 	start(): Promise<SubagentSnapshot> { return this.begin(); }
 
-	async continue(task: string, getAutoApproveMode: () => string, hooks: OperationHooks): Promise<SubagentSnapshot> {
+	continue(task: string, getAutoApproveMode: () => string, hooks: OperationHooks): Promise<SubagentSnapshot> {
 		this.assertCanContinue();
-		Object.assign(this.task, resolveVibePreferences((this.deps.loadPreferences ?? loadSubagentModels)(),
-			this.task.slot, this.task.vibeThinkingOverride));
-		this.task.autoApproveMode = getAutoApproveMode();
 		this.setHooks(hooks);
 		const previousFailure = this.state.error && this.state.failureKind
 			? { message: this.state.error, kind: this.state.failureKind } : undefined;
 		Object.assign(this.state, {
-			task: task.trim(), taskNumber: this.state.taskNumber + 1, taskEndedAt: undefined,
-			model: this.task.model, thinkingLevel: this.task.thinkingLevel, output: undefined,
+			task: task.trim(), taskNumber: this.state.taskNumber + 1, startedAt: Date.now(), taskEndedAt: undefined,
+			output: undefined,
 			error: undefined, failureKind: undefined, previousFailure, usage: emptyUsage(),
 		});
-		return this.begin(previousFailure ? `\n\nPrevious run interrupted (${previousFailure.kind}): ${previousFailure.message}` : "");
+		return this.begin(previousFailure ? `\n\nPrevious run interrupted (${previousFailure.kind}): ${previousFailure.message}` : "", getAutoApproveMode);
 	}
 
-	private begin(suffix = ""): Promise<SubagentSnapshot> {
+	private begin(suffix = "", getAutoApproveMode?: () => string): Promise<SubagentSnapshot> {
 		const checkpoint = this.arm();
+		this.taskLifetime = new AbortController();
+		const ctx = this.hooks?.ctx;
+		this.sessionCtx = ctx && { ...ctx, signal: ctx.signal
+			? AbortSignal.any([ctx.signal, this.taskLifetime.signal]) : this.taskLifetime.signal };
 		this.state.status = "running";
 		this.phase(this.connection ? "preparing task" : "launching vibe-acp");
 		this.deps.onLiveCountChange();
 		this.toolCalls.clear();
 		this.messageId = undefined;
-		void this.runPrompt(suffix);
+		const signal = this.taskLifetime.signal;
+		try {
+			this.hooks?.onStart?.(this.snapshot());
+			void Promise.resolve().then(() => this.runPrompt(signal, suffix, getAutoApproveMode));
+		} catch (error) { void this.fail(String(error), "process"); }
 		return checkpoint;
 	}
 
-	private async runPrompt(suffix: string): Promise<void> {
+	private async runPrompt(signal: AbortSignal, suffix: string, getAutoApproveMode?: () => string): Promise<void> {
+		if (signal.aborted || this.stopping || this.state.status !== "running") return;
 		let conn = this.connection;
 		try {
+			if (getAutoApproveMode) {
+				Object.assign(this.task, resolveVibePreferences((this.deps.loadPreferences ?? loadSubagentModels)(),
+					this.task.slot, this.task.vibeThinkingOverride));
+				this.task.autoApproveMode = getAutoApproveMode();
+				Object.assign(this.state, { model: this.task.model, thinkingLevel: this.task.thinkingLevel });
+			}
 			if (!conn) conn = await this.connect();
+			else await verifyCanonicalDirectories([this.parentCwd, this.task.cwd], this.parentCwd);
 			if (!this.active(conn)) return;
 			await this.applyConfig(conn);
 			if (!this.active(conn)) return;
 			const prompt = `Task: ${this.state.task}${suffix}`;
 			const supervision = this.sendSupervision ? `\n\nSupervisor instructions:\n${this.effectiveSystemPrompt()}` : "";
 			this.phase("model thinking");
-			conn.prompt = conn.client.prompt(this.vibeSessionId!, prompt + supervision);
+			conn.acceptingUsage = true;
+			conn.prompt = conn.client.prompt(this.vibeSessionId!, prompt + supervision).then((result) => {
+				this.updateUsage(record(result.usage));
+				return result;
+			});
 			this.sendSupervision = false;
 			const result = await conn.prompt;
-			conn.prompt = undefined;
 			if (!this.active(conn)) return;
-			this.updateUsage(record(result.usage));
+			conn.prompt = undefined;
+			conn.acceptingUsage = false;
 			switch (result.stopReason) {
-				case "end_turn":
-					this.finish("idle", "task complete; idle");
+				case "end_turn": {
+					const finish = () => this.finish("idle", "task complete; idle");
+					if (conn.exited) await this.stop(finish);
+					else finish();
 					break;
+				}
 				case "cancelled":
 					await this.cancel();
 					break;
@@ -342,14 +373,14 @@ export class VibeRun {
 					await this.fail("vibe-acp returned an unknown stop reason", "protocol");
 			}
 		} catch (error) {
-			if (this.stopping || (conn && !this.active(conn)) || (!conn && this.state.status === "cancelled")) return;
+			if (signal.aborted || !this.checkpoint || this.stopping || (conn && !this.active(conn))) return;
 			if (error instanceof VibeFailure) await this.fail(error.message, error.kind);
 			else if (isAuthError(error)) await this.fail(authHint, "provider");
 			else await this.fail("vibe-acp request failed", error instanceof Error && "code" in error ? "provider" : "process");
 		}
 	}
 
-	private active(conn: Connection): boolean { return this.connection === conn && !conn.lifetime.signal.aborted; }
+	private active(conn: Connection): boolean { return this.connection === conn && !this.stopping && !conn.lifetime.signal.aborted; }
 
 	private async connect(): Promise<Connection> {
 		let invocation: VibeInvocation;
@@ -365,12 +396,13 @@ export class VibeRun {
 			...invocation, cwd, env: childEnv, maxStderrBytes: 0,
 			handlers: {
 				onUpdate: ({ sessionId, update }) => {
-					if (this.active(conn) && (!this.vibeSessionId || this.vibeSessionId === sessionId)) this.onUpdate(conn, update);
+					if (this.connection === conn && (!this.vibeSessionId || this.vibeSessionId === sessionId)) this.onUpdate(conn, update);
 				},
 				onPermissionRequest: (req) => this.onPermissionRequest(conn, req),
-				// Startup and configuration requests report their own errors.
+				// Outstanding requests report their own errors.
 				onExit: () => {
-					if (this.active(conn) && (conn.prompt || this.state.status === "idle")) {
+					conn.exited = true;
+					if (this.active(conn) && this.state.status === "idle") {
 						void this.fail("vibe-acp exited unexpectedly", "process");
 					}
 				},
@@ -476,54 +508,57 @@ export class VibeRun {
 		return new Promise((resolve) => { this.checkpoint = resolve; });
 	}
 
-	private settle(): void {
-		const checkpoint = this.checkpoint;
-		this.checkpoint = undefined;
-		this.deps.onStateChange();
-		checkpoint?.(this.snapshot());
-	}
-
 	private finish(status: "idle" | "cancelled" | "failed", phase: string, error?: string, kind?: FailureKind): void {
 		Object.assign(this.state, { status, error, failureKind: kind, taskEndedAt: Date.now() });
 		this.phase(phase);
-		this.deps.onLiveCountChange();
-		this.settle();
+		const checkpoint = this.checkpoint;
+		const hooks = this.hooks;
+		this.checkpoint = undefined;
 		this.hooks = undefined;
+		this.deps.onLiveCountChange();
+		const snapshot = this.snapshot();
+		try {
+			if (checkpoint) hooks?.onEnd?.(snapshot);
+			this.deps.onStateChange();
+		} finally { checkpoint?.(snapshot); }
 	}
 
-	private async fail(message: string, kind: FailureKind): Promise<void> {
-		await this.stop(false);
-		this.finish("failed", "task failed", singleLine(message), kind);
+	private fail(message: string, kind: FailureKind): Promise<void> {
+		return this.stop(() => this.finish("failed", "task failed", singleLine(message), kind));
 	}
 
 	async cancel(): Promise<SubagentSnapshot> {
-		const terminal = () => ["cancelled", "failed", "completed"].includes(this.state.status);
-		if (terminal()) return this.snapshot();
-		await this.stop(true);
-		if (terminal()) return this.snapshot();
-		this.finish("cancelled", "cancelled", "Subagent cancelled", "aborted");
+		if (!["cancelled", "failed", "completed"].includes(this.state.status)) {
+			await this.stop(() => this.finish("cancelled", "cancelled", "Subagent cancelled", "aborted"));
+		}
 		return this.snapshot();
 	}
 
 	async suspend(): Promise<void> {
-		await this.stop(false);
-		this.settle();
-		this.hooks = undefined;
+		await this.stop(() => {
+			if (this.checkpoint) this.finish("idle", "interrupted; continue explicitly to recover", undefined, "aborted");
+		});
 	}
 
-	private async stop(cancel: boolean): Promise<void> {
+	private stop(finish: () => void): Promise<void> {
 		if (this.stopping) return this.stopping;
 		const conn = this.connection;
-		if (!conn) return;
-		this.connection = undefined;
-		const cleanup = this.closeConnection(conn, cancel);
-		this.stopping = cleanup;
-		try { await cleanup; } finally { this.stopping = undefined; }
+		this.stopping = Promise.resolve().then(async () => {
+			try { if (conn) await this.closeConnection(conn); }
+			finally {
+				this.connection = undefined;
+				this.stopping = undefined;
+				finish();
+			}
+		});
+		this.taskLifetime.abort();
+		conn?.lifetime.abort();
+		return this.stopping;
 	}
 
-	private async closeConnection(conn: Connection, cancel: boolean): Promise<void> {
+	private async closeConnection(conn: Connection): Promise<void> {
 		try {
-			if (cancel && this.vibeSessionId) {
+			if (conn.prompt && this.vibeSessionId) {
 				await conn.client.cancelSession(this.vibeSessionId).catch(() => {});
 				if (conn.prompt) {
 					let timer: ReturnType<typeof setTimeout> | undefined;
@@ -533,8 +568,7 @@ export class VibeRun {
 				}
 			}
 		} finally {
-			conn.lifetime.abort();
-			await Promise.all([conn.client.stop(), conn.host.stop()]);
+			await Promise.allSettled([conn.client.stop(), conn.host.stop(), conn.prompt]);
 		}
 	}
 
@@ -545,9 +579,9 @@ export class VibeRun {
 			if (tokens !== undefined && contextWindow !== undefined) {
 				this.state.contextUsage = { tokens, contextWindow, percent: contextWindow ? tokens / contextWindow * 100 : null };
 			}
-			if (!conn.replaying && conn.prompt) this.updateUsage(record(update._meta), count(record(update.cost)?.amount));
+			if (!conn.replaying && conn.acceptingUsage) this.updateUsage(record(update._meta), count(record(update.cost)?.amount));
 		}
-		if (conn.replaying) return;
+		if (conn.replaying || !this.active(conn)) return;
 		const id = text(update.toolCallId);
 		let phase = this.state.phase;
 		switch (kind) {
@@ -593,12 +627,13 @@ export class VibeRun {
 		const input = count(usage?.promptTokens ?? usage?.inputTokens ?? usage?.input_tokens) ?? previous.input;
 		const output = count(usage?.completionTokens ?? usage?.outputTokens ?? usage?.output_tokens) ?? previous.output;
 		const cacheRead = count(usage?.cachedTokens ?? usage?.cachedReadTokens ?? usage?.cached_read_tokens) ?? previous.cacheRead;
+		const cacheWrite = count(usage?.cacheWriteTokens ?? usage?.cachedWriteTokens ?? usage?.cached_write_tokens) ?? previous.cacheWrite;
 		// ACP-reported cost is cumulative; when absent (allowance-covered model), add the
 		// notional cost of this token delta at pi's prices for the current model alias.
 		const costTotal = cost ?? previous.cost.total + notionalCost(this.task.vibeModel ?? "", this.hooks?.ctx?.modelRegistry,
 			Math.max(0, input - previous.input), Math.max(0, output - previous.output), Math.max(0, cacheRead - previous.cacheRead));
 		const totals = {
-			...previous, input, output, cacheRead,
+			...previous, input, output, cacheRead, cacheWrite,
 			totalTokens: count(usage?.totalTokens ?? usage?.total_tokens) ?? (input + output),
 			cost: { ...previous.cost, total: costTotal },
 		};
@@ -627,7 +662,7 @@ export class VibeRun {
 			return outcomeForOptionId(req.options, autoAllow.optionId);
 		}
 		if (this.task.autoApproveMode === "auto" && autoAllow) {
-			const ctx = this.hooks?.ctx;
+			const ctx = this.sessionCtx;
 			// Without a parent context or an identifiable call there is nothing to evaluate;
 			// pi-backend always has both here, so this records no stat.
 			if (!ctx || !call?.name || !rawInput) return deny("evaluator");
@@ -675,28 +710,16 @@ export class VibeRun {
 	}
 
 	private async approve(conn: Connection, title: string, choices: string[], timeout?: AbortSignal): Promise<string | undefined> {
-		const ctx = this.hooks?.ctx ?? this.sessionCtx;
+		const ctx = this.sessionCtx;
 		if (!ctx || !this.active(conn)) return undefined;
 		const signals = [conn.lifetime.signal];
-		if (ctx.signal && !ctx.signal.aborted) signals.push(ctx.signal);
+		if (ctx.signal) signals.push(ctx.signal);
 		if (timeout) signals.push(timeout);
 		const signal = AbortSignal.any(signals);
 		if (signal.aborted) return undefined;
 		try {
-			let choice: string | undefined;
-			let settled = false;
-			const dialog = this.deps.onApprovalRequest({ ...ctx, signal }, title, choices).then((value) => {
-				settled = true;
-				choice = value;
-			}, () => {});
-			const dismissed = new Promise<void>((resolve) => {
-				if (signal.aborted) resolve();
-				else signal.addEventListener("abort", () => resolve(), { once: true });
-			});
-			await Promise.race([dialog, dismissed]);
-			// A choice that arrived before the abort still counts; a dialog dismissed
-			// by the abort resolves undefined and counts as no answer.
-			return settled ? choice : undefined;
+			const choice = await this.deps.onApprovalRequest({ ...ctx, signal }, title, choices);
+			return signal.aborted ? undefined : choice;
 		} catch { return undefined; }
 	}
 
@@ -730,6 +753,7 @@ export class VibeRun {
 		// no grant. A retry after continuation asks again via a fresh permission request.
 		const budgetMs = this.deps.programBudgetMs ?? VIBE_PROGRAM_BUDGET_MS;
 		const timeout = new AbortController();
+		const ctx = this.sessionCtx;
 		const startPrompt = conn.prompt;
 		const timer = setTimeout(() => {
 			timeout.abort();
@@ -746,9 +770,13 @@ export class VibeRun {
 			// The shared dialog's guidance options return a forwarded guidance request;
 			// commit it session-wide like the pi-native path, which then approves once.
 			const edit = parseGuidanceRequest(choice);
-			const ctx = this.hooks?.ctx ?? this.sessionCtx;
 			if (!edit || !ctx || !this.deps.onGuidanceRequest) return "Approval was cancelled. Pursue a safer approach or tell the user what is blocked.";
-			try { await this.deps.onGuidanceRequest(edit, ctx); } catch { return "Approval was cancelled. Pursue a safer approach or tell the user what is blocked."; }
+			const signal = AbortSignal.any([conn.lifetime.signal, timeout.signal, ...(ctx.signal ? [ctx.signal] : [])]);
+			try {
+				signal.throwIfAborted();
+				await this.deps.onGuidanceRequest(edit, { ...ctx, signal });
+				signal.throwIfAborted();
+			} catch { return "Approval was cancelled. Pursue a safer approach or tell the user what is blocked."; }
 			decision = "Approve once";
 		}
 		if (decision === "Approve once") {

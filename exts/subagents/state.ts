@@ -5,7 +5,34 @@ import { type ResolvedSubagentTask, upgradeSubagentTask } from "./agents.ts";
 import type { SubagentSnapshot, UsageTotals } from "./manager.ts";
 
 export const SUBAGENT_STATE_ENTRY = "subagents-state";
-const VERSION = 1;
+export const SUBAGENT_USAGE_ENTRY = "subagents-pending-usage";
+
+export const OUTCOME_MAX_BYTES = 8_000;
+export const OUTCOME_MAX_LINES = 120;
+
+export interface PendingSubagentOutcome {
+	taskId: string;
+	childId: string;
+	taskNumber: number;
+	dispatchEntryId: string;
+	toolCallId: string;
+	status: "idle" | "completed" | "failed";
+	output: string;
+	sessionFile?: string;
+	backend?: "pi" | "vibe";
+	recoverable?: boolean;
+}
+
+export interface PendingSubagentUsage {
+	taskId: string;
+	model: string;
+	delta: UsageTotals;
+}
+
+export interface RestoredSubagentState {
+	runs: PersistedSubagentRun[];
+	outcomes: PendingSubagentOutcome[];
+}
 
 export interface PersistedSubagentRun {
 	snapshot: SubagentSnapshot & { backend?: "pi" | "vibe" };
@@ -22,12 +49,30 @@ const count = Type.Number({ minimum: 0 });
 const failureKind = Type.Union(["provider", "aborted", "process", "protocol", "policy"].map((kind) => Type.Literal(kind)));
 const usage = Type.Object({
 	input: count, output: count, cacheRead: count, cacheWrite: count, totalTokens: count,
-	cost: Type.Object({ input: count, output: count, cacheRead: count, cacheWrite: count, total: count }),
+	cacheWrite1h: Type.Optional(count), reasoning: Type.Optional(count), imageOutput: Type.Optional(count),
+	cost: Type.Object({ input: count, output: count, cacheRead: count, cacheWrite: count, total: count, totalFromProvider: Type.Optional(Type.Boolean()) }),
 });
 const backend = Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("vibe")]));
-const schema = Type.Object({
-	version: Type.Literal(VERSION),
-	runs: Type.Array(Type.Object({
+const outcome = Type.Object({
+	taskId: Type.String({ minLength: 1 }),
+	childId: Type.String({ minLength: 1 }),
+	taskNumber: Type.Integer({ minimum: 1 }),
+	dispatchEntryId: Type.String({ minLength: 1 }),
+	toolCallId: Type.String({ minLength: 1 }),
+	status: Type.Union([Type.Literal("idle"), Type.Literal("completed"), Type.Literal("failed")]),
+	output: Type.String({ maxLength: OUTCOME_MAX_BYTES }),
+	sessionFile: Type.Optional(Type.String()),
+	backend,
+	recoverable: Type.Optional(Type.Boolean()),
+});
+const pendingUsageSchema = Type.Object({
+	version: Type.Literal(1),
+	taskId: Type.String({ minLength: 1 }),
+	model: Type.String({ minLength: 1 }),
+	delta: usage,
+});
+const runsSchema = Type.Array(
+	Type.Object({
 		sessionId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]*$" }),
 		sessionDir: Type.String({ minLength: 1 }),
 		vibeSessionId: Type.Optional(Type.String()),
@@ -59,8 +104,12 @@ const schema = Type.Object({
 			})),
 			usage, totalUsage: usage,
 		}),
-	})),
-});
+	}),
+);
+const schema = Type.Union([
+	Type.Object({ version: Type.Literal(1), runs: runsSchema }),
+	Type.Object({ version: Type.Literal(2), runs: runsSchema, outcomes: Type.Array(outcome) }),
+]);
 
 type SavedSnapshot = Omit<SubagentSnapshot, "status"> & {
 	status: SubagentSnapshot["status"] | "waiting";
@@ -80,14 +129,31 @@ export function upgradeSubagentSnapshot(snapshot: SavedSnapshot): SubagentSnapsh
 		: { ...rest, output, status };
 }
 
-export function subagentState(runs: PersistedSubagentRun[]) {
-	return { version: VERSION, runs };
+export function subagentState(runs: PersistedSubagentRun[], outcomes: PendingSubagentOutcome[] = []) {
+	return { version: 2, runs, outcomes };
+}
+
+export function restoreSubagentState(entries: readonly SessionEntry[]): RestoredSubagentState {
+	const entry = [...entries].reverse().find((entry) => entry.type === "custom" && entry.customType === SUBAGENT_STATE_ENTRY);
+	if (!entry || entry.type !== "custom") return { runs: [], outcomes: [] };
+	if (!Value.Check(schema, entry.data)) throw new Error("Invalid or unsupported saved subagent state");
+	const { runs } = structuredClone(entry.data) as { runs: Array<Omit<PersistedSubagentRun, "snapshot"> & { snapshot: SavedSnapshot }> };
+	return {
+		runs: runs.map((run) => ({ ...run, snapshot: upgradeSubagentSnapshot(run.snapshot), task: upgradeSubagentTask(run.task) })),
+		outcomes: entry.data.version === 2 ? structuredClone(entry.data.outcomes) : [],
+	};
 }
 
 export function restoreSubagents(entries: readonly SessionEntry[]): PersistedSubagentRun[] {
-	const entry = [...entries].reverse().find((entry) => entry.type === "custom" && entry.customType === SUBAGENT_STATE_ENTRY);
-	if (!entry || entry.type !== "custom") return [];
-	if (!Value.Check(schema, entry.data)) throw new Error("Invalid or unsupported saved subagent state");
-	const { runs } = structuredClone(entry.data) as { runs: Array<Omit<PersistedSubagentRun, "snapshot"> & { snapshot: SavedSnapshot }> };
-	return runs.map((run) => ({ ...run, snapshot: upgradeSubagentSnapshot(run.snapshot), task: upgradeSubagentTask(run.task) }));
+	return restoreSubagentState(entries).runs;
+}
+
+export function pendingSubagentUsage(record: PendingSubagentUsage) {
+	return { version: 1, ...record };
+}
+
+export function restoreSubagentUsage(data: unknown): PendingSubagentUsage {
+	if (!Value.Check(pendingUsageSchema, data)) throw new Error("Invalid or unsupported saved subagent usage");
+	const { taskId, model, delta } = structuredClone(data);
+	return { taskId, model, delta };
 }

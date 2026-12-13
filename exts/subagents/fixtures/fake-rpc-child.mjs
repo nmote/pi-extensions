@@ -50,10 +50,11 @@ function assistant(text, stopReason = "stop") {
 		usage: {
 			input: 10,
 			output: 5,
+			reasoning: 2,
 			cacheRead: 2,
 			cacheWrite: 1,
 			totalTokens: 18,
-			cost: { input: 0.01, output: 0.02, cacheRead: 0.001, cacheWrite: 0.002, total: 0.033 },
+			cost: { input: 0.01, output: 0.02, cacheRead: 0.001, cacheWrite: 0.002, total: 0.033, totalFromProvider: true },
 		},
 		stopReason,
 		timestamp: Date.now(),

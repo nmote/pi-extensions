@@ -39,8 +39,10 @@ import {
 	resolveSubagentTask,
 	type SubagentTaskInput,
 } from "./agents.ts";
-import { SubagentManager, type ConsumedRunUsage, type SubagentSnapshot, type UsageTotals } from "./manager.ts";
-import { restoreSubagents, SUBAGENT_STATE_ENTRY, subagentState, upgradeSubagentSnapshot } from "./state.ts";
+import { SubagentCoordinator } from "./coordinator.ts";
+import { SubagentManager, type SubagentSnapshot } from "./manager.ts";
+import { resolvePiInvocation } from "./rpc.ts";
+import { upgradeSubagentSnapshot } from "./state.ts";
 import {
 	clearSubagentModel,
 	clearVibeModel,
@@ -54,7 +56,6 @@ import {
 	pickSubagentModel,
 	type SubagentModelsConfig,
 } from "./model-config.ts";
-import { createProgressReporter, type SubagentDetails } from "./progress.ts";
 import { formatSpawnCall } from "./purpose.ts";
 import {
 	formatActivity,
@@ -63,6 +64,18 @@ import {
 	formatRunStatus,
 	progressText,
 } from "./status.ts";
+
+interface SubagentDetails {
+	operation: "spawn" | "continue" | "status" | "cancel";
+	results: SubagentSnapshot[];
+}
+
+interface SubagentHistory {
+	ctx: ExtensionContext;
+	manager: SubagentManager;
+	coordinator: SubagentCoordinator;
+	stopping?: Promise<void>;
+}
 
 const MAX_PARALLEL_TASKS = 8;
 
@@ -93,31 +106,6 @@ const SpawnParams = Type.Object({
 		}),
 	),
 });
-
-function usageIsEmpty(usage: UsageTotals): boolean {
-	return usage.totalTokens === 0 && usage.cost.total === 0;
-}
-
-// Keep subagent costs separate in /session and off tool results to avoid double-counting.
-function recordSubagentUsage(pi: ExtensionAPI, ctx: ExtensionContext, consumed: ConsumedRunUsage[]): void {
-	for (const entry of consumed) {
-		if (usageIsEmpty(entry.usage)) continue;
-		try {
-			pi.appendUsage({
-				kind: "subagent",
-				provider: "subagent",
-				model: entry.model ?? "unknown",
-				usage: entry.usage,
-				note: `subagent ${entry.id}`,
-			});
-		} catch (error) {
-			// Accounting must not fail the tool call.
-			const message = `Could not record subagent usage: ${error instanceof Error ? error.message : String(error)}`;
-			if (ctx.hasUI) ctx.ui.notify(message, "error");
-			else console.error(message);
-		}
-	}
-}
 
 function truncateOutput(output: string): string {
 	const result = truncateHead(output, { maxBytes: DEFAULT_MAX_BYTES, maxLines: DEFAULT_MAX_LINES });
@@ -201,10 +189,10 @@ function formatStatusResults(results: SubagentSnapshot[]): string {
 }
 
 function subagentResult(operation: SubagentDetails["operation"], results: SubagentSnapshot[]) {
-	return {
-		content: [{ type: "text" as const, text: formatResults(results) }],
-		details: { operation, results } satisfies SubagentDetails,
-	};
+	const text = operation === "spawn" || operation === "continue"
+		? `Accepted for background execution; outcomes arrive automatically.\n${results.map(({ id, taskNumber, status }) => `- ${id} · task ${taskNumber} (${status})`).join("\n")}`
+		: formatResults(results);
+	return { content: [{ type: "text" as const, text }], details: { operation, results } satisfies SubagentDetails };
 }
 
 function getAutoApproveMode(pi: ExtensionAPI): string {
@@ -276,42 +264,114 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		return;
 	}
 
+	const invocation = resolvePiInvocation();
 	const discovery = discoverNamedAgents();
 	const namedAgents = discovery.agents;
 	let catalogListed = false;
 	let catalogAvailable = false;
-	// Tool calls in one turn can run concurrently; the parent must see the catalog result first.
-	pi.on("turn_start", () => { catalogAvailable = catalogListed; });
-	let statusContext: ExtensionContext | undefined;
-	function refreshStatus(count: number): void {
-		if (!statusContext?.hasUI) return;
-		statusContext.ui.setStatus(SUBAGENTS_STATUS_KEY, count ? statusContext.ui.theme.fg("dim", `[subagents: ${count} live]`) : undefined);
+	let history: SubagentHistory | undefined;
+	let closing = false;
+	let parkedWake: ReturnType<typeof setImmediate> | undefined;
+
+	function refreshStatus(ctx: ExtensionContext, active: number, snapshots: SubagentSnapshot[]): void {
+		if (!ctx.hasUI) return;
+		const idle = snapshots.filter((snapshot) => snapshot.status === "idle").length;
+		ctx.ui.setStatus(SUBAGENTS_STATUS_KEY,
+			active || idle ? ctx.ui.theme.fg("dim", `[subagents: ${active} active · ${idle} idle]`) : undefined);
 	}
-	const manager = new SubagentManager({
-		getFastMode: () => getFastMode(pi),
-		onLiveCountChange: refreshStatus,
-		onAutoApproveStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),
-		onStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),
-		onGuidanceRequest: (request, ctx) => requestGuidance(pi, ctx, request),
-		onApprovalRequest: (ctx, title, choices) => requestApprovalDialog(pi, ctx, title, choices),
-		onEvaluateCall: (ctx, tool, rawInput) => evaluateVibeCall(pi, ctx, tool, rawInput, ctx.cwd),
-		onStateChange: (runs) => {
-			try {
-				pi.appendEntry(SUBAGENT_STATE_ENTRY, subagentState(runs));
-			} catch (error) {
-				// Persistence failures must not prevent child process cleanup.
-				const message = `Could not save subagent state: ${error instanceof Error ? error.message : String(error)}`;
-				if (statusContext?.hasUI) statusContext.ui.notify(message, "error");
-				else console.error(message);
+
+	function openHistory(ctx: ExtensionContext): SubagentHistory {
+		const manager: SubagentManager = new SubagentManager({
+			invocation,
+			getFastMode: () => getFastMode(pi),
+			onAutoApproveStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),
+			onStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),
+			onGuidanceRequest: (request, ctx) => requestGuidance(pi, ctx, request),
+			onApprovalRequest: (ctx, title, choices) => requestApprovalDialog(pi, ctx, title, choices),
+			onEvaluateCall: (ctx, tool, rawInput) => evaluateVibeCall(pi, ctx, tool, rawInput, ctx.cwd),
+			onTaskStart: (snapshot, toolCallId) => coordinator.onTaskStart(snapshot, toolCallId),
+			onTaskEnd: (snapshot, delta) => coordinator.onTaskEnd(snapshot, delta),
+			onStateChange: (runs) => {
+				coordinator.onStateChange(runs);
+				if (history && history.manager === manager && !history.stopping) {
+					refreshStatus(ctx, manager.activeCount(), runs.map((run) => run.snapshot));
+				}
+			},
+		});
+		const coordinator = new SubagentCoordinator(pi, ctx, manager);
+		const next = { ctx, manager, coordinator };
+		history = next;
+		coordinator.restore();
+		refreshStatus(ctx, manager.activeCount(), manager.status());
+		return next;
+	}
+
+	function requireHistory(ctx: ExtensionContext): SubagentHistory {
+		if (closing || history?.stopping || (!history && !ctx.isIdle())) throw new Error("Subagent history is closing");
+		return history ?? openHistory(ctx);
+	}
+
+	async function stopHistory(): Promise<void> {
+		if (parkedWake) clearImmediate(parkedWake);
+		parkedWake = undefined;
+		const current = history;
+		if (!current) return;
+		if (current.stopping) return current.stopping;
+		current.coordinator.beforeShutdown();
+		current.stopping = current.manager.shutdown().finally(() => {
+			try { current.coordinator.afterShutdown(); }
+			finally {
+				if (history === current) history = undefined;
+				refreshStatus(current.ctx, 0, []);
 			}
-		},
-	});
+		});
+		await current.stopping;
+	}
+
+	async function parkHistory(ctx: ExtensionContext): Promise<void> {
+		await stopHistory();
+		const leaf = ctx.sessionManager.getBranch().at(-1);
+		// A veto has no completion event. Reopen on the old leaf if idle, or on the next interaction.
+		parkedWake = setImmediate(() => {
+			parkedWake = undefined;
+			if (!closing && !history && ctx.isIdle() && ctx.sessionManager.getBranch().at(-1) === leaf) openHistory(ctx);
+		});
+	}
 
 	pi.on("session_start", (_event, ctx) => {
-		statusContext = ctx;
-		manager.restore(restoreSubagents(ctx.sessionManager.getBranch()));
-		refreshStatus(manager.liveCount());
+		closing = false;
+		catalogListed = catalogAvailable = false;
+		openHistory(ctx);
 	});
+	pi.on("session_before_tree", (_event, ctx) => parkHistory(ctx));
+	pi.on("session_before_switch", (_event, ctx) => parkHistory(ctx));
+	pi.on("session_before_fork", (_event, ctx) => parkHistory(ctx));
+	pi.on("session_tree", (_event, ctx) => {
+		if (parkedWake) clearImmediate(parkedWake);
+		parkedWake = undefined;
+		if (!closing && !history) {
+			catalogListed = catalogAvailable = false;
+			openHistory(ctx);
+		}
+	});
+	pi.on("session_shutdown", async () => {
+		closing = true;
+		await stopHistory();
+	});
+	pi.on("turn_start", (_event, ctx) => {
+		// The catalog must be read before dispatching named tasks, not in the same tool batch.
+		catalogAvailable = catalogListed;
+		if (!closing && !history) openHistory(ctx);
+	});
+	pi.on("turn_end", (event, ctx) => history?.coordinator.turnEnd(event, ctx));
+	pi.on("agent_before_settle", (event, ctx) => history?.coordinator.beforeSettle(event, ctx));
+	pi.on("agent_settled", async (event, ctx) => {
+		const current = history;
+		if (!current) return;
+		current.coordinator.settled(event, ctx);
+		if (event.aborted && !current.stopping) await current.manager.cancelActive();
+	});
+	pi.on("message_end", (event, ctx) => history?.coordinator.messageEnd(event, ctx));
 
 	pi.registerTool({
 		name: "list_subagents",
@@ -330,7 +390,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		pi.registerTool({
 			name: "subagent",
 			label: "Subagent",
-			description: `Delegate one task or a concurrent batch to supervised agents: backend 'pi' (default) or 'vibe' for Mistral Vibe via vibe-acp. Call list_subagents before selecting a named agent; general delegation needs no lookup. Each task may select its cwd, thinking level, and routine or complex slot. Only Pi accepts a per-call model; Vibe uses /vibe-subagent-model. Children that finish remain idle with their context. Use subagent_continue to answer a blocking question or assign related work, and subagent_cancel to end a child. ${policy.text}`,
+			description: `Delegate one task or a concurrent batch to supervised agents: backend 'pi' (default) or 'vibe' for Mistral Vibe via vibe-acp. Returns accepted IDs, task numbers and statuses without waiting for execution; final results and failures arrive automatically. Call list_subagents before selecting a named agent; general delegation needs no lookup. Each task may select its cwd, thinking level, and routine or complex slot. Only Pi accepts a per-call model; Vibe uses /vibe-subagent-model. Successful children remain idle with their context. ${policy.text}`,
 			promptSnippet: "Delegate substantial, focused work to isolated supervised agents",
 			promptGuidelines: [
 				"Use subagent only when independent investigation has clear value over startup and context-transfer cost. Work directly on trivial, mechanical, narrowly scoped, or directly verifiable tasks.",
@@ -338,13 +398,14 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 				"Call list_subagents before setting subagent.agent or any subagent.tasks[].agent; use the returned descriptions to choose a named agent. General subagents do not need this lookup.",
 				"Do not use subagent to repeat a review unless later work materially changes the behavior or risk reviewed. Scope each task to the concrete question and relevant files or functions.",
 				"Reuse an idle, failed, or cancelled subagent with a usable saved session via subagent_continue so it retains context; consider the interruption before retrying. Use subagent_cancel to end it when finished.",
+				"Acceptance is not success. Results, failures and blocking questions arrive automatically; do not poll or wait with a tool.",
 				"When a subagent reports a blocking question, answer from context if possible; otherwise ask the user. Pass the answer and next step via subagent_continue.",
 				"Subagent runs outside the parent's working directory tree require direct user approval.",
-				"Do not run parallel write-capable subagent tasks in the same worktree unless their changes are explicitly partitioned.",
+				"Keep delegated files reserved until the task finishes or is cancelled. Only parallelize writes in the same worktree if ownership is partitioned.",
 				...policy.guidelines,
 			],
 			parameters: SpawnParams,
-			async execute(_toolCallId, params, signal, onUpdate, ctx) {
+			async execute(toolCallId, params, signal, _onUpdate, ctx) {
 				const hasSingle = typeof params.task === "string";
 				const hasBatch = Array.isArray(params.tasks) && params.tasks.length > 0;
 				if (Number(hasSingle) + Number(hasBatch) !== 1) {
@@ -375,15 +436,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 				}
 				const config = loadSubagentModels();
 				const tasks = inputs.map((input) => resolveSubagentTask(input, defaults, namedAgents, config));
-				const reporter = createProgressReporter(ctx.mode === "tui", "spawn", onUpdate);
-				let results: SubagentSnapshot[];
-				try {
-					results = await manager.start(tasks, ctx.cwd, ctx, reporter.publish, signal);
-				} finally {
-					reporter.stop();
-				}
-				recordSubagentUsage(pi, ctx, manager.consumeUsageEntries(results.map((result) => result.id)));
-				return subagentResult("spawn", results);
+				return subagentResult("spawn", await requireHistory(ctx).manager.dispatch(tasks, ctx.cwd, ctx, signal, toolCallId));
 			},
 			renderCall(args, theme) {
 				return new Text(
@@ -404,20 +457,14 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.registerTool({
 		name: "subagent_continue",
 		label: "Continue Subagent",
-		description: "Give an idle, failed, or cancelled subagent with a usable saved session a related task or an answer to a blocking question, retaining its conversation context. Failed and cancelled children reopen from persisted context; consider the interruption before retrying. Reuses its agent and cwd. Pi keeps its model, thinking level, and tools and inherits current session guidance and Fast preference; Vibe rereads saved preferences. Inherits the parent's current approval mode. Protocol/approval-policy failures and missing sessions cannot be recovered.",
+		description: "Give an idle, failed, or cancelled subagent with a usable saved session a related task or an answer to a blocking question. Returns acceptance immediately; the outcome arrives automatically. Keeps its agent, cwd and context, with the parent's current approval mode. Pi retains its model, thinking level, and tools with current guidance and Fast preference; Vibe rereads saved preferences. Loading a Vibe session may resume unfinished work; check for side effects before retrying. Protocol/approval-policy failures and missing sessions cannot be recovered.",
 		parameters: Type.Object({
 			id: Type.String({ minLength: 1, description: "Idle, failed, or cancelled subagent ID with a usable saved session" }),
 			task: Type.String({ minLength: 1, description: "Follow-up task or answer and next step" }),
 		}),
-		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			const reporter = createProgressReporter(ctx.mode === "tui", "continue", onUpdate);
-			let result: SubagentSnapshot;
-			try {
-				result = await manager.continue(params.id, params.task, () => getAutoApproveMode(pi), ctx, reporter.publish, signal);
-			} finally {
-				reporter.stop();
-			}
-			recordSubagentUsage(pi, ctx, manager.consumeUsageEntries([result.id]));
+		async execute(toolCallId, params, signal, _onUpdate, ctx) {
+			const { manager } = requireHistory(ctx);
+			const result = await manager.dispatchContinue(params.id, params.task, () => getAutoApproveMode(pi), ctx, signal, toolCallId);
 			return subagentResult("continue", [result]);
 		},
 		renderResult: renderSubagentResult,
@@ -426,32 +473,31 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.registerTool({
 		name: "subagent_status",
 		label: "Subagent Status",
-		description: "Inspect one subagent or all agents in the current parent session, including latest-task output, task usage, and lifetime usage totals.",
+		description: "Take an immediate snapshot of progress, latest outcome, and task and lifetime usage in the current history. Outcomes arrive automatically; do not poll.",
 		parameters: Type.Object({ id: Type.Optional(Type.String({ description: "Run ID; omit to list all" })) }),
-		async execute(_toolCallId, params) {
-			return subagentResult("status", manager.status(params.id));
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			return subagentResult("status", requireHistory(ctx).manager.status(params.id));
 		},
+		renderResult: renderSubagentResult,
 	});
 
 	pi.registerTool({
 		name: "subagent_cancel",
 		label: "Cancel Subagent",
-		description: "End one subagent, including an idle one, releasing its process and context. Omit id to end all live subagents. Ended agents cannot be reused.",
-		parameters: Type.Object({ id: Type.Optional(Type.String({ description: "Subagent ID; omit to end all live subagents" })) }),
+		description: "Cancel one subagent and wait for cleanup. Omit id to cancel all active or retained idle children. Cancellation does not undo completed edits; explicit recovery is possible when a usable session was saved.",
+		parameters: Type.Object({ id: Type.Optional(Type.String({ description: "Subagent ID; omit to cancel all" })) }),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const results = await manager.cancel(params.id);
-			recordSubagentUsage(pi, ctx, manager.consumeUsageEntries(results.map((result) => result.id)));
-			return subagentResult("cancel", results);
+			return subagentResult("cancel", await requireHistory(ctx).manager.cancel(params.id));
 		},
 	});
 
 	pi.registerCommand("subagents", {
 		description: "Show subagent status, or /subagents cancel <id|all>",
 		handler: async (args, ctx) => {
+			const { manager } = requireHistory(ctx);
 			const [action, id] = (args ?? "").trim().split(/\s+/, 2);
 			if (action === "cancel") {
 				const results = await manager.cancel(id && id !== "all" ? id : undefined);
-				recordSubagentUsage(pi, ctx, manager.consumeUsageEntries(results.map((result) => result.id)));
 				ctx.ui.notify(formatStatusResults(results), "info");
 				return;
 			}
@@ -555,9 +601,4 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		},
 	});
 
-	pi.on("session_shutdown", async () => {
-		refreshStatus(0);
-		statusContext = undefined;
-		await manager.shutdown();
-	});
 }

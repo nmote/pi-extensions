@@ -8,7 +8,7 @@ import type { ExtensionAPI, ExtensionContext, ModelRegistry, SessionEntry } from
 import { AcpClient } from "./acp.ts";
 import { discoverNamedAgents, resolveSubagentTask, VIBE_APPROVAL_SENTENCE, type SubagentTaskInput } from "./agents.ts";
 import { registerSubagents } from "./index.ts";
-import { SubagentManager, type SubagentManagerOptions } from "./manager.ts";
+import { SubagentManager, type SubagentManagerOptions, type SubagentSnapshot, type UsageTotals } from "./manager.ts";
 import { loadSubagentModels, type SubagentModelsConfig } from "./model-config.ts";
 import { SUBAGENT_STATE_ENTRY, restoreSubagents, subagentState } from "./state.ts";
 import { SupervisorMcpHost } from "./supervisor-mcp.ts";
@@ -64,6 +64,7 @@ const done = [
 ];
 function scenario(script: unknown[], options: {
 	configOptions?: unknown[]; loadError?: string; loadPermission?: boolean; protocolVersion?: number; ignoreConfigId?: string; modelThinking?: Record<string, string>;
+	cancelUsage?: Record<string, unknown>; termUsage?: Record<string, unknown>;
 } = {}) {
 	writeFileSync(scenarioPath, JSON.stringify({ script, ...options }));
 	writeFileSync(logPath, "");
@@ -505,15 +506,61 @@ try {
 		&& permanentChoices.join() === "Allow permanently" && outcomes().join() === "cancelled");
 	await permanent.shutdown();
 
-	scenario([...call("c1", "printf cancel"), ...done]);
-	let signalApproval!: () => void;
-	const pendingApproval = new Promise<void>((resolve) => { signalApproval = resolve; });
-	const cancelled = manager(async () => { signalApproval(); return new Promise(() => {}); });
-	const inFlight = cancelled.start([task()], cwd, ctx);
-	await Promise.race([pendingApproval, inFlight]);
-	const [aborted] = await cancelled.cancel();
-	check("cancel answers the pending ACP permission before stopping the process", aborted?.status === "cancelled"
-		&& (await inFlight)[0]?.status === "cancelled" && outcomes().join() === "cancelled");
+	scenario([...call("c1", "printf cancel"), ...done], {
+		cancelUsage: { promptTokens: 10, completionTokens: 3, cachedWriteTokens: 2 },
+		termUsage: { _meta: { promptTokens: 11, completionTokens: 3 }, cost: { amount: 0.01 } },
+	});
+	let signalApproval!: (signal: AbortSignal) => void;
+	let answerApproval!: (choice: string) => void;
+	const approvalReady = new Promise<AbortSignal>((resolve) => { signalApproval = resolve; });
+	const response = new Promise<string>((resolve) => { answerApproval = resolve; });
+	const started: string[] = [];
+	const finalized: { snapshot: SubagentSnapshot; delta: UsageTotals }[] = [];
+	let notifyEnd: (() => void) | undefined;
+	const callbacks: Pick<SubagentManagerOptions, "onTaskStart" | "onTaskEnd"> = {
+		onTaskStart: (_snapshot, id) => started.push(id),
+		onTaskEnd: (snapshot, delta) => { finalized.push({ snapshot, delta }); notifyEnd?.(); },
+	};
+	let finishPi!: (snapshot: SubagentSnapshot) => void;
+	const piResult = new Promise<SubagentSnapshot>((resolve) => { finishPi = resolve; });
+	const cancelled = new SubagentManager({
+		invocation: { command: process.execPath, argsPrefix: [fileURLToPath(new URL("./fixtures/fake-rpc-child.mjs", import.meta.url))] },
+		resolveVibeCommand: () => invocation, loadVibePreferences: () => preferences, ...callbacks,
+		onTaskEnd(snapshot, delta) {
+			if (snapshot.backend === "vibe") callbacks.onTaskEnd!(snapshot, delta);
+			else finishPi(snapshot);
+		},
+		onApprovalRequest: async (requestCtx) => { signalApproval(requestCtx.signal!); return response; },
+	});
+	managers.push(cancelled);
+	const toolSignal = new AbortController();
+	const piTask = resolveSubagentTask({ task: "done", backend: "pi" }, { cwd, autoApproveMode: "manual" }, agents, preferences);
+	const [accepted, piChild] = await cancelled.dispatch([task(), piTask], cwd, ctx, toolSignal.signal, "accept-cancel");
+	toolSignal.abort();
+	const dialogSignalAfterDispatch = await approvalReady;
+	const piFinished = await piResult;
+	check("Pi result arrives while a Vibe sibling waits for approval", piFinished.id === piChild?.id && piFinished.status === "idle");
+	check("dispatched Vibe approval uses the task signal, not the dispatch signal", accepted?.status === "running"
+		&& started.join() === "accept-cancel,accept-cancel" && cancelled.activeCount() === 1 && !dialogSignalAfterDispatch.aborted);
+	const [aborted] = await cancelled.cancelActive();
+	answerApproval("Allow once");
+	check("Vibe cancellation dismisses its dialog and finalizes usage from the prompt response and process cleanup", aborted?.status === "cancelled"
+		&& dialogSignalAfterDispatch.aborted && outcomes().join() === "cancelled" && finalized.length === 1
+		&& finalized[0]?.snapshot.status === "cancelled" && finalized[0]?.delta.totalTokens === 14
+		&& finalized[0]?.delta.cacheWrite === 2 && finalized[0]?.delta.cost.total === 0.01);
+	const savedCancelled = cancelled.persistedState();
+	await cancelled.shutdown();
+
+	scenario([usageUpdate(12, 3), { stopReason: "end_turn" }]);
+	const recoveredCancellation = new SubagentManager({ resolveVibeCommand: () => invocation, loadVibePreferences: () => preferences, ...callbacks });
+	managers.push(recoveredCancellation);
+	recoveredCancellation.restore(savedCancelled);
+	const continuationEnd = new Promise<void>((resolve) => { notifyEnd = resolve; });
+	await recoveredCancellation.dispatchContinue(accepted!.id, "recover", () => "manual", ctx, undefined, "recover-cancel");
+	await continuationEnd;
+	check("Vibe continuation after restore transfers only new usage", started.join() === "accept-cancel,accept-cancel,recover-cancel"
+		&& finalized[1]?.snapshot.totalUsage.totalTokens === 15 && finalized[1]?.delta.totalTokens === 1);
+	await recoveredCancellation.shutdown();
 
 	// Vibe-backend approval decisions feed the parent's auto-approve stats, mirroring pi-backend.
 	scenario([...call("c1", "printf auto allow"), ...done]);

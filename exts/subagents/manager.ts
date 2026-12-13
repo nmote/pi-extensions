@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -22,7 +22,7 @@ import {
 	SUBAGENT_TOKEN_ENV,
 } from "../shared/subagent-protocol.ts";
 import {
-	type ApprovalGuidance, type GuidanceRequest, isGuidanceTitle, parseGuidanceRequest, GuidanceError, guidanceFailure,
+	cancellableEditor, type ApprovalGuidance, type GuidanceRequest, isGuidanceTitle, parseGuidanceRequest, GuidanceError, guidanceFailure,
 } from "../shared/approval-guidance.ts";
 import type { ResolvedSubagentTask } from "./agents.ts";
 import { type PiInvocation, resolvePiInvocation, RpcProcess } from "./rpc.ts";
@@ -57,20 +57,8 @@ export interface SubagentActivity {
 	message: string;
 }
 
-export interface UsageTotals {
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	totalTokens: number;
-	cost: {
-		input: number;
-		output: number;
-		cacheRead: number;
-		cacheWrite: number;
-		total: number;
-	};
-}
+export type UsageTotals = import("@earendil-works/pi-ai").Usage;
+const usageBreakdowns = ["cacheWrite1h", "reasoning", "imageOutput"] as const;
 
 export interface SubagentSnapshot {
 	id: string;
@@ -101,6 +89,8 @@ export interface SubagentSnapshot {
 export interface OperationHooks {
 	ctx: ExtensionContext;
 	onUpdate?: () => void;
+	onStart?: (snapshot: SubagentSnapshot) => void;
+	onEnd?: (snapshot: SubagentSnapshot) => void;
 }
 
 export function emptyUsage(): UsageTotals {
@@ -114,19 +104,15 @@ export function emptyUsage(): UsageTotals {
 	};
 }
 
-/** A run's unconsumed usage delta plus the model it should be attributed to. */
-export interface ConsumedRunUsage {
-	id: string;
-	model?: string;
-	usage: UsageTotals;
-}
-
 export function addUsage(target: UsageTotals, source: Partial<UsageTotals> | undefined): void {
 	if (!source) return;
 	target.input += source.input ?? 0;
 	target.output += source.output ?? 0;
 	target.cacheRead += source.cacheRead ?? 0;
 	target.cacheWrite += source.cacheWrite ?? 0;
+	for (const key of usageBreakdowns) {
+		if (source[key] !== undefined) target[key] = (target[key] ?? 0) + source[key];
+	}
 	target.totalTokens += source.totalTokens ?? 0;
 	const cost = source.cost;
 	if (!cost) return;
@@ -134,6 +120,9 @@ export function addUsage(target: UsageTotals, source: Partial<UsageTotals> | und
 	target.cost.output += cost.output ?? 0;
 	target.cost.cacheRead += cost.cacheRead ?? 0;
 	target.cost.cacheWrite += cost.cacheWrite ?? 0;
+	if (target.cost.totalFromProvider || cost.totalFromProvider) {
+		target.cost.totalFromProvider = (!target.cost.total || !!target.cost.totalFromProvider) && (!cost.total || !!cost.totalFromProvider);
+	}
 	target.cost.total += cost.total ?? 0;
 }
 
@@ -144,7 +133,7 @@ export function sumUsage(usages: UsageTotals[]): UsageTotals {
 }
 
 export function usageDifference(total: UsageTotals, accounted: UsageTotals): UsageTotals {
-	return {
+	const delta: UsageTotals = {
 		input: Math.max(0, total.input - accounted.input),
 		output: Math.max(0, total.output - accounted.output),
 		cacheRead: Math.max(0, total.cacheRead - accounted.cacheRead),
@@ -158,6 +147,10 @@ export function usageDifference(total: UsageTotals, accounted: UsageTotals): Usa
 			total: Math.max(0, total.cost.total - accounted.cost.total),
 		},
 	};
+	for (const key of usageBreakdowns) {
+		if (total[key] !== undefined) delta[key] = Math.max(0, total[key] - (accounted[key] ?? 0));
+	}
+	return delta;
 }
 
 function assistantText(message: Record<string, any>): string {
@@ -230,6 +223,9 @@ class SubagentRun {
 	private suspending = false;
 	private uiLifetime = new AbortController();
 	private cleanup = Promise.resolve();
+	private launch = Promise.resolve();
+	private stopping = false;
+	private promptInFlight = false;
 	private readonly sessionId: string = randomUUID();
 	private readonly sessionDir = join(getAgentDir(), "subagents", this.sessionId);
 	private promptDir?: string;
@@ -353,7 +349,7 @@ class SubagentRun {
 	}
 
 	assertCanContinue(): void {
-		if (this.suspending) {
+		if (this.suspending || this.checkpoint || this.stopping) {
 			throw new Error(`Subagent ${this.id} cannot accept a task while ${this.status}${this.failureKind ? ` (${this.failureKind})` : ""}`);
 		}
 		if (this.status === "idle") return;
@@ -393,49 +389,54 @@ class SubagentRun {
 		};
 	}
 
-	consumeUsage(): UsageTotals {
-		const delta = usageDifference(this.totalUsage, this.accountedUsage);
+	isActive(): boolean { return this.checkpoint !== undefined; }
+
+	transferUsage(transfer: (delta: UsageTotals) => boolean | void): void {
+		const previous = this.accountedUsage;
 		this.accountedUsage = structuredClone(this.totalUsage);
+		let accepted = false;
+		const delta = usageDifference(this.totalUsage, previous);
+		if (this.usage.cost.totalFromProvider) delta.cost.totalFromProvider = true;
+		try { accepted = transfer(delta) !== false; }
+		finally { if (!accepted) this.accountedUsage = previous; }
+	}
+
+	consumeUsage(): UsageTotals {
+		let delta = emptyUsage();
+		this.transferUsage((usage) => { delta = usage; });
 		this.onStateChange();
 		return delta;
 	}
 
-	async start(): Promise<SubagentSnapshot> {
-		const checkpoint = this.armCheckpoint();
+	start(): Promise<SubagentSnapshot> {
+		return this.begin(() => this.launchInitial());
+	}
+
+	private async launchInitial(): Promise<void> {
+		if (this.isStopped()) return;
 		try {
 			await mkdir(this.sessionDir, { recursive: true, mode: 0o700 });
 			await this.preparePrompt();
-			if (this.isStopped()) {
-				await this.cleanupPrompt();
-				return checkpoint;
-			}
+			if (this.isStopped()) return;
 			await verifyCanonicalDirectories([this.parentCwd, this.task.cwd], this.parentCwd);
-			if (this.isStopped()) {
-				await this.cleanupPrompt();
-				return checkpoint;
-			}
+			if (this.isStopped()) return;
 			this.rpc = this.createRpc();
 			await this.rpc.start(this.buildArguments());
 			if (!this.isStopped()) await this.handshake();
 			this.preparingTask = true;
 			if (!this.isStopped()) await this.syncFastPreference();
-			if (this.isStopped()) {
-				await this.rpc.stop();
-				await this.cleanupPrompt();
-				return checkpoint;
-			}
+			if (this.isStopped()) return;
 			this.preparingTask = false;
 			this.setStatus("running");
 			this.setPhase("starting model");
 			this.emitUpdate();
-			await this.rpc.send({ type: "prompt", message: `Task: ${this.task.task}` });
+			await this.prompt(this.rpc, `Task: ${this.task.task}`);
 		} catch (error) {
 			this.fail(error instanceof Error ? error.message : String(error), error instanceof SubagentFailure ? error.kind : "process");
 		}
-		return checkpoint;
 	}
 
-	async continue(task: string, getAutoApproveMode: () => string, hooks: OperationHooks): Promise<SubagentSnapshot> {
+	continue(task: string, getAutoApproveMode: () => string, hooks: OperationHooks): Promise<SubagentSnapshot> {
 		this.assertCanContinue();
 		if (!task.trim()) throw new Error("Subagent task must not be blank");
 		const recovering = this.status === "failed" || this.status === "cancelled";
@@ -454,27 +455,26 @@ class SubagentRun {
 		this.activity.length = 0;
 		this.usage = emptyUsage();
 		this.setPhase("preparing follow-up task");
-		const checkpoint = this.armCheckpoint();
-		this.onStateChange();
-		this.emitUpdate();
+		return this.begin(() => this.launchFollowup(task, getAutoApproveMode, recovering));
+	}
+
+	private async launchFollowup(task: string, getAutoApproveMode: () => string, recovering: boolean): Promise<void> {
+		if (!this.isRunning()) return;
 		try {
 			if (recovering) {
-				await this.cleanup;
-				if (!this.isRunning()) return checkpoint;
-				this.uiLifetime = new AbortController();
 				this.expectedProtocolAck = undefined;
 				this.childProtocolVersion = undefined;
 				this.expectedPolicyAck = undefined;
 				this.policyAcknowledged = false;
 			}
 			await verifyCanonicalDirectories([this.task.cwd], this.parentCwd);
-			if (!this.isRunning()) return checkpoint;
+			if (!this.isRunning()) return;
 			if (!this.rpc) await this.reopen();
-			if (!this.isRunning()) return checkpoint;
+			if (!this.isRunning()) return;
 			const rpc = this.rpc;
 			if (!rpc) throw new Error("Subagent process is not running");
 			const commands = await rpc.send({ type: "get_commands" });
-			if (!this.isRunning()) return checkpoint;
+			if (!this.isRunning()) return;
 			if (!commands.data?.commands?.some((command: { name: string }) => command.name === SUBAGENT_TASK_COMMAND)) {
 				throw new SubagentFailure("Subagent task policy command is unavailable", "policy");
 			}
@@ -486,31 +486,38 @@ class SubagentRun {
 				message: `/${SUBAGENT_TASK_COMMAND} ${this.token} ${autoApproveMode}`,
 			});
 			await rpc.flushEvents();
-			if (!this.isRunning()) return checkpoint;
+			if (!this.isRunning()) return;
 			this.expectedPolicyAck = undefined;
 			if (response.data?.disposition !== "handled" || !this.policyAcknowledged) {
 				throw new SubagentFailure("Subagent approval policy update was not acknowledged", "policy");
 			}
 			await this.syncFastPreference();
-			if (!this.isRunning()) return checkpoint;
+			if (!this.isRunning()) return;
 			this.setPhase("starting model");
 			this.emitUpdate();
 			this.preparingTask = false;
 			const taskMessage = recovering
 				? `Task: ${task}\n\n[Previous attempt was interrupted (error: ${this.sanitizeErrorForPrompt(this.previousFailure?.message ?? this.error ?? "unknown")}). Inspect existing state before repeating consequential actions that may have side effects.]`
 				: `Task: ${task}`;
-			await rpc.send({ type: "prompt", message: taskMessage });
+			await this.prompt(rpc, taskMessage);
 		} catch (error) {
 			this.fail(error instanceof Error ? error.message : String(error), error instanceof SubagentFailure ? error.kind : "process");
 		}
-		return checkpoint;
+	}
+
+	private async prompt(rpc: RpcProcess, message: string): Promise<void> {
+		this.promptInFlight = true;
+		const response = await rpc.send({ type: "prompt", message });
+		if (response.data?.disposition !== "started") {
+			throw new SubagentFailure("Pi did not start the assigned task", "protocol");
+		}
 	}
 
 	private createRpc(): RpcProcess {
 		const rpc: RpcProcess = new RpcProcess(
 			this.invocation, this.task.cwd, createChildEnvironment(this.id, this.token, this.task.cwd),
 			(event) => this.rpc === rpc ? this.handleEvent(event) : Promise.resolve(),
-			(error) => { if (this.rpc === rpc) this.handleExit(error); },
+			(error) => { if (this.rpc === rpc) this.handleExit(rpc, error); },
 			(event) => this.isGuidanceEvent(event),
 		);
 		return rpc;
@@ -592,11 +599,13 @@ class SubagentRun {
 
 	async suspend(): Promise<void> {
 		this.suspending = true;
-		this.uiLifetime.abort();
-		this.settleCheckpoint();
-		await this.cleanup;
-		await this.rpc?.stop();
-		await this.cleanupPrompt();
+		if (this.checkpoint && !this.stopping) {
+			this.taskEndedAt = Date.now();
+			this.failureKind = "aborted";
+			this.setStatus("idle");
+			this.setPhase("interrupted; continue explicitly to recover");
+		}
+		await this.stop();
 	}
 
 	async cancel(): Promise<SubagentSnapshot> {
@@ -604,25 +613,42 @@ class SubagentRun {
 			this.taskEndedAt ??= Date.now();
 			this.setStatus("cancelled");
 			this.error = "Cancelled by supervisor";
+			this.failureKind ??= "aborted";
 			this.setPhase("cancelled");
-			const rpc = this.rpc;
-			this.rpc = undefined;
-			this.cleanup = this.cleanup.then(async () => {
-				await rpc?.stop();
-				await rpc?.flushEvents();
-				await this.cleanupPrompt();
-			});
-			this.settleCheckpoint();
-			this.onStateChange();
 		}
-		await this.cleanup;
+		await this.stop();
 		return this.snapshot();
+	}
+
+	private stop(): Promise<void> {
+		if (this.stopping) return this.cleanup;
+		this.stopping = true;
+		this.uiLifetime.abort();
+		const rpc = this.rpc;
+		this.cleanup = (async () => {
+			try {
+				// Pi unsubscribes from RPC events before SIGTERM cleanup. Abort while usage is still observable.
+				if (rpc && this.promptInFlight && (this.suspending || this.status === "cancelled")) {
+					await rpc.send({ type: "abort" }, 1_000).catch(() => {});
+				}
+				await rpc?.stop();
+				await this.launch;
+				await rpc?.flushEvents();
+			} finally {
+				this.rpc = undefined;
+				await this.cleanupPrompt();
+				this.stopping = false;
+				this.settleCheckpoint();
+			}
+		})();
+		return this.cleanup;
 	}
 
 	uiResponder(): (response: Record<string, unknown>) => void {
 		const rpc = this.rpc;
+		const signal = this.uiLifetime.signal;
 		return (response) => {
-			if (this.rpc !== rpc || this.isStopped()) return;
+			if (this.rpc !== rpc || this.isStopped() || signal.aborted) return;
 			if (!rpc) throw new Error("Subagent process is not running");
 			rpc.sendUiResponse(response);
 		};
@@ -647,7 +673,7 @@ class SubagentRun {
 	}
 
 	private isStopped(): boolean {
-		return TERMINAL_STATUSES.has(this.status) || this.suspending;
+		return TERMINAL_STATUSES.has(this.status) || this.suspending || this.stopping;
 	}
 
 	private buildArguments(sessionFile?: string): string[] {
@@ -677,23 +703,34 @@ class SubagentRun {
 		await rm(directory, { recursive: true, force: true }).catch(() => {});
 	}
 
-	private armCheckpoint(): Promise<SubagentSnapshot> {
+	private begin(launch: () => Promise<void>): Promise<SubagentSnapshot> {
 		if (this.checkpoint) throw new Error(`Subagent ${this.id} already has a pending checkpoint`);
 		let resolveCheckpoint!: (snapshot: SubagentSnapshot) => void;
 		const promise = new Promise<SubagentSnapshot>((resolve) => {
 			resolveCheckpoint = resolve;
 		});
 		this.checkpoint = { promise, resolve: resolveCheckpoint };
+		this.uiLifetime = new AbortController();
+		this.launch = Promise.resolve().then(launch);
+		try {
+			this.hooks?.onStart?.(this.snapshot());
+			this.emitUpdate();
+		} catch (error) { this.fail(String(error)); }
 		return promise;
 	}
 
 	private settleCheckpoint(): void {
 		const checkpoint = this.checkpoint;
-		if (!checkpoint) return;
+		const hooks = this.hooks;
 		this.checkpoint = undefined;
 		this.hooks = undefined;
-		this.onStateChange();
-		checkpoint.resolve(this.snapshot());
+		this.promptInFlight = false;
+		this.uiLifetime.abort();
+		const snapshot = this.snapshot();
+		try {
+			if (checkpoint) hooks?.onEnd?.(snapshot);
+			this.onStateChange();
+		} finally { checkpoint?.resolve(snapshot); }
 	}
 
 	private touch(): void {
@@ -733,6 +770,13 @@ class SubagentRun {
 	}
 
 	private async handleEvent(event: Record<string, any>): Promise<void> {
+		if (this.promptInFlight) {
+			const usage = event.type === "compaction_end" ? event.result?.usage
+				: event.type === "message_end" && ["assistant", "toolResult"].includes(event.message?.role)
+					? event.message.usage : undefined;
+			addUsage(this.usage, usage);
+			addUsage(this.totalUsage, usage);
+		}
 		if (this.isStopped()) return;
 		const source = this.rpc;
 		if (this.status === "idle" || this.preparingTask) {
@@ -811,10 +855,6 @@ class SubagentRun {
 			}
 			case "message_end":
 				if (event.message) {
-					if (event.message.role === "assistant" || event.message.role === "toolResult") {
-						addUsage(this.usage, event.message.usage);
-						addUsage(this.totalUsage, event.message.usage);
-					}
 					if (event.message.role === "assistant") {
 						this.lastAssistant = event.message;
 						const text = assistantText(event.message);
@@ -842,14 +882,14 @@ class SubagentRun {
 				this.setPhase("compacting context");
 				break;
 			case "compaction_end":
-				addUsage(this.usage, event.result?.usage);
-				addUsage(this.totalUsage, event.result?.usage);
 				this.setPhase("finishing compaction");
 				break;
 			case "extension_error":
 				this.pushActivity(`extension error: ${String(event.error ?? "unknown")}`);
 				break;
 			case "agent_settled": {
+				await this.launch;
+				if (this.isStopped() || !this.checkpoint) return;
 				if (event.aborted === true) {
 					this.fail("Subagent stopped: aborted", "aborted");
 					return;
@@ -871,9 +911,12 @@ class SubagentRun {
 		this.emitUpdate();
 	}
 
-	private handleExit(error: Error | undefined): void {
+	private handleExit(rpc: RpcProcess, error: Error | undefined): void {
 		if (this.isStopped()) return;
-		this.fail(error?.message ?? "Subagent process exited unexpectedly");
+		this.uiLifetime.abort();
+		void rpc.flushEvents().then(() => {
+			if (this.rpc === rpc) this.fail(error?.message ?? "Subagent process exited unexpectedly");
+		});
 	}
 
 	private fail(message: string, kind: FailureKind = "process"): void {
@@ -886,14 +929,7 @@ class SubagentRun {
 		const blocked = this.recoveryBlockedReason();
 		this.setPhase(blocked ? "failed" : "failed; continue explicitly after considering the error");
 		this.pushActivity(message);
-		const rpc = this.rpc;
-		this.rpc = undefined;
-		this.cleanup = (rpc?.stop() ?? Promise.resolve()).then(async () => {
-			await rpc?.flushEvents();
-			await this.cleanupPrompt();
-		});
-		this.settleCheckpoint();
-		this.onStateChange();
+		void this.stop();
 	}
 }
 
@@ -914,6 +950,9 @@ export interface SubagentManagerOptions {
 	programBudgetMs?: number;
 	onApprovalRequest?: (ctx: ExtensionContext, title: string, choices: string[]) => Promise<string | undefined>;
 	onStateChange?: (runs: PersistedSubagentRun[]) => void;
+	onTaskStart?: (snapshot: SubagentSnapshot, toolCallId: string) => void;
+	/** Accepts ownership of the delta. Persist it with persistedState() in the same write. */
+	onTaskEnd?: (snapshot: SubagentSnapshot, delta: UsageTotals) => boolean | void;
 }
 
 export class SubagentManager {
@@ -976,30 +1015,95 @@ export class SubagentManager {
 		this.onStateChange?.(this.persistedState());
 	}
 
-	async start(
-		tasks: ResolvedSubagentTask[],
-		parentCwd: string,
-		ctx: ExtensionContext,
-		onUpdate?: (snapshots: SubagentSnapshot[]) => void,
-		signal?: AbortSignal,
+	async dispatch(
+		tasks: ResolvedSubagentTask[], parentCwd: string, ctx: ExtensionContext, signal?: AbortSignal, toolCallId: string = randomUUID(),
 	): Promise<SubagentSnapshot[]> {
-		const startSignal = signal
-			? AbortSignal.any([signal, this.shutdownController.signal])
-			: this.shutdownController.signal;
+		const startSignal = signal ?? ctx.signal;
+		const runs = this.retain(await this.validateTasks(tasks, parentCwd, ctx, startSignal, true), startSignal);
+		const accepted: SubagentSnapshot[] = [];
+		for (const run of runs) {
+			run.setHooks(this.taskHooks(run, ctx, toolCallId, (snapshot) => accepted.push(snapshot)));
+			this.observe(run.start(), ctx);
+		}
+		this.publishLiveCount();
+		this.publishState();
+		return accepted;
+	}
+
+	async dispatchContinue(
+		id: string, task: string, getAutoApproveMode: () => string, ctx: ExtensionContext, signal?: AbortSignal, toolCallId: string = randomUUID(),
+	): Promise<SubagentSnapshot> {
+		this.ensureCanStart(this.dispatchSignal(signal ?? ctx.signal));
+		const run = this.requireRun(id);
+		run.assertCanContinue();
+		if (!task.trim()) throw new Error("Subagent task must not be blank");
+		const { cwd } = run.snapshot();
+		if (!statSync(cwd).isDirectory() || realpathSync(cwd) !== cwd) {
+			throw new Error(`Subagent working directory changed: ${cwd}`);
+		}
+		let accepted!: SubagentSnapshot;
+		this.observe(run.continue(task, getAutoApproveMode, this.taskHooks(run, ctx, toolCallId, (snapshot) => { accepted = snapshot; })), ctx);
+		this.publishState();
+		return accepted;
+	}
+
+	private observe(checkpoint: Promise<SubagentSnapshot>, ctx: ExtensionContext): void {
+		void checkpoint.catch((error) => ctx.ui.notify(`Subagent task lifecycle failed: ${String(error)}`, "error"));
+	}
+
+	private taskHooks(run: ManagedRun, ctx: ExtensionContext, toolCallId: string, accept: (snapshot: SubagentSnapshot) => void): OperationHooks {
+		return {
+			ctx: { ...ctx, signal: undefined },
+			onStart: (snapshot) => {
+				accept(snapshot);
+				this.options.onTaskStart?.(snapshot, toolCallId);
+			},
+			onEnd: this.options.onTaskEnd && ((snapshot) => {
+				try {
+					run.transferUsage((delta) => this.options.onTaskEnd!(snapshot, delta));
+				} catch (error) {
+					ctx.ui.notify(`Could not transfer subagent ${run.id} usage: ${String(error)}`, "error");
+				}
+			}),
+		};
+	}
+
+	private dispatchSignal(signal?: AbortSignal): AbortSignal {
+		return signal ? AbortSignal.any([signal, this.shutdownController.signal]) : this.shutdownController.signal;
+	}
+
+	private async validateTasks(
+		tasks: ResolvedSubagentTask[], parentCwd: string, ctx: ExtensionContext, signal?: AbortSignal, verify = false,
+	): Promise<{ cwd: string; tasks: ResolvedSubagentTask[] }> {
+		const startSignal = this.dispatchSignal(signal);
 		this.ensureCanStart(startSignal);
-		this.pruneRuns();
-		const [canonicalParentCwd, canonicalTasks] = await Promise.all([
+		if (!tasks.length) throw new Error("At least one subagent task is required");
+		if (tasks.some((task) => !task.task.trim())) throw new Error("Subagent task must not be blank");
+		const [cwd, canonicalTasks] = await Promise.all([
 			canonicalDirectory(parentCwd, parentCwd),
 			Promise.all(tasks.map(async (task) => ({ ...task, cwd: await canonicalDirectory(task.cwd, parentCwd) }))),
 		]);
 		this.ensureCanStart(startSignal);
-		await this.approveExternalWorkingDirectories(canonicalTasks, canonicalParentCwd, ctx, startSignal);
-		this.ensureCanStart(startSignal);
-		const runs = canonicalTasks.map((task) => {
-			const run = this.createRun(this.createRunId(), task, canonicalParentCwd);
+		await this.approveExternalWorkingDirectories(canonicalTasks, cwd, ctx, startSignal);
+		if (verify) await verifyCanonicalDirectories([cwd, ...canonicalTasks.map((task) => task.cwd)], cwd);
+		return { cwd, tasks: canonicalTasks };
+	}
+
+	private retain({ cwd, tasks }: { cwd: string; tasks: ResolvedSubagentTask[] }, signal?: AbortSignal): ManagedRun[] {
+		this.ensureCanStart(this.dispatchSignal(signal));
+		this.pruneRuns();
+		return tasks.map((task) => {
+			const run = this.createRun(this.createRunId(), task, cwd);
 			this.runs.set(run.id, run);
 			return run;
 		});
+	}
+
+	async start(
+		tasks: ResolvedSubagentTask[], parentCwd: string, ctx: ExtensionContext,
+		onUpdate?: (snapshots: SubagentSnapshot[]) => void, signal?: AbortSignal,
+	): Promise<SubagentSnapshot[]> {
+		const runs = this.retain(await this.validateTasks(tasks, parentCwd, ctx, signal), signal);
 		this.publishLiveCount();
 		this.publishState();
 		const update = () => onUpdate?.(runs.map((run) => run.snapshot()));
@@ -1040,6 +1144,16 @@ export class SubagentManager {
 		}
 	}
 
+	activeCount(): number {
+		let count = 0;
+		for (const run of this.runs.values()) if (run.isActive()) count++;
+		return count;
+	}
+
+	async cancelActive(): Promise<SubagentSnapshot[]> {
+		return Promise.all([...this.runs.values()].filter((run) => run.isActive()).map((run) => run.cancel()));
+	}
+
 	liveCount(): number {
 		let count = 0;
 		for (const run of this.runs.values()) if (run.isLive()) count++;
@@ -1064,16 +1178,6 @@ export class SubagentManager {
 		}));
 	}
 
-	consumeUsageEntries(ids: string[]): ConsumedRunUsage[] {
-		const consumed: ConsumedRunUsage[] = [];
-		for (const id of ids) {
-			const run = this.runs.get(id);
-			if (!run) continue;
-			consumed.push({ id, model: run.snapshot().model, usage: run.consumeUsage() });
-		}
-		return consumed;
-	}
-
 	async cancel(id?: string): Promise<SubagentSnapshot[]> {
 		const runs = id ? [this.requireRun(id)] : [...this.runs.values()].filter((run) => {
 			const snapshot = run.snapshot();
@@ -1084,8 +1188,10 @@ export class SubagentManager {
 
 	async shutdown(): Promise<void> {
 		this.shutdownController.abort();
-		await Promise.all([...this.runs.values()].map((run) => run.suspend()));
+		const results = await Promise.allSettled([...this.runs.values()].map((run) => run.suspend()));
 		this.runs.clear();
+		const failure = results.find((result) => result.status === "rejected");
+		if (failure) throw failure.reason;
 	}
 
 	private requireRun(id: string): ManagedRun {
@@ -1102,7 +1208,7 @@ export class SubagentManager {
 	}
 
 	private pruneRuns(): void {
-		const terminal = [...this.runs.entries()].filter(([, run]) => TERMINAL_STATUSES.has(run.snapshot().status));
+		const terminal = [...this.runs.entries()].filter(([, run]) => !run.isActive() && TERMINAL_STATUSES.has(run.snapshot().status));
 		for (const [id] of terminal.slice(0, Math.max(0, this.runs.size - MAX_RETAINED_RUNS))) this.runs.delete(id);
 	}
 
@@ -1147,23 +1253,18 @@ export class SubagentManager {
 
 	private async enqueueDialog<T>(open: () => Promise<T>, signal?: AbortSignal): Promise<T> {
 		if (signal?.aborted) throw new Error("Subagent start was cancelled");
-		const route = this.dialogQueue.then(() => {
-			if (signal?.aborted) throw new Error("Subagent start was cancelled");
-			return open();
-		});
-		this.dialogQueue = route.then(() => undefined, () => undefined);
-		if (!signal) return route;
-
 		let abort!: () => void;
 		const cancelled = new Promise<never>((_resolve, reject) => {
 			abort = () => reject(new Error("Subagent start was cancelled"));
-			signal.addEventListener("abort", abort, { once: true });
+			signal?.addEventListener("abort", abort, { once: true });
 		});
-		try {
-			return await Promise.race([route, cancelled]);
-		} finally {
-			signal.removeEventListener("abort", abort);
-		}
+		const route = this.dialogQueue.then(() => {
+			if (signal?.aborted) throw new Error("Subagent start was cancelled");
+			return Promise.race([open(), cancelled]);
+		});
+		this.dialogQueue = route.then(() => undefined, () => undefined);
+		try { return await Promise.race([route, cancelled]); }
+		finally { signal?.removeEventListener("abort", abort); }
 	}
 
 	private async enqueueUserUi(run: SubagentRun, request: RpcExtensionUIRequest): Promise<void> {
@@ -1182,7 +1283,8 @@ export class SubagentManager {
 			return;
 		}
 		if (!isDialogRequest(request)) return this.routeUserUi(run, request, ctx, respond);
-		await this.enqueueDialog(() => this.routeUserUi(run, request, ctx, respond), ctx?.signal);
+		try { await this.enqueueDialog(() => this.routeUserUi(run, request, ctx, respond), ctx?.signal); }
+		catch (error) { if (!ctx?.signal?.aborted) throw error; }
 	}
 
 	private async routeUserUi(run: SubagentRun, request: RpcExtensionUIRequest, ctx: ExtensionContext | undefined, respond: (response: Record<string, unknown>) => void): Promise<void> {
@@ -1243,7 +1345,7 @@ export class SubagentManager {
 			return;
 		}
 		if (request.method !== "editor") return;
-		const value = await ctx.ui.editor(title, request.prefill);
+		const value = ctx.signal ? await cancellableEditor(ctx, title, request.prefill, ctx.signal) : await ctx.ui.editor(title, request.prefill);
 		respond(
 			value === undefined
 				? { type: "extension_ui_response", id: request.id, cancelled: true }

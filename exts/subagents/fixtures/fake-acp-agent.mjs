@@ -30,7 +30,7 @@ function finish(stopReason, usage) {
 	prompt = undefined;
 }
 function advance() {
-	if (prompt.cancelled) return finish("cancelled");
+	if (prompt.cancelled) return finish("cancelled", scenario.cancelUsage);
 	while (prompt.step < script.length) {
 		const step = script[prompt.step++];
 		if (step.update) send({ method: "session/update", params: { sessionId, update: step.update } });
@@ -111,7 +111,7 @@ function receive(line) {
 		case "session/cancel":
 			if (prompt) {
 				prompt.cancelled = true;
-				if (!prompt.request) finish("cancelled");
+				if (!prompt.request) finish("cancelled", scenario.cancelUsage);
 			}
 			return;
 		case "session/close": return respond({});
@@ -133,4 +133,8 @@ function receive(line) {
 	}
 }
 
+if (scenario.termUsage) process.on("SIGTERM", () => {
+	const usage = { sessionUpdate: "usage_update", ...scenario.termUsage };
+	process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: usage } })}\n`, () => process.exit(0));
+});
 createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", receive);

@@ -1,5 +1,9 @@
+import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { restoreSubagents, SUBAGENT_STATE_ENTRY, subagentState, type PersistedSubagentRun } from "./state.ts";
+import {
+	restoreSubagentState, restoreSubagents, restoreSubagentUsage, SUBAGENT_STATE_ENTRY, subagentState,
+	type PendingSubagentOutcome, type PersistedSubagentRun,
+} from "./state.ts";
 
 let failures = 0;
 function check(name: string, condition: boolean): void {
@@ -27,19 +31,28 @@ const run: PersistedSubagentRun = {
 	},
 };
 function restore(data: unknown) {
-	return restoreSubagents([{
+	return restoreSubagentState([{
 		type: "custom", customType: SUBAGENT_STATE_ENTRY, id: "entry-1", parentId: null,
 		timestamp: "2026-01-01T00:00:00.000Z", data,
 	}]);
 }
 
-check("restores v1 state without backend fields", isDeepStrictEqual(restore({ version: 1, runs: [run] }), [run]));
+check("restores v1 state without backend fields or pending outcomes",
+	isDeepStrictEqual(restore({ version: 1, runs: [run] }), { runs: [run], outcomes: [] }));
 const vibeRun: PersistedSubagentRun = {
 	...run,
 	vibeSessionId: "vibe-session-1",
 	task: { ...run.task, backend: "vibe" },
 	snapshot: { ...run.snapshot, backend: "vibe" },
 };
-const saved = subagentState([vibeRun]);
-check("Vibe session and backend fields round-trip as v1", saved.version === 1 && isDeepStrictEqual(restore(JSON.parse(JSON.stringify(saved))), [vibeRun]));
+const outcome: PendingSubagentOutcome = {
+	taskId: "task-1", childId: "pruned-child", taskNumber: 1, dispatchEntryId: "assistant-1", toolCallId: "call-1",
+	status: "idle", output: "Blocked: which option?", backend: "vibe",
+};
+const saved = subagentState([vibeRun], [outcome]);
+check("Vibe session state and independent pending outcome round-trip as v2", saved.version === 2
+	&& isDeepStrictEqual(restore(JSON.parse(JSON.stringify(saved))), { runs: [vibeRun], outcomes: [outcome] }));
+assert.throws(() => restore({ ...saved, outcomes: [{ ...outcome, taskNumber: 0 }] }), /Invalid or unsupported/);
+assert.throws(() => restoreSubagentUsage({ version: 1, taskId: "task-1", model: "mock", delta: { ...usage, cacheWrite: -1 } }), /Invalid or unsupported/);
+assert.deepEqual(restoreSubagents([]), []);
 if (failures) process.exit(1);

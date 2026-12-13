@@ -109,6 +109,7 @@ export class AcpClient {
 	private stderr = Buffer.alloc(0);
 	private finished = false;
 	private stopPromise?: Promise<void>;
+	private closed?: Promise<void>;
 	private capabilities?: Record<string, any>;
 
 	constructor(private readonly options: AcpClientOptions) {}
@@ -120,6 +121,7 @@ export class AcpClient {
 				cwd: this.options.cwd, env: this.options.env, shell: false, stdio: ["pipe", "pipe", "pipe"],
 			});
 			this.child = child;
+			this.closed = new Promise((resolve) => child.once("close", () => resolve()));
 			const parser = createAcpLineParser((message) => this.receive(message));
 			child.stdout.on("data", parser.push);
 			child.stdout.on("end", parser.end);
@@ -230,23 +232,27 @@ export class AcpClient {
 	async stop(): Promise<void> {
 		if (this.stopPromise) return this.stopPromise;
 		const child = this.child;
-		if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
-		this.stopPromise = new Promise<void>((resolve) => {
-			const timer = setTimeout(() => child.kill("SIGKILL"), 1_000);
-			child.once("exit", () => {
-				clearTimeout(timer);
-				resolve();
-			});
+		if (!child || !this.closed) return;
+		let timer: NodeJS.Timeout | undefined;
+		if (child.pid && child.exitCode === null && child.signalCode === null) {
+			child.kill("SIGTERM");
+			timer = setTimeout(() => child.kill("SIGKILL"), 1_000);
+		}
+		return this.stopPromise = this.closed.then(async () => {
+			clearTimeout(timer);
+			await this.queue;
 		});
-		child.kill("SIGTERM");
-		await this.stopPromise;
-		this.finish(undefined);
 	}
 
 	private receive(message: Record<string, any>): void {
-		if (this.finished || message.jsonrpc !== "2.0") return;
+		if (message.jsonrpc !== "2.0") return;
 		const { id, method, params } = message;
 		const hasId = typeof id === "number" || typeof id === "string";
+		if (!hasId && method === "session/update" && typeof params?.sessionId === "string" && params.update && typeof params.update === "object") {
+			this.enqueue(() => this.options.handlers.onUpdate?.({ sessionId: params.sessionId, update: params.update }), true);
+			return;
+		}
+		if (this.finished) return;
 		if (typeof method !== "string") {
 			const pending = hasId ? this.pending.get(id) : undefined;
 			if (!pending) return;
@@ -259,12 +265,7 @@ export class AcpClient {
 			} else pending.resolve(message.result);
 			return;
 		}
-		if (!hasId) {
-			if (method === "session/update" && typeof params?.sessionId === "string" && params.update && typeof params.update === "object") {
-				this.enqueue(() => this.options.handlers.onUpdate?.({ sessionId: params.sessionId, update: params.update }));
-			}
-			return;
-		}
+		if (!hasId) return;
 		if (method === "session/request_permission") {
 			const { sessionId, toolCall, options } = params ?? {};
 			const cancelled: AcpPermissionOutcome = { outcome: "cancelled" };
@@ -283,8 +284,8 @@ export class AcpClient {
 		}
 	}
 
-	private enqueue(work: () => void | Promise<void>): void {
-		this.queue = this.queue.then(() => { if (!this.finished) return work(); }).catch(() => {
+	private enqueue(work: () => void | Promise<void>, drain = false): void {
+		this.queue = this.queue.then(() => { if (drain || !this.finished) return work(); }).catch(() => {
 			this.fail(new Error(this.diagnostic("ACP event handling failed")));
 		});
 	}
