@@ -12,6 +12,10 @@ import {
 	type SessionEntry,
 	type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
+import { BASH_INTERRUPTION_TYPE, BASH_STATE_ENTRY, bashState, nextBashId, restoreBashState, type BashDispatch } from "../background-bash/history.ts";
+import { BashJobs, type BashJob } from "../background-bash/jobs.ts";
+import { bashOutcomeMessage, bashOutcomeType, commandPreview } from "../background-bash/render.ts";
+import { latestAssistantId, readBackgroundReceipts, type BackgroundDispatch } from "../shared/background-delivery.ts";
 import type { SubagentManager, SubagentSnapshot, UsageTotals } from "./manager.ts";
 import { summarizePurpose } from "./purpose.ts";
 import { isInterrupted } from "./status.ts";
@@ -35,16 +39,16 @@ const INTERRUPTION_TYPE = "subagents-interrupted";
 export const SUBAGENT_NOTIFICATION_TYPE = "subagents-outcome";
 export const VIBE_RECOVERY_WARNING = "Check for side effects: loading a Vibe session may resume unfinished work.";
 
-type Dispatch = Pick<PendingSubagentOutcome, "taskId" | "childId" | "taskNumber" | "dispatchEntryId" | "toolCallId">;
-interface Task extends Dispatch {
+interface Task extends BackgroundDispatch {
+	childId: string;
+	taskNumber: number;
 	ended?: boolean;
 	lost?: boolean;
 }
 
 const usageKind = "subagent";
 const usageNote = (id: string) => `subagent task ${id}`;
-const isDispatchTool = (name: string) => name === "subagent" || name === "subagent_continue";
-const callKey = (entryId: string, callId: string) => `${entryId}:${callId}`;
+const isDispatchTool = (name: string) => name === "subagent" || name === "subagent_continue" || name === "bash";
 const isActive = (item: SubagentSnapshot) => item.status === "starting" || item.status === "running";
 const isHeadless = (ctx: ExtensionContext) => ctx.mode === "print" || ctx.mode === "json";
 
@@ -53,25 +57,28 @@ function notificationIds(details: unknown): string[] {
 	return details.taskIds.filter((id): id is string => typeof id === "string");
 }
 
-function recordedWork(entries: readonly SessionEntry[]) {
-	const acknowledged = new Set<string>();
-	const delivered = new Set<string>();
-	let assistantId: string | undefined;
-	for (const entry of entries) {
-		if (entry.type === "custom_message" && entry.customType === SUBAGENT_NOTIFICATION_TYPE) {
-			for (const id of notificationIds(entry.details)) delivered.add(id);
-		} else if (entry.type === "message") {
-			const { message } = entry;
-			if (message.role === "assistant") assistantId = entry.id;
-			else if (message.role === "toolResult" && assistantId && !message.isError) {
-				if (isDispatchTool(message.toolName)) acknowledged.add(callKey(assistantId, message.toolCallId));
-				for (const call of message.nestedCalls?.calls ?? []) {
-					if (call.status === "ok" && isDispatchTool(call.name)) acknowledged.add(callKey(assistantId, call.id));
-				}
-			}
-		}
+function outcomeIds(type: string, details: unknown): string[] {
+	if (type === SUBAGENT_NOTIFICATION_TYPE) return notificationIds(details);
+	if (type === bashOutcomeType && details && typeof details === "object" && "taskId" in details && typeof details.taskId === "string") {
+		return [details.taskId];
 	}
-	return { acknowledged, delivered };
+	return [];
+}
+
+interface Delivery {
+	ids: string[];
+	draft: CustomMessageEntryDraft;
+}
+
+function recordedWork(branch: readonly SessionEntry[]) {
+	const { acknowledged, delivered } = readBackgroundReceipts(branch, isDispatchTool, outcomeIds);
+	return {
+		acknowledged: (item: BackgroundDispatch | BashDispatch) => "job" in item
+			? acknowledged(item, ({ toolName, details }) => toolName === "bash" && !!details && typeof details === "object"
+				&& "jobId" in details && details.jobId === item.job.id)
+			: acknowledged(item),
+		delivered,
+	};
 }
 
 function outcomeMessage(outcomes: PendingSubagentOutcome[]): CustomMessageEntryDraft {
@@ -114,6 +121,8 @@ function outcomePresentation(snapshot: SubagentSnapshot, vibeSessionId?: string)
 }
 
 export class SubagentCoordinator {
+	readonly jobs: BashJobs;
+	private readonly bashRecords = new Map<string, BashDispatch>();
 	private readonly tasks = new Map<string, Task>();
 	private readonly outcomes = new Map<string, PendingSubagentOutcome>();
 	private readonly usage = new Map<string, PendingSubagentUsage>();
@@ -126,6 +135,7 @@ export class SubagentCoordinator {
 	private paused = false;
 	private oneShotFailed = false;
 	private pendingCancels = 0;
+	private idleWakePending = false;
 	private wakeup?: ReturnType<typeof setImmediate>;
 	private waiter?: () => void;
 
@@ -133,11 +143,18 @@ export class SubagentCoordinator {
 		private readonly pi: ExtensionAPI,
 		private readonly ctx: ExtensionContext,
 		private readonly manager: SubagentManager,
-	) {}
+		onJobsChanged?: () => void,
+	) {
+		this.jobs = new BashJobs({
+			start: (job, toolCallId) => this.onBashStart(job, toolCallId),
+			change: () => { if (!this.fenced) onJobsChanged?.(); },
+			end: (job) => this.onBashEnd(job),
+		}, nextBashId(ctx.sessionManager.getEntries()));
+	}
 
 	restore(): void {
+		const branch = this.ctx.sessionManager.getBranch();
 		try {
-			const branch = this.ctx.sessionManager.getBranch();
 			const { runs, outcomes } = restoreSubagentState(branch);
 			this.manager.restore(runs);
 			this.runs = this.manager.persistedState();
@@ -146,6 +163,11 @@ export class SubagentCoordinator {
 			this.notifyInterruptions(branch);
 		} catch (error) {
 			this.report("restore subagent state", error);
+		}
+		try {
+			this.restoreBash(branch);
+		} catch (error) {
+			this.report("restore background Bash state", error);
 		}
 
 		const entries = this.ctx.sessionManager.getEntries();
@@ -185,12 +207,70 @@ export class SubagentCoordinator {
 		}, { triggerTurn: false });
 	}
 
+	private restoreBash(branch: readonly SessionEntry[]): void {
+		const { acknowledged, delivered } = recordedWork(branch);
+		const noticed = new Set(branch.flatMap((entry) => entry.type === "custom_message" && entry.customType === BASH_INTERRUPTION_TYPE
+			? notificationIds(entry.details) : []));
+		const interrupted: BashDispatch[] = [];
+		const recent: BashJob[] = [];
+		for (const record of restoreBashState(branch)) {
+			if (record.disposition === "discarded" || !acknowledged(record)) continue;
+			const { job } = record;
+			if (record.disposition === "interrupted" || job.status === "running") {
+				if (!noticed.has(record.taskId)) interrupted.push(record);
+				recent.push({
+					...job, status: "cancelled", endedAt: job.endedAt ?? Date.now(),
+					output: [job.output, "[Interrupted on session restore; job was not restarted.]"].filter(Boolean).join("\n\n"),
+				});
+			} else {
+				recent.push(job);
+				if (job.status !== "cancelled" && !delivered.has(record.taskId)) this.bashRecords.set(job.id, record);
+			}
+		}
+		this.jobs.restore(recent);
+		if (!interrupted.length) return;
+		const lines = interrupted.map(({ job }) => `- ${job.id}: ${commandPreview(job.command)}`);
+		this.pi.sendMessage({
+			customType: BASH_INTERRUPTION_TYPE, display: true, details: { taskIds: interrupted.map(({ taskId }) => taskId) },
+			content: `Interrupted Bash jobs:\n${lines.join("\n")}\nThese jobs were not restarted. Check for side effects before repeating work.`,
+		}, { triggerTurn: false });
+	}
+
+	private newDispatch(toolCallId: string): BackgroundDispatch {
+		return { taskId: randomUUID(), dispatchEntryId: latestAssistantId(this.ctx.sessionManager.getBranch()), toolCallId };
+	}
+
+	private onBashStart(job: BashJob, toolCallId: string): void {
+		if (this.fenced) return;
+		const record = { ...this.newDispatch(toolCallId), job: { ...job } };
+		this.bashRecords.set(job.id, record);
+		this.saveBash(record);
+		this.changed();
+	}
+
+	private onBashEnd(job: BashJob): void {
+		const record = this.bashRecords.get(job.id);
+		if (!record || this.closed) return;
+		record.job = { ...job };
+		if (job.status === "cancelled") {
+			if (this.fenced) record.disposition = "interrupted";
+			this.bashRecords.delete(job.id);
+		}
+		this.saveBash(record);
+		this.changed();
+	}
+
+	private saveBash(record: BashDispatch): void {
+		try {
+			this.pi.appendEntry(BASH_STATE_ENTRY, bashState(record));
+		} catch (error) {
+			this.report("save background Bash state", error);
+		}
+	}
+
 	onTaskStart(snapshot: SubagentSnapshot, toolCallId: string): void {
 		if (this.fenced) return;
-		const dispatchEntryId = this.ctx.sessionManager.getBranch().reverse().find(
-			(entry) => entry.type === "message" && entry.message.role === "assistant",
-		)?.id ?? "";
-		this.tasks.set(snapshot.id, { taskId: randomUUID(), childId: snapshot.id, taskNumber: snapshot.taskNumber, dispatchEntryId, toolCallId });
+		this.tasks.set(snapshot.id, { ...this.newDispatch(toolCallId), childId: snapshot.id, taskNumber: snapshot.taskNumber });
 		this.changed();
 	}
 
@@ -239,11 +319,10 @@ export class SubagentCoordinator {
 	beforeShutdown(): void {
 		if (isHeadless(this.ctx) && !this.paused && !this.waiter) {
 			this.reconcile();
-			if (this.hasActiveWork() || this.outcomes.size) this.failOneShot();
+			if (this.hasActiveWork() || this.hasPendingOutcomes()) this.failOneShot();
 		}
 		this.fenced = true;
-		if (this.wakeup) clearImmediate(this.wakeup);
-		this.wakeup = undefined;
+		this.clearWakeup();
 		this.waiter?.();
 	}
 
@@ -255,7 +334,8 @@ export class SubagentCoordinator {
 	}
 
 	async turnEnd(event: TurnEndEvent, ctx: ExtensionContext): Promise<BoundaryResult | undefined> {
-		if (event.outcome === "aborted" || ctx.signal?.aborted) this.paused = true;
+		this.idleWakePending = false;
+		if (event.outcome === "aborted" || ctx.signal?.aborted) this.pause();
 		this.reconcile({ completedDispatch: event.messageEntryId });
 		if (this.fenced || this.paused || event.outcome !== "completed") return;
 		this.reconcileInFlight(event);
@@ -265,7 +345,8 @@ export class SubagentCoordinator {
 			|| event.toolResults.length || event.continue || event.context.pendingMessages.length) return;
 		while (!this.fenced && !ctx.signal?.aborted && !ctx.hasPendingMessages() && this.hasActiveWork()) {
 			await this.waitForChange(ctx.signal);
-			if (this.fenced || ctx.signal?.aborted) break;
+			if (ctx.signal?.aborted) this.pause();
+			if (this.fenced || this.paused) break;
 			this.reconcile();
 			const ready = this.propose(event);
 			if (ready) return ready;
@@ -273,35 +354,52 @@ export class SubagentCoordinator {
 	}
 
 	beforeSettle(event: AgentBeforeSettleEvent, ctx: ExtensionContext): BoundaryResult | undefined {
+		this.idleWakePending = false;
 		this.reconcile({ completedDispatch: "all" });
 		if (this.fenced || this.paused || ctx.signal?.aborted) return;
 		if (event.outcome !== "completed") {
-			if (isHeadless(ctx) && (this.hasActiveWork() || this.outcomes.size)) this.failOneShot();
+			if (isHeadless(ctx) && (this.hasActiveWork() || this.hasPendingOutcomes())) this.failOneShot();
 			return;
 		}
 		this.reconcileInFlight(event);
 		const result = this.propose(event);
 		if (!result && isHeadless(ctx) && !event.continue && !event.context.pendingMessages.length
-			&& (this.hasActiveWork() || this.outcomes.size)) this.failOneShot();
+			&& (this.hasActiveWork() || this.hasPendingOutcomes())) this.failOneShot();
 		return result;
 	}
 
 	settled(event: AgentSettledEvent, ctx: ExtensionContext): void {
-		if (event.aborted) this.paused = true;
+		this.idleWakePending = false;
+		if (event.aborted) this.pause();
 		this.reconcile({ completedDispatch: "all" });
 		this.inFlight.clear();
 		this.wake(ctx);
 	}
 
 	messageEnd(event: MessageEndEvent, ctx: ExtensionContext): void {
-		if (ctx.signal?.aborted) this.paused = true;
+		if (ctx.signal?.aborted) this.pause();
 		else if (event.message.role === "user" || event.message.role === "assistant") this.paused = false;
 		// Pi persists the message after its extension handlers return.
-		if (event.message.role === "custom" && event.message.customType === SUBAGENT_NOTIFICATION_TYPE) this.changed();
+		if (event.message.role === "custom" && outcomeIds(event.message.customType, event.message.details).length) this.changed();
 	}
 
 	private hasActiveWork(): boolean {
-		return this.pendingCancels > 0 || this.manager.activeCount() > 0;
+		return this.pendingCancels > 0 || this.manager.activeCount() > 0 || this.jobs.activeCount() > 0;
+	}
+
+	private hasPendingOutcomes(): boolean {
+		return this.outcomes.size > 0 || [...this.bashRecords.values()].some(({ job }) => job.status !== "running");
+	}
+
+	private pause(): void {
+		this.paused = true;
+		this.clearWakeup();
+		this.waiter?.();
+	}
+
+	private clearWakeup(): void {
+		if (this.wakeup) clearImmediate(this.wakeup);
+		this.wakeup = undefined;
 	}
 
 	private suppressStaleOutcomes(): void {
@@ -318,34 +416,48 @@ export class SubagentCoordinator {
 		if (this.outcomes.delete(id)) this.dirty = true;
 	}
 
-	private ready(): PendingSubagentOutcome[] {
-		if (this.outcomes.size === 0) return [];
+	private ready(): Delivery[] {
+		if (!this.hasPendingOutcomes()) return [];
 		const { acknowledged } = recordedWork(this.ctx.sessionManager.getBranch());
-		return [...this.outcomes.values()].filter((item) => !this.inFlight.has(item.taskId)
-			&& acknowledged.has(callKey(item.dispatchEntryId, item.toolCallId)));
+		const ready = (item: BackgroundDispatch) => !this.inFlight.has(item.taskId) && acknowledged(item);
+		const deliveries: Delivery[] = [];
+		const outcomes = [...this.outcomes.values()].filter(ready);
+		if (outcomes.length) deliveries.push({ ids: outcomes.map(({ taskId }) => taskId), draft: outcomeMessage(outcomes) });
+		for (const item of this.bashRecords.values()) {
+			if (item.job.status !== "running" && ready(item)) {
+				deliveries.push({ ids: [item.taskId], draft: bashOutcomeMessage(item.job, item.taskId) });
+			}
+		}
+		return deliveries;
 	}
 
 	private reconcile({ completedDispatch, restoring = false }: { completedDispatch?: string; restoring?: boolean } = {}): void {
 		if (this.closed) return;
-		if (this.outcomes.size || completedDispatch && this.tasks.size) {
+		if (this.outcomes.size || this.bashRecords.size || completedDispatch && this.tasks.size) {
 			const { acknowledged, delivered } = recordedWork(this.ctx.sessionManager.getBranch());
+			const lost = (item: BackgroundDispatch) => !this.fenced
+				&& (completedDispatch === "all" || completedDispatch === item.dispatchEntryId) && !acknowledged(item);
 			for (const [id, outcome] of this.outcomes) {
-				if (delivered.has(id) || restoring && !acknowledged.has(callKey(outcome.dispatchEntryId, outcome.toolCallId))) this.drop(id);
+				if (delivered.has(id) || restoring && !acknowledged(outcome)) this.drop(id);
 			}
 			this.suppressStaleOutcomes();
-			if (completedDispatch && !this.fenced) {
-				for (const task of this.tasks.values()) {
-					if (task.lost || (completedDispatch !== "all" && task.dispatchEntryId !== completedDispatch)
-						|| acknowledged.has(callKey(task.dispatchEntryId, task.toolCallId))) continue;
-					task.lost = true;
-					this.drop(task.taskId);
-					const current = this.manager.status().find((item) => item.id === task.childId);
-					if (current?.taskNumber !== task.taskNumber || !isActive(current)) continue;
-					this.pendingCancels++;
-					void this.manager.cancel(task.childId).catch((error) => this.report("cancel unacknowledged subagent", error)).finally(() => {
-						this.pendingCancels--;
-						this.changed();
-					});
+			for (const task of this.tasks.values()) {
+				if (task.lost || !lost(task)) continue;
+				task.lost = true;
+				this.drop(task.taskId);
+				const current = this.manager.status().find((item) => item.id === task.childId);
+				if (current?.taskNumber === task.taskNumber && isActive(current)) {
+					this.cancelLost("subagent", this.manager.cancel(task.childId));
+				}
+			}
+			for (const [id, record] of this.bashRecords) {
+				if (delivered.has(record.taskId) || lost(record)) {
+					this.bashRecords.delete(id);
+					this.inFlight.delete(record.taskId);
+					if (!delivered.has(record.taskId)) {
+						this.saveBash({ ...record, disposition: "discarded" });
+						if (record.job.status === "running") this.cancelLost("Bash job", this.jobs.cancel(id));
+					}
 				}
 			}
 		}
@@ -353,13 +465,19 @@ export class SubagentCoordinator {
 		this.flushUsage();
 	}
 
+	private cancelLost(kind: string, cancellation: Promise<unknown>): void {
+		this.pendingCancels++;
+		void cancellation.catch((error) => this.report(`cancel unacknowledged ${kind}`, error)).finally(() => {
+			this.pendingCancels--;
+			this.changed();
+		});
+	}
+
 	private reconcileInFlight(event: BoundaryState): void {
 		if (!this.inFlight.size) return;
 		const pending = new Set([
-			...event.context.pendingMessages.flatMap((message) => message.role === "custom" && message.customType === SUBAGENT_NOTIFICATION_TYPE
-				? notificationIds(message.details) : []),
-			...event.entries.flatMap((entry) => entry.type === "custom_message" && entry.customType === SUBAGENT_NOTIFICATION_TYPE
-				? notificationIds(entry.details) : []),
+			...event.context.pendingMessages.flatMap((message) => message.role === "custom" ? outcomeIds(message.customType, message.details) : []),
+			...event.entries.flatMap((entry) => entry.type === "custom_message" ? outcomeIds(entry.customType, entry.details) : []),
 		]);
 		for (const id of this.inFlight) if (!pending.has(id)) this.inFlight.delete(id);
 	}
@@ -367,29 +485,33 @@ export class SubagentCoordinator {
 	private propose(event: BoundaryState): BoundaryResult | undefined {
 		const ready = this.ready();
 		if (!ready.length) return;
-		for (const item of ready) this.inFlight.add(item.taskId);
-		return { entries: [...event.entries, outcomeMessage(ready)], continue: true };
+		for (const { ids } of ready) for (const id of ids) this.inFlight.add(id);
+		return { entries: [...event.entries, ...ready.map(({ draft }) => draft)], continue: true };
 	}
 
 	private wake(ctx: ExtensionContext): void {
-		if (this.fenced || this.paused || this.oneShotFailed || ctx.signal?.aborted) return;
+		if (this.fenced || this.paused || this.oneShotFailed || this.idleWakePending || ctx.signal?.aborted) return;
 		// Busy runs use boundary drafts. A queued steer cannot be retracted on cancellation.
 		if (!ctx.isIdle()) return;
-		const ready = this.ready();
-		if (!ready.length) return;
-		const { type: _, ...message } = outcomeMessage(ready);
-		for (const item of ready) this.inFlight.add(item.taskId);
+		// Pi defers sends during agent_settled, while still reporting idle.
+		// Only one send may start the next run; its boundary handles the rest.
+		const first = this.ready()[0];
+		if (!first) return;
+		const { type: _, ...message } = first.draft;
+		for (const id of first.ids) this.inFlight.add(id);
+		this.idleWakePending = true;
 		try {
 			this.pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
 		} catch (error) {
-			for (const item of ready) this.inFlight.delete(item.taskId);
-			this.report("send subagent outcome", error);
+			this.idleWakePending = false;
+			for (const id of first.ids) this.inFlight.delete(id);
+			this.report(`send ${message.customType === SUBAGENT_NOTIFICATION_TYPE ? "subagent" : "Bash"} outcome`, error);
 		}
 	}
 
 	private changed(): void {
 		this.waiter?.();
-		if (this.fenced || this.wakeup) return;
+		if (this.fenced || this.paused || this.wakeup) return;
 		this.wakeup = setImmediate(() => {
 			this.wakeup = undefined;
 			if (this.fenced) return;
@@ -463,7 +585,7 @@ export class SubagentCoordinator {
 		if (this.oneShotFailed) return;
 		this.oneShotFailed = true;
 		process.exitCode ||= 1;
-		this.report("deliver subagent outcomes", new Error("Supervisor did not reach a runnable boundary; resume to inspect saved subagent state"));
+		this.report("deliver background outcomes", new Error("Supervisor did not reach a runnable boundary; resume to inspect saved state"));
 	}
 
 	private report(action: string, error: unknown): void {

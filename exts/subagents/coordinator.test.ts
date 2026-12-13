@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import { setImmediate as tick } from "node:timers/promises";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	SessionManager, type AgentBeforeSettleEvent, type BoundaryResult, type ExtensionAPI, type ExtensionContext,
-	type MessageRenderer, type Theme, type TurnEndEvent,
+	type ExtensionToolContext, type MessageRenderer, type Theme, type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
+import { BASH_INTERRUPTION_TYPE } from "../background-bash/history.ts";
+import { bashOutcomeType } from "../background-bash/render.ts";
 import { SubagentCoordinator, SUBAGENT_NOTIFICATION_TYPE } from "./coordinator.ts";
 import { emptyUsage, SubagentManager, type SubagentSnapshot } from "./manager.ts";
 import { registerOutcomeRenderer } from "./outcome.ts";
@@ -38,6 +41,7 @@ function harness(session = SessionManager.inMemory("/")) {
 	const runtime = { idle: false, failUsage: undefined as "before" | "after" | undefined, signal: new AbortController() };
 	const errors: string[] = [];
 	const sent: Array<Parameters<ExtensionAPI["sendMessage"]>[0]> = [];
+	const jobsChanged = new EventEmitter();
 	const ctx: ExtensionContext = {
 		mode: "rpc", sessionManager: session, isIdle: () => runtime.idle, hasUI: true, hasPendingMessages: () => false,
 		get signal() { return runtime.signal.signal; },
@@ -58,7 +62,7 @@ function harness(session = SessionManager.inMemory("/")) {
 		sendMessage: (message) => { sent.push(message); },
 	};
 	const manager = new Manager();
-	const coordinator = new SubagentCoordinator(pi as ExtensionAPI, ctx, manager);
+	const coordinator = new SubagentCoordinator(pi as ExtensionAPI, ctx, manager, () => { jobsChanged.emit("change"); });
 	const assistant: AssistantMessage = {
 		role: "assistant", api: "openai-completions", model: "mock", provider: "test", timestamp: 1, usage: emptyUsage(),
 		stopReason: "toolUse", content: [{ type: "toolCall", id: "dispatch", name: "subagent", arguments: {} }],
@@ -86,7 +90,23 @@ function harness(session = SessionManager.inMemory("/")) {
 		session.appendCustomMessageEntry(draft.customType, draft.content, draft.display, draft.details);
 		return draft;
 	}
-	return { ack, assistant, coordinator, commit, ctx, errors, finish, manager, register, runtime, sent, session, turn };
+	function bash(command: string, nested = false) {
+		const name = nested ? "script" : "bash";
+		const id = session.appendMessage({ ...assistant, content: [{ type: "toolCall", id: "shell", name, arguments: {} }] });
+		const callId = nested ? "shell/1" : "shell";
+		const job = coordinator.jobs.start({ command, timeout: 5 }, callId, ctx as ExtensionToolContext, {});
+		const receipt = (isError = false, details: { jobId?: string } | undefined = nested ? undefined : { jobId: job.id }) => session.appendMessage({
+			role: "toolResult", toolCallId: "shell", toolName: name, content: [], timestamp: 2, details,
+			nestedCalls: nested ? { complete: true, calls: [{ id: callId, name: "bash", status: "ok" }] } : undefined,
+			isError,
+		});
+		return { id, job, receipt };
+	}
+	async function waitForBash() {
+		const signal = AbortSignal.timeout(4000);
+		while (coordinator.jobs.activeCount()) await once(jobsChanged, "change", { signal });
+	}
+	return { ack, assistant, bash, coordinator, commit, ctx, errors, finish, manager, register, runtime, sent, session, turn, waitForBash };
 }
 
 // A discarded draft or queue entry is not proof of delivery. A persisted one is.
@@ -238,4 +258,118 @@ function harness(session = SessionManager.inMemory("/")) {
 	assert.equal(h.session.getEntries().filter((entry) => entry.type === "usage").length, 1);
 	assert.equal(h.sent.length, 0);
 	console.log("  ok  fencing releases a one-shot wait while shutdown usage still flushes");
+}
+
+{
+	const h = harness();
+	const { id, receipt } = h.bash("printf bash-ready", true);
+	h.runtime.idle = true;
+	await h.waitForBash();
+	await tick();
+	assert.equal(h.sent.length, 0, "fast Bash completion cannot overtake the outer receipt");
+
+	h.runtime.idle = false;
+	const result = await h.coordinator.turnEnd(h.turn(id, [receipt()]), h.ctx);
+	const draft = h.commit(result);
+	assert.equal(result?.continue, true);
+	assert.equal(draft.customType, bashOutcomeType);
+	assert.match(String(draft.content), /bash-ready/);
+	assert.equal(h.coordinator.beforeSettle(boundary, h.ctx), undefined, "recorded delivery is final");
+	console.log("  ok  nested Bash acknowledgment gates delivery at the busy boundary");
+}
+
+{
+	const h = harness();
+	h.register();
+	const sibling = h.ack();
+	const { receipt } = h.bash("printf second-outcome");
+	receipt();
+	h.finish();
+
+	// A later settled handler awaits the Bash completion before Pi starts the deferred wake.
+	h.runtime.idle = true;
+	h.coordinator.settled({ type: "agent_settled", aborted: false }, h.ctx);
+	await h.waitForBash();
+	await tick();
+	assert.deepEqual(h.sent.map(({ customType }) => customType), [SUBAGENT_NOTIFICATION_TYPE]);
+
+	h.runtime.idle = false;
+	const [first] = h.sent;
+	h.session.appendCustomMessageEntry(first.customType, first.content, first.display, first.details);
+	const second = h.commit(h.coordinator.beforeSettle(boundary, h.ctx));
+	assert.equal(second.customType, bashOutcomeType);
+	assert.match(String(second.content), /second-outcome/);
+	assert.equal(h.coordinator.beforeSettle(boundary, h.ctx), undefined);
+
+	const resumed = harness(h.session);
+	resumed.coordinator.restore();
+	assert.deepEqual(resumed.coordinator.jobs.status().map(({ output }) => output), ["second-outcome"]);
+	assert.equal(resumed.coordinator.beforeSettle(boundary, resumed.ctx), undefined, "restored status does not replay delivery");
+	h.session.branch(sibling);
+	const other = harness(h.session);
+	other.coordinator.restore();
+	assert.deepEqual(other.coordinator.jobs.status(), [], "recent jobs stay on their branch");
+	console.log("  ok  mixed completions share one deferred idle wake and retain branch-local status");
+}
+
+for (const [nested, invalidDetails] of [[true, undefined], [false, { jobId: "wrong-job" }]] as const) {
+	const h = harness();
+	const { id, job, receipt } = h.bash("sleep 30", nested);
+	try {
+		assert.equal(await h.coordinator.turnEnd(h.turn(id, [receipt(nested, invalidDetails)]), h.ctx), undefined);
+		await h.waitForBash();
+		assert.equal(h.coordinator.jobs.status().find((item) => item.id === job.id)?.status, "cancelled");
+		h.runtime.idle = true;
+		await tick();
+		assert.equal(h.sent.length, 0, "a lost receipt suppresses the outcome and its wake");
+		const restored = harness(h.session);
+		restored.coordinator.restore();
+		assert.deepEqual(restored.coordinator.jobs.status(), []);
+	} finally {
+		await h.coordinator.jobs.shutdown();
+	}
+	console.log(`  ok  ${nested ? "an unsuccessful outer receipt" : "a mismatched direct receipt"} cancels its Bash job`);
+}
+
+{
+	const h = harness();
+	const { job, receipt } = h.bash("sleep 30");
+	receipt();
+	h.coordinator.beforeShutdown();
+	await h.coordinator.jobs.shutdown();
+	h.coordinator.afterShutdown();
+
+	const restored = harness(h.session);
+	restored.coordinator.restore();
+	const [status] = restored.coordinator.jobs.status();
+	assert.equal(status?.id, job.id);
+	assert.equal(status.status, "cancelled");
+	assert.match(status.output, /Interrupted on session restore/);
+	assert.equal(restored.coordinator.jobs.activeCount(), 0);
+	assert.deepEqual(restored.sent.map(({ customType }) => customType), [BASH_INTERRUPTION_TYPE]);
+	console.log("  ok  interrupted Bash jobs restore as cancelled alongside the interruption notice");
+}
+
+{
+	const h = harness();
+	h.ctx.mode = "json";
+	const { receipt } = h.bash("sleep 30");
+	try {
+		receipt();
+		const message: AssistantMessage = { ...h.assistant, stopReason: "stop", content: [] };
+		let resolved = false;
+		const waiting = h.coordinator.turnEnd({ ...h.turn(h.session.appendMessage(message)), message }, h.ctx)
+			.then((result) => { resolved = true; return result; });
+		await tick();
+		assert.equal(resolved, false, "Bash alone keeps a one-shot run open");
+		h.runtime.signal.abort();
+		assert.equal(await waiting, undefined);
+		h.runtime.idle = true;
+		await h.coordinator.jobs.cancel();
+		await tick();
+		assert.equal(h.sent.length, 0);
+	} finally {
+		await h.coordinator.jobs.shutdown();
+	}
+	console.log("  ok  one-shot waits for Bash alone and abort releases the wait without a wake");
 }
