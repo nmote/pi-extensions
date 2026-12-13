@@ -13,6 +13,7 @@ import { normalizeVibeCall, type VibeCallVerdict } from "./vibe.ts";
 export async function evaluateVibeCall(
 	pi: ExtensionAPI, ctx: ExtensionContext, tool: string, rawInput: Record<string, unknown>, cwd: string,
 ): Promise<VibeCallVerdict> {
+	ctx.signal?.throwIfAborted();
 	const config = loadConfig();
 	const normalized = normalizeVibeCall(tool, rawInput);
 	const input = buildMatchInput(normalized.tool, normalized.input);
@@ -20,7 +21,9 @@ export async function evaluateVibeCall(
 	if (matchesAny(config.allow, input)) return { decision: "allow", reason: "allow list", source: "list" };
 
 	const policy = await requestGuidance(pi, ctx, { action: "get" });
+	ctx.signal?.throwIfAborted();
 	const model = await ensureSmallModel(ctx, { signal: ctx.signal });
+	ctx.signal?.throwIfAborted();
 	if (!model) return { decision: "reject", reason: "no evaluator model", source: "evaluator", evaluatorFailure: true };
 	const instructions = evaluatorInstructions(input, cwd, {
 		writeRoots: config.writeRoots,

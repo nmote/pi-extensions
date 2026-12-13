@@ -86,7 +86,7 @@ import { ensureSmallModel, loadSmallModel } from "../shared/small-model.ts";
 import {
 	APPROVAL_DIALOG_CHANNEL, APPROVAL_GUIDANCE_CHANNEL, type ApprovalDialogRequest,
 	type ApprovalGuidance, type GuidanceRequest,
-	guidanceTitle, isApprovalGuidance, parseGuidanceRequest, decodeGuidanceResponse, GuidanceError, isGuidanceError,
+	cancellableEditor, guidanceTitle, isApprovalGuidance, parseGuidanceRequest, decodeGuidanceResponse, GuidanceError, isGuidanceError,
 	EDIT_GUIDANCE_CHOICE, LOAD_GUIDANCE_CHOICE, ESCALATION_CHOICES, formatToolCallPreview,
 } from "../shared/approval-guidance.ts";
 
@@ -187,6 +187,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 				}
 				throw error;
 			}
+			if (ctx.signal?.aborted) throw new GuidanceError("REQUEST_CANCELLED", "Session guidance request cancelled");
 			adoptGuidance(value, ctx);
 			return { ...value };
 		}
@@ -213,8 +214,8 @@ export default function autoApprove(pi: ExtensionAPI): void {
 		));
 	});
 
-	async function collectGuidance(ctx: ExtensionContext, signal: AbortSignal, preset?: { name?: string }): Promise<(GuidanceRequest & { presetName?: string }) | undefined> {
-		const current = await exchangeGuidance({ action: "get" }, ctx);
+	async function collectGuidance(ctx: ExtensionContext, signal: AbortSignal, preset?: { name?: string }, forward = false): Promise<(GuidanceRequest & { presetName?: string }) | undefined> {
+		const current = await exchangeGuidance({ action: "get" }, { ...ctx, signal });
 		if (signal.aborted) return undefined;
 		let initial = current.text;
 		let presetName: string | undefined;
@@ -226,7 +227,8 @@ export default function autoApprove(pi: ExtensionAPI): void {
 			presetName = name;
 			title = `Load preset ${name} — review/edit to replace session guidance for main agent and all subagents, including future resumes`;
 		}
-		const text = await ctx.ui.editor(tagApprovalTitle(title), initial);
+		const tagged = tagApprovalTitle(title);
+		const text = forward ? await cancellableEditor(ctx, tagged, initial, signal) : await ctx.ui.editor(tagged, initial);
 		return text === undefined || signal.aborted ? undefined : { action: "set", text, expectedRevision: current.revision, presetName };
 	}
 
@@ -234,7 +236,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 		try {
 			const edit = await collectGuidance(ctx, signal, preset);
 			if (edit) {
-				await exchangeGuidance(edit, ctx);
+				await exchangeGuidance(edit, { ...ctx, signal });
 				if (edit.presetName) lastUsedPreset = edit.presetName;
 			}
 		} catch (error) {
@@ -255,7 +257,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 			try {
 				const editing = choice === EDIT_GUIDANCE_CHOICE || choice === LOAD_GUIDANCE_CHOICE;
 				const edit = editing
-					? await collectGuidance(dialogCtx, dialogSignal, choice === LOAD_GUIDANCE_CHOICE ? {} : undefined)
+					? await collectGuidance(dialogCtx, dialogSignal, choice === LOAD_GUIDANCE_CHOICE ? {} : undefined, forward)
 					: parseGuidanceRequest(choice);
 				if (!editing && edit?.action !== "set") return choice;
 				if (!edit || dialogSignal.aborted) return undefined;
@@ -269,7 +271,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 				ctx.ui.notify(`Auto-approve: ${error instanceof Error ? error.message : error}`, "warning");
 				return undefined;
 			}
-		}, signal ?? ctx.signal);
+		}, signal && ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal ?? ctx.signal);
 	}
 
 	function resetApprovals(): void {

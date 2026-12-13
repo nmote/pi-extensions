@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { ExtensionEditorComponent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { MatchInput } from "../auto-approve/rules.ts";
 
 export const APPROVAL_GUIDANCE_CHANNEL = "auto-approve:guidance";
@@ -18,6 +18,31 @@ export function formatToolCallPreview(toolName: string, input: MatchInput, cwd: 
 		// The primary subject is still useful when arguments are not serializable.
 	}
 	return `cwd: ${cwd}\ntool: ${toolName}\ninput:\n${details}`;
+}
+
+/** Pi 1.9's editor() does not accept an abort signal. */
+export async function cancellableEditor(
+	ctx: ExtensionContext, title: string, prefill: string | undefined, signal: AbortSignal,
+): Promise<string | undefined> {
+	if (signal.aborted) return undefined;
+	let abort: (() => void) | undefined;
+	try {
+		if (ctx.mode !== "tui") {
+			// RPC has no close-dialog message. Release the queue and discard late answers.
+			const cancelled = new Promise<undefined>((resolve) => {
+				abort = () => resolve(undefined);
+				signal.addEventListener("abort", abort, { once: true });
+			});
+			return await Promise.race([ctx.ui.editor(title, prefill), cancelled]);
+		}
+		return await ctx.ui.custom<string | undefined>((tui, _theme, keys, done) => {
+			abort = () => done(undefined);
+			const editor = new ExtensionEditorComponent(tui, keys, title, prefill, done, abort);
+			if (signal.aborted) abort();
+			else signal.addEventListener("abort", abort, { once: true });
+			return editor;
+		}, { blocked: { kind: "question", message: title.split("\n", 1)[0]! } });
+	} finally { if (abort) signal.removeEventListener("abort", abort); }
 }
 
 export interface ApprovalDialogRequest {
@@ -109,6 +134,7 @@ export function parseGuidanceRequest(text: string | undefined): GuidanceRequest 
 export async function requestGuidance(
 	pi: ExtensionAPI, ctx: ExtensionContext, request: GuidanceRequest,
 ): Promise<ApprovalGuidance> {
+	if (ctx.signal?.aborted) throw new GuidanceError("REQUEST_CANCELLED", "Session guidance request cancelled");
 	let result: Promise<ApprovalGuidance> | undefined;
 	pi.events.emit(APPROVAL_GUIDANCE_CHANNEL, {
 		request, ctx, respond: (value: Promise<ApprovalGuidance>) => { result = value; },
