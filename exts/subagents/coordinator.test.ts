@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { setImmediate as tick } from "node:timers/promises";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
-	SessionManager, type AgentBeforeSettleEvent, type BoundaryResult, type ExtensionAPI, type ExtensionContext, type TurnEndEvent,
+	SessionManager, type AgentBeforeSettleEvent, type BoundaryResult, type ExtensionAPI, type ExtensionContext,
+	type MessageRenderer, type Theme, type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import { SubagentCoordinator, SUBAGENT_NOTIFICATION_TYPE } from "./coordinator.ts";
 import { emptyUsage, SubagentManager, type SubagentSnapshot } from "./manager.ts";
+import { registerOutcomeRenderer } from "./outcome.ts";
 import { SUBAGENT_USAGE_ENTRY } from "./state.ts";
 
 const usage = { ...emptyUsage(), cacheWrite: 3, cost: { ...emptyUsage().cost, cacheWrite: 0.001 } };
@@ -61,10 +63,10 @@ function harness(session = SessionManager.inMemory("/")) {
 		role: "assistant", api: "openai-completions", model: "mock", provider: "test", timestamp: 1, usage: emptyUsage(),
 		stopReason: "toolUse", content: [{ type: "toolCall", id: "dispatch", name: "subagent", arguments: {} }],
 	};
-	function register() {
+	function register(snapshot = initial) {
 		const id = session.appendMessage(assistant);
-		manager.current = [initial];
-		coordinator.onTaskStart(initial, "dispatch");
+		manager.current = [snapshot];
+		coordinator.onTaskStart(snapshot, "dispatch");
 		return id;
 	}
 	function ack(isError = false) {
@@ -111,6 +113,52 @@ function harness(session = SessionManager.inMemory("/")) {
 	await tick();
 	assert.equal(resumed.sent.length, 0);
 	console.log("  ok  acknowledgment gates fast failure and only recorded delivery survives restore");
+}
+
+{
+	const h = harness();
+	h.register();
+	h.ack();
+	const output = "報告 🔎\n\n---\n\n" + "second line\n".repeat(120) + "unclipped tail";
+	h.finish({ ...finished, output, sessionFile: "/sessions/child.jsonl", taskEndedAt: 3_001, updatedAt: 10_001, usage: {
+		...usage, totalTokens: 17, cost: { ...usage.cost, total: 0.012 },
+	} });
+	const vibe = { ...initial, id: "vibe-child", backend: "vibe", agent: "reviewer", cwd: "/review" } as const;
+	h.register(vibe);
+	h.ack();
+	h.finish({
+		...vibe, status: "failed", phase: "task failed", error: "Vibe stopped", recoverable: true,
+		activity: [{ at: 1, message: "running PRIVATE ACP title" }, { at: 2, message: "waiting for user approval" }],
+		failureKind: "process", updatedAt: 2, totalUsage: { ...usage, totalTokens: 99 },
+	});
+
+	const restored = harness(h.session);
+	restored.coordinator.restore();
+	const draft = restored.commit(restored.coordinator.beforeSettle(boundary, restored.ctx));
+	const message: Parameters<MessageRenderer>[0] = { ...JSON.parse(JSON.stringify(draft)), role: "custom", timestamp: 0 };
+	assert.ok(typeof message.content === "string");
+	assert.doesNotMatch(JSON.stringify(message.details), /second line|Vibe stopped|PRIVATE ACP title/);
+	assert.match(message.content, /^Subagent child · task 1 finished\n\n報告 🔎\n\n---\n\nsecond line/);
+	assert.match(message.content, /\[Subagent output truncated\.\].*\n\nSee subagent_status/);
+	assert.match(message.content, /---\n\nSubagent vibe-child · task 1 failed\n\nVibe stopped\n\nSee subagent_status/);
+	assert.doesNotMatch(message.content, /unclipped tail|waiting for user approval/);
+
+	let renderer: MessageRenderer | undefined;
+	registerOutcomeRenderer({ registerMessageRenderer: (type: string, callback: MessageRenderer) => {
+		assert.equal(type, SUBAGENT_NOTIFICATION_TYPE);
+		renderer = callback;
+	} } as ExtensionAPI);
+	assert.ok(renderer);
+	const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
+	const options = { outputPad: 1, keyText: () => "", keyHint: () => "", expanded: false };
+	const compact = renderer(message, options, theme)?.render(88).join("\n") ?? "";
+	assert.match(compact, /✓ general \(child\) · task #1 · 3s · \$0\.012 · 17 tokens/);
+	assert.match(compact, /報告 🔎[\s\S]+✗ reviewer \(vibe-child\) · task #1[\s\S]+Vibe stopped/);
+	assert.doesNotMatch(compact, /Working directory|waiting for user approval|\[Subagent output truncated\.\]/);
+	const expanded = renderer(message, { ...options, expanded: true }, theme)?.render(88).join("\n") ?? "";
+	assert.match(expanded, /\[Subagent output truncated\.\][\s\S]+\/sessions\/child\.jsonl[\s\S]+99 lifetime[\s\S]+\/review[\s\S]+waiting for user approval/);
+	assert.equal(renderer({ ...message, details: { taskIds: ["legacy"] } }, options, theme), undefined);
+	console.log("  ok  restored batches render final outcomes from existing bounded content and safe metadata");
 }
 
 {

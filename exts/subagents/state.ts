@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type ResolvedSubagentTask, upgradeSubagentTask } from "./agents.ts";
@@ -21,6 +21,7 @@ export interface PendingSubagentOutcome {
 	sessionFile?: string;
 	backend?: "pi" | "vibe";
 	recoverable?: boolean;
+	presentation?: OutcomePresentation;
 }
 
 export interface PendingSubagentUsage {
@@ -44,15 +45,30 @@ export interface PersistedSubagentRun {
 	accountedUsage: UsageTotals;
 }
 
-const thinking = Type.Union(["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((level) => Type.Literal(level)));
+const thinking = Type.Enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const count = Type.Number({ minimum: 0 });
-const failureKind = Type.Union(["provider", "aborted", "process", "protocol", "policy"].map((kind) => Type.Literal(kind)));
+const failureKind = Type.Enum(["provider", "aborted", "process", "protocol", "policy"]);
 const usage = Type.Object({
 	input: count, output: count, cacheRead: count, cacheWrite: count, totalTokens: count,
 	cacheWrite1h: Type.Optional(count), reasoning: Type.Optional(count), imageOutput: Type.Optional(count),
 	cost: Type.Object({ input: count, output: count, cacheRead: count, cacheWrite: count, total: count, totalFromProvider: Type.Optional(Type.Boolean()) }),
 });
 const backend = Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("vibe")]));
+const finalMetadata = {
+	agent: Type.String(), task: Type.String(), cwd: Type.String(),
+	model: Type.Optional(Type.String()), thinkingLevel: Type.Optional(thinking),
+	phase: Type.String(), startedAt: count, updatedAt: count, taskEndedAt: Type.Optional(count),
+	failureKind: Type.Optional(failureKind),
+	previousFailure: Type.Optional(Type.Object({ kind: failureKind, message: Type.String() })),
+	activity: Type.Array(Type.Object({ at: count, message: Type.String() })),
+	contextUsage: Type.Optional(Type.Object({
+		tokens: Type.Union([count, Type.Null()]), contextWindow: count,
+		percent: Type.Union([count, Type.Null()]),
+	})),
+	usage, totalUsage: usage,
+};
+const presentation = Type.Object({ ...finalMetadata, vibeSessionId: Type.Optional(Type.String()) });
+export type OutcomePresentation = Static<typeof presentation>;
 const outcome = Type.Object({
 	taskId: Type.String({ minLength: 1 }),
 	childId: Type.String({ minLength: 1 }),
@@ -64,7 +80,24 @@ const outcome = Type.Object({
 	sessionFile: Type.Optional(Type.String()),
 	backend,
 	recoverable: Type.Optional(Type.Boolean()),
+	presentation: Type.Optional(presentation),
 });
+const card = Type.Object({
+	...Type.Pick(outcome, ["childId", "taskNumber", "status", "sessionFile", "backend", "recoverable", "presentation"]).properties,
+	// UTF-16 offsets into the existing model-facing content; never copy output into details.
+	outputStart: Type.Integer({ minimum: 0 }),
+	outputEnd: Type.Integer({ minimum: 0 }),
+});
+const notificationDetails = Type.Object({
+	taskIds: Type.Array(Type.String()),
+	cards: Type.Array(card, { minItems: 1 }),
+});
+export type SubagentNotificationDetails = Static<typeof notificationDetails>;
+
+export function readOutcomeDetails(details: unknown): SubagentNotificationDetails | undefined {
+	if (Value.Check(notificationDetails, details) && details.cards.length === details.taskIds.length) return details;
+}
+
 const pendingUsageSchema = Type.Object({
 	version: Type.Literal(1),
 	taskId: Type.String({ minLength: 1 }),
@@ -85,24 +118,14 @@ const runsSchema = Type.Array(
 			tools: Type.Optional(Type.Array(Type.String())),
 		}),
 		snapshot: Type.Object({
-			id: Type.String({ minLength: 1 }), agent: Type.String(), task: Type.String(),
-			taskNumber: Type.Integer({ minimum: 1 }), cwd: Type.String(), backend,
-			model: Type.Optional(Type.String()), thinkingLevel: Type.Optional(thinking),
+			...finalMetadata,
+			id: Type.String({ minLength: 1 }), taskNumber: Type.Integer({ minimum: 1 }), backend,
 			status: Type.Union(["starting", "running", "waiting", "idle", "completed", "failed", "cancelled"].map((status) => Type.Literal(status))),
-			phase: Type.String(), startedAt: count, updatedAt: count, taskEndedAt: Type.Optional(count),
 			question: Type.Optional(Type.Object({
 				question: Type.String(), context: Type.Optional(Type.String()), options: Type.Optional(Type.Array(Type.String())),
 			})),
 			output: Type.Optional(Type.String()), error: Type.Optional(Type.String()),
-			failureKind: Type.Optional(failureKind),
-			previousFailure: Type.Optional(Type.Object({ kind: failureKind, message: Type.String() })),
 			sessionFile: Type.Optional(Type.String()), recoverable: Type.Optional(Type.Boolean()),
-			activity: Type.Array(Type.Object({ at: count, message: Type.String() })),
-			contextUsage: Type.Optional(Type.Object({
-				tokens: Type.Union([count, Type.Null()]), contextWindow: count,
-				percent: Type.Union([count, Type.Null()]),
-			})),
-			usage, totalUsage: usage,
 		}),
 	}),
 );

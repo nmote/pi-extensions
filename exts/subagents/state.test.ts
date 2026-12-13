@@ -52,6 +52,14 @@ const outcome: PendingSubagentOutcome = {
 const saved = subagentState([vibeRun], [outcome]);
 check("Vibe session state and independent pending outcome round-trip as v2", saved.version === 2
 	&& isDeepStrictEqual(restore(JSON.parse(JSON.stringify(saved))), { runs: [vibeRun], outcomes: [outcome] }));
+const presentedOutcome: PendingSubagentOutcome = {
+	...outcome, taskId: "task-2", taskNumber: 2,
+	presentation: {
+		agent: task.agent, task: task.task, cwd: task.cwd, phase: "task complete", startedAt: 2, updatedAt: 3,
+		activity: [{ at: 3, message: "task complete" }], usage, totalUsage: usage, vibeSessionId: "vibe-session-1",
+	},
+};
+assert.deepEqual(restore(JSON.parse(JSON.stringify(subagentState([], [outcome, presentedOutcome])))).outcomes, [outcome, presentedOutcome]);
 assert.throws(() => restore({ ...saved, outcomes: [{ ...outcome, taskNumber: 0 }] }), /Invalid or unsupported/);
 assert.throws(() => restoreSubagentUsage({ version: 1, taskId: "task-1", model: "mock", delta: { ...usage, cacheWrite: -1 } }), /Invalid or unsupported/);
 assert.deepEqual(restoreSubagents([]), []);

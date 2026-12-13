@@ -22,15 +22,15 @@ import {
 	SUBAGENT_STATE_ENTRY,
 	SUBAGENT_USAGE_ENTRY,
 	subagentState,
+	type OutcomePresentation,
 	type PendingSubagentOutcome,
 	type PendingSubagentUsage,
 	type PersistedSubagentRun,
+	type SubagentNotificationDetails,
 } from "./state.ts";
 
 export const SUBAGENT_NOTIFICATION_TYPE = "subagents-outcome";
-export interface SubagentNotificationDetails {
-	taskIds: string[];
-}
+export const VIBE_RECOVERY_WARNING = "Check for side effects: loading a Vibe session may resume unfinished work.";
 
 type Dispatch = Pick<PendingSubagentOutcome, "taskId" | "childId" | "taskNumber" | "dispatchEntryId" | "toolCallId">;
 interface Task extends Dispatch {
@@ -72,21 +72,42 @@ function recordedWork(entries: readonly SessionEntry[]) {
 }
 
 function outcomeMessage(outcomes: PendingSubagentOutcome[]): CustomMessageEntryDraft {
+	let content = "";
+	const cards = outcomes.map((item) => {
+		const { childId, taskNumber, status, sessionFile, backend, recoverable, presentation } = item;
+		const followup = status === "idle" || recoverable ? ` Use subagent_continue with id ${childId} for a follow-up.` : "";
+		const warning = status === "failed" && recoverable && backend === "vibe" ? ` ${VIBE_RECOVERY_WARNING}` : "";
+		const session = sessionFile ? `\nSession: ${sessionFile}` : "";
+		if (content) content += "\n\n---\n\n";
+		content += `Subagent ${childId} · task ${taskNumber} ${status === "failed" ? "failed" : "finished"}\n\n`;
+		const outputStart = content.length;
+		content += item.output;
+		const outputEnd = content.length;
+		content += `\n\nSee subagent_status for current state.${followup}${warning}${session}`;
+		return { childId, taskNumber, status, sessionFile, backend, recoverable, presentation, outputStart, outputEnd };
+	});
 	return {
-		type: "custom_message",
-		customType: SUBAGENT_NOTIFICATION_TYPE,
-		display: true,
-		details: { taskIds: outcomes.map((item) => item.taskId) } satisfies SubagentNotificationDetails,
-		content: outcomes.map((item) => {
-			const status = item.status === "failed" ? "failed" : "finished";
-			const followup = item.status === "idle" || item.recoverable
-				? ` Use subagent_continue with id ${item.childId} for a follow-up.` : "";
-			const warning = item.status === "failed" && item.recoverable && item.backend === "vibe"
-				? " Check for side effects: loading a Vibe session may resume unfinished work." : "";
-			const detail = item.sessionFile ? `\nSession: ${item.sessionFile}` : "";
-			return `Subagent ${item.childId} · task ${item.taskNumber} ${status}\n\n${item.output}\n\nSee subagent_status for current state.${followup}${warning}${detail}`;
-		}).join("\n\n---\n\n"),
+		type: "custom_message", customType: SUBAGENT_NOTIFICATION_TYPE, display: true, content,
+		details: { taskIds: outcomes.map((item) => item.taskId), cards } satisfies SubagentNotificationDetails,
 	};
+}
+
+function outcomePresentation(snapshot: SubagentSnapshot, vibeSessionId?: string): OutcomePresentation {
+	const {
+		agent, task, cwd, model, thinkingLevel, phase, startedAt, updatedAt, taskEndedAt,
+		failureKind, previousFailure, activity, contextUsage, usage, totalUsage,
+	} = snapshot;
+	// ACP tool titles can contain transcript payloads.
+	const safePhase = (message: string) => snapshot.backend === "vibe" && /^(running|finished|failed) /.test(message)
+		? "tool activity" : message;
+	const assignment = truncateHead(task, { maxBytes: 2_048, maxLines: 24 });
+	return structuredClone({
+		agent, task: assignment.truncated ? `${assignment.content}… (see dispatch receipt)` : task,
+		cwd, model, thinkingLevel, phase: safePhase(phase), startedAt, updatedAt, taskEndedAt,
+		failureKind, previousFailure, contextUsage, usage, totalUsage, vibeSessionId,
+		activity: activity.filter((entry) => entry.at >= startedAt).slice(-8)
+			.map(({ at, message }) => ({ at, message: safePhase(message) })),
+	});
 }
 
 export class SubagentCoordinator {
@@ -169,6 +190,8 @@ export class SubagentCoordinator {
 				taskId, childId, taskNumber, dispatchEntryId, toolCallId, status: snapshot.status,
 				output: prefix + (clipped.truncated ? marker : ""),
 				sessionFile: snapshot.sessionFile, backend: snapshot.backend, recoverable: snapshot.recoverable,
+				presentation: outcomePresentation(snapshot, snapshot.backend === "vibe"
+					? this.runs.find((run) => run.snapshot.id === childId)?.vibeSessionId : undefined),
 			});
 			this.dirty = true;
 		}
