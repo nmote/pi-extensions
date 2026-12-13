@@ -17,6 +17,7 @@ import {
 	verifyCanonicalDirectories, type FailureKind, type OperationHooks, type SubagentSnapshot,
 } from "./manager.ts";
 import { loadSubagentModels, type SubagentModelsConfig } from "./model-config.ts";
+import { isInterrupted, needsRecovery } from "./status.ts";
 import type { PersistedSubagentRun } from "./state.ts";
 import { SUPERVISOR_SERVER_NAME, SUPERVISOR_REVIEW_TOOL, SupervisorMcpHost } from "./supervisor-mcp.ts";
 
@@ -218,6 +219,7 @@ export class VibeRun {
 			this.accountedUsage = structuredClone(saved.accountedUsage);
 			if (this.state.status === "starting" || this.state.status === "running") {
 				this.state.status = "idle";
+				this.state.failureKind = "aborted";
 				this.state.taskEndedAt ??= this.state.updatedAt;
 				this.phase("interrupted; continue explicitly to recover");
 			}
@@ -285,12 +287,14 @@ export class VibeRun {
 	}
 
 	private isRecoverable(): boolean {
-		return !!this.vibeSessionId && ["failed", "cancelled"].includes(this.state.status)
+		return !!this.vibeSessionId && needsRecovery(this.state.status, this.state.failureKind)
 			&& !["protocol", "policy"].includes(this.state.failureKind ?? "");
 	}
 
 	assertCanContinue(): void {
-		if (this.stopping || this.checkpoint || (this.state.status !== "idle" && !this.isRecoverable())) {
+		const { status, failureKind } = this.state;
+		const ready = status === "idle" && !isInterrupted(status, failureKind);
+		if (this.stopping || this.checkpoint || (!ready && !this.isRecoverable())) {
 			throw new Error(`Subagent ${this.id} cannot accept a task while ${this.state.status}`);
 		}
 	}
@@ -300,8 +304,8 @@ export class VibeRun {
 	continue(task: string, getAutoApproveMode: () => string, hooks: OperationHooks): Promise<SubagentSnapshot> {
 		this.assertCanContinue();
 		this.setHooks(hooks);
-		const previousFailure = this.state.error && this.state.failureKind
-			? { message: this.state.error, kind: this.state.failureKind } : undefined;
+		const previousFailure = this.state.failureKind
+			? { message: this.state.error ?? "Inspect existing state before repeating work.", kind: this.state.failureKind } : undefined;
 		Object.assign(this.state, {
 			task: task.trim(), taskNumber: this.state.taskNumber + 1, startedAt: Date.now(), taskEndedAt: undefined,
 			output: undefined,

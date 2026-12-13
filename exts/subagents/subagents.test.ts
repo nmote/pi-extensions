@@ -469,6 +469,34 @@ try {
 		check("shutdown records usage emitted during Pi cleanup", shuttingDown.usageEntries.length === 1
 			&& shuttingDown.usageEntries[0]?.usage.totalTokens === 36 && lateSaved?.accountedUsage.totalTokens === 36);
 
+		const reloadEntries: any[] = [];
+		const active = register(reloadEntries);
+		await active.beginSession(ctx);
+		const batch = await active.accept("subagent", "background", { tasks: [
+			{ task: "hang retained" }, { task: "hang missing" }, { task: "hang cancelled" }, { task: "done" },
+		] });
+		const [retained, lost, cancelled, done] = batch.snapshots;
+		await active.cancel(cancelled.id);
+		await active.complete(batch, [done.id]);
+		for (const child of [retained, lost]) await active.waitForStatus(child.id, (s) => s.phase === "model thinking");
+		await active.treeEvent("session_before_tree");
+		const originalBranch = reloadEntries.splice(0);
+		const missingRun = restoreSubagents(originalBranch).find((run) => run.snapshot.id === lost.id)!;
+		await rm(missingRun.sessionDir, { recursive: true });
+		await active.treeEvent("session_tree");
+		const notices = () => reloadEntries.filter((entry) => entry.customType === "subagents-interrupted");
+		check("interruptions do not leak to sibling histories", notices().length === 0);
+		await active.treeEvent("session_before_tree");
+		reloadEntries.push(...originalBranch);
+		await active.treeEvent("session_tree");
+		const [notice] = notices();
+		check("returning to a branch reports only interrupted children together", notices().length === 1
+			&& notice.content.includes(`${retained.id} · task 1 (idle; subagent_continue available): hang retained`)
+			&& notice.content.includes(`${lost.id} · task 1 (idle; cannot continue`) && !notice.content.includes(cancelled.id) && !notice.content.includes(done.id));
+		check("missing interrupted context cannot restart as a fresh task", (await errorMessage(active.execute("subagent_continue", "lost", { id: lost.id, task: "retry" }))).includes("missing"));
+		const resumed = await active.runTask("subagent_continue", "resume", { id: retained.id, task: "recall after reload" });
+		check("explicit continuation retains interrupted history", JSON.parse(resumed.snapshots[0].output!).history[0].text === "Task: hang retained");
+
 		const saveErrors: string[] = [];
 		const branchEntries: any[] = [];
 		const tree = register(branchEntries);

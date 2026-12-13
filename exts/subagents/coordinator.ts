@@ -13,6 +13,8 @@ import {
 	type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { SubagentManager, SubagentSnapshot, UsageTotals } from "./manager.ts";
+import { summarizePurpose } from "./purpose.ts";
+import { isInterrupted } from "./status.ts";
 import {
 	OUTCOME_MAX_BYTES,
 	OUTCOME_MAX_LINES,
@@ -29,6 +31,7 @@ import {
 	type SubagentNotificationDetails,
 } from "./state.ts";
 
+const INTERRUPTION_TYPE = "subagents-interrupted";
 export const SUBAGENT_NOTIFICATION_TYPE = "subagents-outcome";
 export const VIBE_RECOVERY_WARNING = "Check for side effects: loading a Vibe session may resume unfinished work.";
 
@@ -134,11 +137,13 @@ export class SubagentCoordinator {
 
 	restore(): void {
 		try {
-			const { runs, outcomes } = restoreSubagentState(this.ctx.sessionManager.getBranch());
+			const branch = this.ctx.sessionManager.getBranch();
+			const { runs, outcomes } = restoreSubagentState(branch);
 			this.manager.restore(runs);
 			this.runs = this.manager.persistedState();
 			for (const outcome of outcomes) this.outcomes.set(outcome.taskId, outcome);
 			this.reconcile({ restoring: true });
+			this.notifyInterruptions(branch);
 		} catch (error) {
 			this.report("restore subagent state", error);
 		}
@@ -157,6 +162,27 @@ export class SubagentCoordinator {
 		this.flushUsage();
 		// Session startup can start a user prompt before an idle wakeup is safe.
 		this.changed();
+	}
+
+	private notifyInterruptions(branch: readonly SessionEntry[]): void {
+		const interrupted = this.runs.map(({ snapshot }) => snapshot).filter((s) => isInterrupted(s.status, s.failureKind));
+		if (!interrupted.length) return;
+		const delivered = new Set(branch.flatMap((entry) => entry.type === "custom_message" && entry.customType === INTERRUPTION_TYPE
+			? notificationIds(entry.details) : []));
+		const key = (s: SubagentSnapshot) => `${s.id}:${s.taskNumber}`;
+		const pending = interrupted.filter((s) => !delivered.has(key(s)));
+		if (!pending.length) return;
+		const lines = pending.map(({ id, taskNumber, task, recoverable, backend }) => {
+			const recovery = recoverable ? "subagent_continue available"
+				: backend === "vibe" ? "cannot continue: no saved Vibe session ID" : "cannot continue: saved session missing or unreadable";
+			return `- ${id} · task ${taskNumber} (idle; ${recovery}): ${summarizePurpose(task)}`;
+		});
+		lines.push("Inspect existing changes before repeating work.");
+		if (pending.some((s) => s.backend === "vibe" && s.recoverable)) lines.push(VIBE_RECOVERY_WARNING);
+		this.pi.sendMessage({
+			customType: INTERRUPTION_TYPE, display: true, details: { taskIds: pending.map(key) },
+			content: `Interrupted subagent tasks:\n${lines.join("\n")}`,
+		}, { triggerTurn: false });
 	}
 
 	onTaskStart(snapshot: SubagentSnapshot, toolCallId: string): void {
@@ -178,7 +204,7 @@ export class SubagentCoordinator {
 			this.usage.set(task.taskId, { taskId: task.taskId, model: snapshot.model || "unknown", delta: structuredClone(delta) });
 			this.flushUsage();
 		}
-		if (!task.lost && task.dispatchEntryId && !(snapshot.status === "idle" && snapshot.failureKind === "aborted")
+		if (!task.lost && task.dispatchEntryId && !isInterrupted(snapshot.status, snapshot.failureKind)
 			&& (snapshot.status === "idle" || snapshot.status === "completed" || snapshot.status === "failed")) {
 			const { taskId, childId, taskNumber, dispatchEntryId, toolCallId } = task;
 			const text = snapshot.status === "failed" ? snapshot.error || "Unknown failure" : snapshot.output || "(no output)";

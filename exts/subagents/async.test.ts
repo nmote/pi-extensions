@@ -168,6 +168,18 @@ try {
 	}));
 	console.log("  ok  JSON waits without polling, continues a finished sibling, and aborts");
 
+	await inSession("rpc", (_, number) => number === 1 ? [call("dispatch", "subagent", { task: "hang" })] : text("waiting"), async (session, requests) => {
+		await session.prompt("Delegate");
+		const count = requests.length;
+		await session.reload();
+		await session.reload();
+		assert.equal(requests.length, count);
+		await session.prompt("Check progress");
+		const notices = requests.at(-1)!.filter((message) => message.role === "user" && hasLine(message.content, "Interrupted subagent tasks:"));
+		assert.equal(notices.length, 1);
+	});
+	console.log("  ok  reload adds one interruption notice to the next prompt without waking the parent");
+
 	// Generic RPC permission dialogs let the fixture finish at a controlled instant without sleeps.
 	const dialogs: Array<(choice: string) => void> = [];
 	let releaseHold!: () => void;

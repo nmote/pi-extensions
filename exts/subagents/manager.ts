@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -26,6 +26,7 @@ import {
 } from "../shared/approval-guidance.ts";
 import type { ResolvedSubagentTask } from "./agents.ts";
 import { type PiInvocation, resolvePiInvocation, RpcProcess } from "./rpc.ts";
+import { needsRecovery } from "./status.ts";
 import type { PersistedSubagentRun } from "./state.ts";
 import { VibeRun, type EvaluateVibeCall, type VibeInvocation } from "./vibe.ts";
 import { resolveVibeAcpCommand } from "./acp.ts";
@@ -291,6 +292,7 @@ class SubagentRun {
 			this.activity.splice(0, this.activity.length, ...structuredClone(state.snapshot.activity));
 			if (this.status === "starting" || this.status === "running") {
 				this.status = "idle";
+				this.failureKind = "aborted";
 				this.taskEndedAt ??= this.updatedAt;
 				this.setPhase("interrupted; continue explicitly to recover");
 			}
@@ -322,7 +324,6 @@ class SubagentRun {
 	}
 
 	private recoveryBlockedReason(): string | undefined {
-		if (this.status !== "failed" && this.status !== "cancelled") return undefined;
 		if (this.failureKind === "protocol" || this.failureKind === "policy") {
 			return `Subagent ${this.id} failed with ${this.failureKind} and cannot be recovered`;
 		}
@@ -331,7 +332,7 @@ class SubagentRun {
 			return `Saved session for subagent ${this.id} is missing: ${this.sessionId}`;
 		}
 		try {
-			statSync(file);
+			accessSync(file, constants.R_OK);
 		} catch (e: any) {
 			if (e?.code === "ENOENT") return `Saved session for subagent ${this.id} is missing: ${this.sessionId}`;
 			return `Saved session for subagent ${this.id} is unreadable: ${file}`;
@@ -345,19 +346,19 @@ class SubagentRun {
 	}
 
 	isRecoverable(): boolean {
-		return (this.status === "failed" || this.status === "cancelled") && !this.recoveryBlockedReason();
+		return needsRecovery(this.status, this.failureKind) && !this.recoveryBlockedReason();
 	}
 
 	assertCanContinue(): void {
 		if (this.suspending || this.checkpoint || this.stopping) {
 			throw new Error(`Subagent ${this.id} cannot accept a task while ${this.status}${this.failureKind ? ` (${this.failureKind})` : ""}`);
 		}
-		if (this.status === "idle") return;
-		if (this.status === "failed" || this.status === "cancelled") {
+		if (needsRecovery(this.status, this.failureKind)) {
 			const blocked = this.recoveryBlockedReason();
 			if (blocked) throw new Error(`Subagent ${this.id} cannot accept a task while ${this.status}${this.failureKind ? ` (${this.failureKind})` : ""}: ${blocked}`);
 			return;
 		}
+		if (this.status === "idle") return;
 		throw new Error(`Subagent ${this.id} cannot accept a task while ${this.status}${this.failureKind ? ` (${this.failureKind})` : ""}`);
 	}
 
@@ -439,7 +440,7 @@ class SubagentRun {
 	continue(task: string, getAutoApproveMode: () => string, hooks: OperationHooks): Promise<SubagentSnapshot> {
 		this.assertCanContinue();
 		if (!task.trim()) throw new Error("Subagent task must not be blank");
-		const recovering = this.status === "failed" || this.status === "cancelled";
+		const recovering = needsRecovery(this.status, this.failureKind);
 		if (recovering) this.previousFailure = { kind: this.failureKind ?? (this.status === "cancelled" ? "aborted" : "process"), message: this.error ?? "Previous attempt interrupted" };
 		this.setStatus("running");
 		this.preparingTask = true;

@@ -218,6 +218,16 @@ try {
 		.map((row) => row.value).join() === "low,high");
 	await restored.shutdown();
 
+	const interrupted = manager();
+	const running = { ...saved[0]!.snapshot, status: "running" as const };
+	interrupted.restore([
+		{ ...saved[0]!, snapshot: running },
+		{ ...saved[0]!, snapshot: { ...running, id: "before-session" }, vibeSessionId: undefined },
+	]);
+	check("interrupted Vibe recovery requires a saved ACP session ID", interrupted.status(first.id)[0]?.recoverable === true
+		&& interrupted.status("before-session")[0]?.recoverable === false);
+	await interrupted.shutdown();
+
 	// Vibe maps model_stream_failed to an internal ACP error without structured details.
 	scenario([{ error: { code: -32603, message: "Private upstream error text (502)", data: null } }]);
 	const failing = manager();

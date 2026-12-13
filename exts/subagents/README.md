@@ -44,7 +44,7 @@ Aborting a parent run stops all active children, including tasks dispatched on e
 
 Shutdown, `/reload`, session switches, and history navigation (including `/tree`) stop work belonging to the departing history. Reusable children retain saved sessions under `<agent-dir>/subagents`. On restore, missed outcomes can wake the parent only in their original history. Recorded outcomes are not repeated, and cancelled or superseded questions are not revived.
 
-Interrupted tasks are never retried automatically. Failed or cancelled children with a usable saved session can recover through explicit `subagent_continue`; consider side effects before continuing. Recovery reopens the session with the current approval policy and notes the interruption. Explicitly loading a Vibe session may resume unfinished work. Status reports recovery eligibility and the saved session path. Protocol or approval-policy failures and missing or unreadable sessions cannot be recovered.
+Restoring a history adds one notice to the parent’s context for interrupted tasks, including continuation availability. It neither starts a turn nor retries work. Explicit cancellations are excluded. Failed or cancelled children with a usable saved session can recover through explicit `subagent_continue`; consider side effects before continuing. Recovery reopens the session with the current approval policy and notes the interruption. Explicitly loading a Vibe session may resume unfinished work. Status reports recovery eligibility and the saved session path. Protocol or approval-policy failures and missing or unreadable sessions cannot be recovered.
 
 ## Interactive display
 

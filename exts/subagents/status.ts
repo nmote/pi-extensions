@@ -1,4 +1,12 @@
-import type { SubagentSnapshot, SubagentStatus } from "./manager.ts";
+import type { FailureKind, SubagentSnapshot, SubagentStatus } from "./manager.ts";
+
+export function isInterrupted(status: SubagentStatus, kind?: FailureKind): boolean {
+	return status === "idle" && kind === "aborted";
+}
+
+export function needsRecovery(status: SubagentStatus, kind?: FailureKind): boolean {
+	return status === "failed" || status === "cancelled" || isInterrupted(status, kind);
+}
 
 const STATUS_ORDER: SubagentStatus[] = ["starting", "running", "idle", "completed", "failed", "cancelled"];
 const TERMINAL_STATUSES = new Set<SubagentStatus>(["idle", "completed", "failed", "cancelled"]);
