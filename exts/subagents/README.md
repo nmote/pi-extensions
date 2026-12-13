@@ -1,8 +1,18 @@
-# Subagents
+# Subagents and background jobs
 
 Delegates focused work to isolated Pi and Vibe children that retain context for follow-up tasks. A batch can mix backends. Partition write-capable tasks that share a worktree, and keep delegated files reserved until the task finishes or cancellation completes. Model calls may incur costs.
 
+## Background Bash
+
+Use `bash({ command: "npm test", run_in_background: true })` for independent work. Approval happens before launch. The tool returns a job ID immediately; the result arrives automatically with Pi's usual output limits. Use `bash_status({ id: "b1" })` to inspect partial output or omit `id` to list active and recent jobs. `bash_cancel({ id: "b1" })` stops a job without waking the agent. Don't poll for completion.
+
+The parent overrides Pi's stock `bash` tool. Avoid combining this with other Bash overrides. Managed children keep their own shell tools so jobs can't outlive an assignment.
+
+Bash jobs share subagent delivery and shutdown rules. Aborting stops running jobs, not their side effects. Restoring a history reports interruptions without rerunning commands. `bash_status` retains the 32 most recent finished jobs on that branch, including interrupted jobs marked cancelled.
+
 ## Slash commands
+
+- `/jobs` — Inspect active Bash jobs and subagents. `/jobs cancel <id|all>` stops running work and leaves idle children available.
 
 - `/subagents` — Show child status and named-agent discovery errors. `/subagents live` opens the full live view in the TUI. `/subagents cancel <id|all>` ends children.
 - `/subagent-models [routine|complex [clear|effort <level|clear>]]` — Show preferences, pick a model for a task tier, or clear that tier. Use `effort <level>` to set its thinking-level recommendation and `effort clear` to remove only that recommendation. Levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Set a model before setting effort; changing the model preserves effort. Unset tiers inherit the session model. The model picker includes a synthetic `vibe` entry that points the slot at the vibe backend.
@@ -49,9 +59,9 @@ Restoring a history adds one notice to the parent’s context for interrupted ta
 ## Interactive display
 
 - **Dispatch receipts** show which tasks were accepted. Expand with `Ctrl+O` for the full assignments.
-- **Live status** appears above the editor while tasks run. `Ctrl+Alt+S` toggles compact and detailed views. Use `/subagents live` to inspect tasks that don't fit. Elapsed time advances every second; costs and context update as the backend reports them. `30.0%/200k` means 30% of a 200k context window; `?` means unavailable.
-- **Outcome cards** stay in the transcript with final time, cost and tokens. `Ctrl+O` expands them for lifetime totals and recent activity.
-- **Footer** counts active and retained idle children, for example `[subagents: 1 active · 0 idle]`.
+- **Live status** appears above the editor while tasks run. `Ctrl+Alt+S` toggles compact and detailed views. Use `/jobs` to inspect tasks that don't fit or see recent Bash output. Elapsed time advances every second; costs and context update as the backend reports them. `30.0%/200k` means 30% of a 200k context window; `?` means unavailable.
+- **Outcome cards** show elapsed time and either Bash exit status or subagent usage. `Ctrl+O` expands captured output or child activity.
+- **Footer** counts active and retained idle children and running commands, for example `[subagents: 1 active · 0 idle] [bash: 2 running]`.
 
 ## Usage
 

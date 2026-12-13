@@ -24,7 +24,7 @@ extension's README lists its commands, agent tools, and usage requirements.
 | [session-memory](exts/session-memory/README.md) | Branch-aware session notes and todos |
 | [session-topic](exts/session-topic/README.md) | Automatic session titles and summaries |
 | [small-model](exts/small-model/README.md) | Shared background-model selection |
-| [subagents](exts/subagents/README.md) | Reusable, supervised Pi children |
+| [subagents](exts/subagents/README.md) | Supervised Pi and Vibe children, background Bash jobs, and `/jobs` |
 | [web](exts/web/README.md) | Anonymous public-page fetching |
 
 ## Install

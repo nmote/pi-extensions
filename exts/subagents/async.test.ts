@@ -133,16 +133,22 @@ try {
 	// The hanging sibling must not delay either result. Only real results may wake a one-shot wait.
 	const question = "Blocked: Which option, one or two?";
 	const followUpOutput = "done";
+	const bashOutput = "shell finished";
 	let oneShotWaiting = false;
 	let continued = false;
 	await inSession("json", (request, number) => {
-		if (number === 1) return [call("dispatch", "subagent", { tasks: [{ task: "hang" }, { task: "ask" }] })];
+		if (number === 1) return [
+			call("dispatch", "subagent", { tasks: [{ task: "hang" }, { task: "ask" }] }),
+			call("shell", "bash", { command: `echo '${bashOutput}'`, run_in_background: true }),
+		];
 		if (!continued && sees(request, question)) {
 			continued = true;
 			return [call("answer", "subagent_continue", { id: acknowledgedChild(request, 1), task: "Choose option two" })];
 		}
-		return text(continued && sees(request, followUpOutput) ? "follow-up received" : "waiting for results");
+		return text(continued && sees(request, followUpOutput) && sees(request, bashOutput) ? "follow-up received" : "waiting for results");
 	}, async (session, requests) => {
+		assert.ok(!session.getActiveToolNames().includes("bash"), "the override respects disabled built-ins");
+		session.setActiveToolsByName([...session.getActiveToolNames(), "bash"]);
 		let finished = false;
 		const prompt = session.prompt("Delegate both tasks").finally(() => { finished = true; });
 		void prompt.catch(() => {});
@@ -155,7 +161,7 @@ try {
 		await settled(prompt, "prompt after abort");
 		assert.equal(requests.length, count, "aborted child does not wake the supervisor");
 		const branch = session.sessionManager.getBranch();
-		for (const [toolCallId, output] of [["dispatch", question], ["answer", followUpOutput]] as const) {
+		for (const [toolCallId, output] of [["dispatch", question], ["answer", followUpOutput], ["shell", bashOutput]] as const) {
 			const ack = branch.findIndex((entry) => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === toolCallId);
 			const notifications = branch.flatMap((entry, index) =>
 				entry.type === "custom_message" && hasLine(entry.content, output) ? [index] : []);
@@ -168,15 +174,21 @@ try {
 	}));
 	console.log("  ok  JSON waits without polling, continues a finished sibling, and aborts");
 
-	await inSession("rpc", (_, number) => number === 1 ? [call("dispatch", "subagent", { task: "hang" })] : text("waiting"), async (session, requests) => {
+	await inSession("rpc", (_, number) => number === 1 ? [
+		call("dispatch", "subagent", { task: "hang" }),
+		call("shell", "bash", { command: "sleep 30", run_in_background: true }),
+	] : text("waiting"), async (session, requests) => {
+		session.setActiveToolsByName([...session.getActiveToolNames(), "bash"]);
 		await session.prompt("Delegate");
 		const count = requests.length;
 		await session.reload();
 		await session.reload();
 		assert.equal(requests.length, count);
 		await session.prompt("Check progress");
-		const notices = requests.at(-1)!.filter((message) => message.role === "user" && hasLine(message.content, "Interrupted subagent tasks:"));
-		assert.equal(notices.length, 1);
+		for (const heading of ["Interrupted subagent tasks:", "Interrupted Bash jobs:"]) {
+			const notices = requests.at(-1)!.filter((message) => message.role === "user" && hasLine(message.content, heading));
+			assert.equal(notices.length, 1, heading);
+		}
 	});
 	console.log("  ok  reload adds one interruption notice to the next prompt without waking the parent");
 

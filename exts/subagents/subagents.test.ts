@@ -14,6 +14,7 @@ import {
 	type ResolvedSubagentTask,
 } from "./agents.ts";
 import { formatSpawnCall, summarizePurpose } from "./purpose.ts";
+import { BASH_STATUS_KEY } from "../shared/footer-status.ts";
 import subagents from "./index.ts";
 import { SubagentManager, type SubagentManagerOptions, type SubagentSnapshot } from "./manager.ts";
 import { RpcProcess } from "./rpc.ts";
@@ -98,11 +99,13 @@ try {
 	process.env[SUBAGENT_TOKEN_ENV] = "test-token";
 	const handlers = new Map<string, any>();
 	const commands = new Map<string, any>();
+	const tools: string[] = [];
 	subagents({
 		on: (name: string, handler: any) => handlers.set(name, handler),
 		registerCommand: (name: string, command: any) => commands.set(name, command),
-		registerTool() {},
+		registerTool: (tool: { name: string }) => tools.push(tool.name),
 	} as unknown as ExtensionAPI);
+	check("managed children cannot dispatch background work", tools.length === 0 && !commands.has("jobs"));
 	const notices: string[] = [];
 	const ctx = { ...context({ notify: (message) => notices.push(message) }), mode: "rpc" };
 	const legacyEnv = { ...process.env };
@@ -176,6 +179,7 @@ try {
 	const register = (entries: any[] = []) => {
 		const usageEntries: UsageRecord[] = [];
 		const tools = new Map<string, any>();
+		const commands = new Map<string, any>();
 		const handlers = new Map<string, (...args: any[]) => any>();
 		let sessionCtx: ExtensionContext;
 		let stopped = false;
@@ -190,7 +194,9 @@ try {
 		let failPersistence = false;
 		const pi = {
 			registerTool(tool: any) { tools.set(tool.name, tool); },
-			registerCommand() {}, registerMessageRenderer() {}, registerShortcut() {},
+			registerCommand(name: string, command: any) { commands.set(name, command); },
+			registerMessageRenderer() {}, registerShortcut() {},
+			getSettings: () => ({}),
 			appendUsage(record: UsageRecord) {
 				usageEntries.push(record);
 				entries.push({ type: "usage", ...record });
@@ -216,7 +222,10 @@ try {
 		const beginSession = async (ctx: ExtensionContext) => {
 			sessionCtx = {
 				...ctx, isIdle: () => false, hasPendingMessages: () => false,
-				sessionManager: { getBranch: () => entries.slice(), getEntries: () => entries.slice() },
+				sessionManager: {
+					getBranch: () => entries.slice(), getEntries: () => entries.slice(),
+					getSessionId: () => "test", getSessionFile: () => undefined,
+				},
 			} as ExtensionContext;
 			await handlers.get("session_start")?.({ reason: "startup" }, sessionCtx);
 		};
@@ -263,7 +272,8 @@ try {
 		}
 		const runTask = async (...args: Parameters<typeof accept>) => complete(await accept(...args));
 		const treeEvent = (event: "session_before_tree" | "session_tree") => handlers.get(event)?.({}, sessionCtx);
-		return { tools, usageEntries, beginSession, shutdown, beginTurn, treeEvent, execute, status, cancel, waitForStatus, accept, complete, runTask,
+		const command = (name: string, args: string) => commands.get(name).handler(args, sessionCtx);
+		return { tools, usageEntries, beginSession, shutdown, beginTurn, treeEvent, execute, status, cancel, waitForStatus, accept, complete, runTask, command,
 			setMode: (mode: string) => { approvalMode = mode; }, setFastMode: (enabled: boolean) => { fastMode = enabled; }, failPersistence: () => { failPersistence = true; } };
 	};
 	try {
@@ -379,7 +389,15 @@ try {
 		check("continuation retains the question and finishes before the hanging sibling", answered.snapshots[0].id === blockedId
 			&& answerHistory[1].text === question && answerHistory[2].text === `Task: ${answerTask}`
 			&& (hanging.status === "starting" || hanging.status === "running"));
-		await rootRuntime.cancel(hangingId);
+		const shell = await rootRuntime.execute("bash", "shell", { command: "sleep 30", run_in_background: true });
+		const bashFooter = () => footer.filter(({ key }) => key === BASH_STATUS_KEY).at(-1)?.value;
+		const whileRunning = bashFooter();
+		await rootRuntime.command("jobs", "cancel all");
+		const bashId = shell.structuredContent.job_id;
+		const bashStatus = await rootRuntime.execute("bash_status", "shell-status", { id: bashId });
+		check("/jobs cancel all stops Bash and active children without dropping idle children", whileRunning === "[bash: 1 running]"
+			&& bashFooter() === undefined && bashStatus.content[0]?.text.startsWith(`${bashId} cancelled `)
+			&& (await rootRuntime.status(hangingId))[0]?.status === "cancelled" && (await rootRuntime.status(blockedId))[0]?.status === "idle");
 
 		const fastNotices: string[] = [];
 		const fastCtx = { ...ctx, ui: { ...ctx.ui, notify: (message: string) => fastNotices.push(message) } };

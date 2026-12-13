@@ -3,12 +3,21 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import type { BashJob, BashJobs } from "../background-bash/jobs.ts";
 import type { SubagentManager, SubagentSnapshot } from "./manager.ts";
 import {
-	formatActivity, formatContextUsage, formatCost, formatElapsedTime, formatExpandedMetadata, formatModel, formatResultHeading, progressText, statusIcon,
+	formatActivity, formatContextUsage, formatCost, formatDuration, formatElapsedTime, formatExpandedMetadata, formatModel, formatResultHeading, progressText, statusIcon,
 } from "./status.ts";
 
 const WIDGET_KEY = "subagents-live";
+
+type BackgroundTask = { run: SubagentSnapshot } | { job: BashJob; output: string[] };
+
+function latestOutput(job: BashJob): string[] {
+	const lines = stripTerminalSequences(job.output).split(/\r\n|\r|\n/).map(replaceControlCharacters);
+	while (lines.length && !lines.at(-1)!.trim()) lines.pop();
+	return lines.slice(-20);
+}
 
 function plain(text: string): string {
 	return replaceControlCharacters(stripTerminalSequences(text));
@@ -72,36 +81,76 @@ function expanded(run: SubagentSnapshot, width: number, theme: Theme, preview: b
 	return lines;
 }
 
+function jobTiming(job: BashJob, now: number): string {
+	const elapsed = formatDuration(now - job.startedAt);
+	return job.timeout ? `${elapsed} / ${formatDuration(job.timeout * 1_000)} timeout` : elapsed;
+}
+
+function compactJob(job: BashJob, output: string[], width: number, theme: Theme, now: number, summary: boolean): string[] {
+	const label = `◐ bash ${plain(job.id)}`;
+	const command = plain(job.command).replace(/\s+/g, " ").trim();
+	const timing = jobTiming(job, now);
+	const recent = output.at(-1)?.trim();
+	const clip = (text: string) => truncateToWidth(text, width, "…");
+	if (summary) return [theme.fg("accent", clip(`${label} · ${timing} — ${command}${recent ? ` · ${recent}` : ""}`))];
+	return [theme.fg("accent", clip(`${label} — ${command}`)), theme.fg("dim", clip(`  ${timing} · ${recent ?? "(no output yet)"}`))];
+}
+
+function expandedTask(task: BackgroundTask, width: number, theme: Theme, now: number, preview: boolean): string[] {
+	if ("run" in task) return expanded(task.run, width, theme, preview);
+	const { job, output } = task;
+	return [
+		...(preview ? compactJob(job, output, width, theme, now, false) : [
+			...wrapped(`bash (${job.id}) — running · ${jobTiming(job, now)}`, width).map((line) => theme.fg("accent", line)),
+			...wrapped(`  Command: ${job.command}`, width).map((line) => theme.fg("text", line)),
+		]),
+		...(!preview || output.length > 1 ? [theme.fg("dim", truncateToWidth("  Recent output", width, "…"))] : []),
+		...(preview ? output.slice(-4, -1) : output.length ? output : ["(none yet)"])
+			.flatMap((line) => wrapped(`  ${line}`, width).map((line) => theme.fg("dim", line))),
+	];
+}
+
 function renderWidget(
-	runs: SubagentSnapshot[], width: number, height: number, cwd: string, theme: Theme, isExpanded: boolean,
+	tasks: BackgroundTask[], width: number, height: number, cwd: string, theme: Theme, isExpanded: boolean,
 ): string[] {
-	if (width < 1 || height < 1 || !runs.length) return [];
+	if (width < 1 || height < 1 || !tasks.length) return [];
 	const budget = Math.max(1, Math.min(isExpanded ? 14 : 8, Math.floor(height * (isExpanded ? 0.4 : 0.3))));
-	const header = budget >= 3 ? [theme.fg("dim", "─ Subagents ".padEnd(width, "─").slice(0, width))] : [];
+	const header = budget >= 3 ? [theme.fg("dim", "─ Background tasks ".padEnd(width, "─").slice(0, width))] : [];
 	const maxRows = budget - header.length;
-	const ordered = runs.slice().sort((a, b) => Number(waiting(b)) - Number(waiting(a)));
+	const needsUser = (task: BackgroundTask) => "run" in task && waiting(task.run);
+	const ordered = tasks.slice().sort((a, b) => Number(needsUser(b)) - Number(needsUser(a)));
 	const hint = (hidden: number) => {
-		const full = hidden ? `${hidden} hidden · /subagents live` : "/subagents live · more details";
-		const short = hidden ? `+${hidden} /subagents live` : "/subagents live";
+		const full = hidden ? `${hidden} hidden · /jobs` : "/jobs · more details";
+		const short = hidden ? `+${hidden} /jobs` : "/jobs";
 		return theme.fg("dim", truncateToWidth(visibleWidth(full) <= width ? full : short, width, "…"));
 	};
 	const now = Date.now();
+	const renderTask = (task: BackgroundTask, summary: boolean) => "run" in task
+		? compact(task.run, width, cwd, theme, now, summary)
+		: compactJob(task.job, task.output, width, theme, now, summary);
 	if (isExpanded && maxRows > 1) {
-		const details = expanded(ordered[0]!, width, theme, true);
-		if (ordered.length === 1 && details.length <= maxRows) return [...header, ...details];
-		return [...header, ...details.slice(0, maxRows - 1), hint(ordered.length - 1)];
+		const [first, ...rest] = ordered;
+		const details = expandedTask(first!, width, theme, now, true);
+		if (details.length + rest.length <= maxRows) {
+			return [...header, ...details, ...rest.flatMap((task) => renderTask(task, true))];
+		}
+		const visible = Math.max(0, maxRows - details.length - 1);
+		return [
+			...header, ...details.slice(0, maxRows - 1),
+			...rest.slice(0, visible).flatMap((task) => renderTask(task, true)), hint(rest.length - visible),
+		];
 	}
-	const totalRows = ordered.reduce((sum, run) => sum + (run.cwd === cwd ? 2 : 3), 0);
-	if (totalRows <= maxRows) return [...header, ...ordered.flatMap((run) => compact(run, width, cwd, theme, now, false))];
+	const totalRows = ordered.reduce((sum, task) => sum + ("run" in task && task.run.cwd !== cwd ? 3 : 2), 0);
+	if (totalRows <= maxRows) return [...header, ...ordered.flatMap((task) => renderTask(task, false))];
 	const visible = ordered.length <= maxRows ? ordered.length : maxRows - 1;
-	const lines = ordered.slice(0, visible).flatMap((run) => compact(run, width, cwd, theme, now, true));
+	const lines = ordered.slice(0, visible).flatMap((task) => renderTask(task, true));
 	if (visible < ordered.length) lines.push(hint(ordered.length - visible));
 	return [...header, ...lines];
 }
 
 export class SubagentWidget {
 	private readonly cwd: string;
-	private runs: SubagentSnapshot[] = [];
+	private tasks: BackgroundTask[] = [];
 	private expanded = false;
 	private disposed = false;
 	private pending = false;
@@ -109,7 +158,11 @@ export class SubagentWidget {
 	private timer?: ReturnType<typeof setInterval>;
 	private inspector?: { close(): void; refresh(): void };
 
-	constructor(private readonly ctx: ExtensionContext, private readonly manager: SubagentManager) {
+	constructor(
+		private readonly ctx: ExtensionContext,
+		private readonly manager: SubagentManager,
+		private readonly jobs?: Pick<BashJobs, "status">,
+	) {
 		this.cwd = ctx.cwd;
 		if (ctx.mode === "tui") {
 			try { this.cwd = realpathSync(ctx.cwd); } catch { /* The session cwd can disappear. */ }
@@ -123,8 +176,13 @@ export class SubagentWidget {
 		queueMicrotask(() => {
 			this.pending = false;
 			if (this.disposed) return;
-			this.runs = this.manager.activeSnapshots();
-			if (this.runs.length === 0) {
+			this.tasks = this.manager.activeSnapshots().map((run) => ({ run }));
+			for (const job of this.jobs?.status() ?? []) {
+				if (job.status === "running") this.tasks.push({ job, output: latestOutput(job) });
+			}
+			const startedAt = (task: BackgroundTask) => ("run" in task ? task.run : task.job).startedAt;
+			this.tasks.sort((a, b) => startedAt(a) - startedAt(b));
+			if (this.tasks.length === 0) {
 				this.hide();
 			} else if (!this.requestWidgetRender) {
 				this.ctx.ui.setWidget(WIDGET_KEY, (tui) => {
@@ -136,7 +194,9 @@ export class SubagentWidget {
 							if (this.inspector) return [];
 							const height = tui.terminal.rows;
 							if (!cache || cache.width !== width || cache.height !== height) {
-								cache = { width, height, lines: renderWidget(this.runs, width, height, this.cwd, this.ctx.ui.theme, this.expanded) };
+								cache = { width, height, lines: renderWidget(
+									this.tasks, width, height, this.cwd, this.ctx.ui.theme, this.expanded,
+								) };
 							}
 							return cache.lines;
 						},
@@ -159,6 +219,10 @@ export class SubagentWidget {
 	}
 
 	private refresh(): void {
+		if (this.tasks.some((task) => "job" in task)) {
+			this.update();
+			return;
+		}
 		this.requestWidgetRender?.();
 		this.inspector?.refresh();
 	}
@@ -177,7 +241,7 @@ export class SubagentWidget {
 		this.disposed = true;
 		this.hide();
 		this.inspector?.close();
-		this.runs = [];
+		this.tasks = [];
 	}
 
 	async inspect(): Promise<void> {
@@ -188,7 +252,7 @@ export class SubagentWidget {
 			await this.ctx.ui.custom<void>((tui, _theme, keybindings, done) => {
 				let offset = 0;
 				let page = 1;
-				let cache: { width: number; rows: string[] } | undefined;
+				let cache: { width: number; title: string; rows: string[] } | undefined;
 				const invalidate = () => { cache = undefined; };
 				this.inspector = { close: () => done(), refresh: () => { invalidate(); tui.requestRender(); } };
 				this.requestWidgetRender?.();
@@ -196,11 +260,17 @@ export class SubagentWidget {
 					render: (width) => {
 						if (width < 1) return [];
 						const theme = this.ctx.ui.theme;
-						const title = this.runs.length ? `Live subagents · ${progressText(this.runs)}` : "No active subagents";
 						if (!cache || cache.width !== width) {
-							cache = { width, rows: this.runs.flatMap((run, index) => [...(index ? [""] : []), ...expanded(run, width, theme, false)]) };
+							const runs = this.tasks.flatMap((task) => "run" in task ? [task.run] : []);
+							const bash = this.tasks.length - runs.length;
+							const progress = [progressText(runs), bash ? `${bash} bash` : ""].filter(Boolean).join(" · ");
+							const now = Date.now();
+							cache = {
+								width, title: progress ? `Background tasks · ${progress}` : "No active background tasks",
+								rows: this.tasks.flatMap((task, index) => [...(index ? [""] : []), ...expandedTask(task, width, theme, now, false)]),
+							};
 						}
-						const { rows } = cache;
+						const { rows, title } = cache;
 						page = Math.max(1, Math.floor(tui.terminal.rows * 0.55) - 2);
 						offset = Math.max(0, Math.min(offset, rows.length - page));
 						const range = rows.length > page ? ` · ${offset + 1}–${offset + page}/${rows.length}` : "";

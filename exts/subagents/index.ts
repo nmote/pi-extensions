@@ -1,4 +1,5 @@
-import { SUBAGENTS_STATUS_KEY } from "../shared/footer-status.ts";
+import { BASH_STATUS_KEY, SUBAGENTS_STATUS_KEY } from "../shared/footer-status.ts";
+import { registerBashTools } from "../background-bash/tools.ts";
 import { realpathSync, writeSync } from "node:fs";
 import {
 	type AgentToolResult,
@@ -284,6 +285,13 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	let history: SubagentHistory | undefined;
 	let closing = false;
 	let parkedWake: ReturnType<typeof setImmediate> | undefined;
+	let activeBashJobs = 0;
+
+	function refreshBashStatus(ctx: ExtensionContext, active: number): void {
+		if (!ctx.hasUI || active === activeBashJobs) return;
+		activeBashJobs = active;
+		ctx.ui.setStatus(BASH_STATUS_KEY, active ? ctx.ui.theme.fg("dim", `[bash: ${active} running]`) : undefined);
+	}
 
 	function refreshStatus(ctx: ExtensionContext, active: number, snapshots: SubagentSnapshot[]): void {
 		if (!ctx.hasUI) return;
@@ -312,8 +320,12 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 				}
 			},
 		});
-		const coordinator = new SubagentCoordinator(pi, ctx, manager);
-		const widget = ctx.mode === "tui" ? new SubagentWidget(ctx, manager) : undefined;
+		const coordinator = new SubagentCoordinator(pi, ctx, manager, () => {
+			if (history?.manager !== manager || history.stopping) return;
+			widget?.update();
+			refreshBashStatus(ctx, coordinator.jobs.activeCount());
+		});
+		const widget = ctx.mode === "tui" ? new SubagentWidget(ctx, manager, coordinator.jobs) : undefined;
 		const next = { ctx, manager, coordinator, widget };
 		history = next;
 		coordinator.restore();
@@ -334,10 +346,14 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		if (current.stopping) return current.stopping;
 		current.widget?.dispose();
 		current.coordinator.beforeShutdown();
-		current.stopping = current.manager.shutdown().finally(() => {
+		current.stopping = Promise.allSettled([current.manager.shutdown(), current.coordinator.jobs.shutdown()]).then((results) => {
+			const failure = results.find((result) => result.status === "rejected");
+			if (failure) throw failure.reason;
+		}).finally(() => {
 			try { current.coordinator.afterShutdown(); }
 			finally {
 				if (history === current) history = undefined;
+				refreshBashStatus(current.ctx, 0);
 				refreshStatus(current.ctx, 0, []);
 			}
 		});
@@ -385,9 +401,13 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		const current = history;
 		if (!current) return;
 		current.coordinator.settled(event, ctx);
-		if (event.aborted && !current.stopping) await current.manager.cancelActive();
+		if (event.aborted && !current.stopping) {
+			await Promise.all([current.manager.cancelActive(), current.coordinator.jobs.cancel()]);
+		}
 	});
 	pi.on("message_end", (event, ctx) => history?.coordinator.messageEnd(event, ctx));
+
+	registerBashTools(pi, (ctx) => requireHistory(ctx).coordinator.jobs);
 
 	pi.registerTool({
 		name: "list_subagents",
@@ -508,7 +528,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	});
 
 	pi.registerShortcut(Key.ctrlAlt("s"), {
-		description: "Toggle compact or expanded live subagent status",
+		description: "Toggle compact or expanded live job status",
 		handler: async () => { history?.widget?.toggle(); },
 	});
 	pi.registerCommand("subagents", {
@@ -524,6 +544,28 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			}
 			const diagnostics = discovery.errors.length ? `\n\nNamed agent errors:\n${discovery.errors.join("\n")}` : "";
 			ctx.ui.notify(`${formatStatusResults(manager.status())}${diagnostics}`, discovery.errors.length ? "warning" : "info");
+		},
+	});
+
+	pi.registerCommand("jobs", {
+		description: "Inspect background jobs or cancel active work with /jobs cancel <id|all>",
+		handler: async (args, ctx) => {
+			const { coordinator: { jobs }, manager, widget } = requireHistory(ctx);
+			const [action, id, extra] = args.trim().split(/\s+/);
+			if (!action) {
+				if (widget) return widget.inspect();
+				ctx.ui.notify("The jobs inspector requires interactive mode.", "info");
+				return;
+			}
+			if (action !== "cancel" || !id || extra) {
+				ctx.ui.notify("usage: /jobs [cancel <id|all>]", "error");
+				return;
+			}
+			if (id === "all") await Promise.all([manager.cancelActive(), jobs.cancel()]);
+			else if (manager.activeSnapshots().some((run) => run.id === id)) await manager.cancel(id);
+			else if (jobs.status().some((job) => job.id === id && job.status === "running")) await jobs.cancel(id);
+			else return ctx.ui.notify(`No active job: ${id}`, "warning");
+			ctx.ui.notify(id === "all" ? "Stopped active jobs." : `Stopped ${id}.`, "info");
 		},
 	});
 

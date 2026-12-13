@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import type { BashJob } from "../background-bash/jobs.ts";
 import { emptyUsage, type SubagentManager, type SubagentSnapshot } from "./manager.ts";
 import { SubagentWidget } from "./widget.ts";
 
@@ -28,6 +29,7 @@ function harness(mode = "tui") {
 	let reads = 0;
 	let disposals = 0;
 	let runs: SubagentSnapshot[] = [];
+	let jobs: BashJob[] = [];
 	let component: Component | undefined;
 	let inspector: Component | undefined;
 	const tui = { terminal, requestRender: () => { renders++; } };
@@ -57,9 +59,10 @@ function harness(mode = "tui") {
 	} } as unknown as ExtensionContext;
 	const manager = { activeSnapshots: () => { reads++; return runs; } } as unknown as SubagentManager;
 	return {
-		widget: new SubagentWidget(ctx, manager), terminal,
+		widget: new SubagentWidget(ctx, manager, { status: () => jobs.map((job) => ({ ...job })) }), terminal,
 		counts: () => ({ installs, clears, renders, reads, disposals }),
 		setRuns: (...value: SubagentSnapshot[]) => { runs = value; },
+		setJobs: (...value: BashJob[]) => { jobs = value; },
 		render: (width: number) => component?.render(width) ?? [],
 		inspectRows: (width: number) => inspector!.render(width),
 		key: (data: string) => inspector!.handleInput!(data),
@@ -76,7 +79,7 @@ await test("active widget batches streamed updates, ticks elapsed time, and stop
 		await Promise.resolve();
 		assert.deepEqual(h.counts(), { installs: 1, clears: 0, renders: 0, reads: 1, disposals: 0 });
 		assert.deepEqual(h.render(160), [
-			"─ Subagents ".padEnd(160, "─"),
+			"─ Background tasks ".padEnd(160, "─"),
 			"◐ helper abc123 · task 2 · provider/model (high) — Review tests",
 			"  0s · $0.012 · 2.0%/100k · model thinking",
 		]);
@@ -147,7 +150,7 @@ await test("widget condenses whole runs before hiding them and prioritizes appro
 		assert.ok(narrow.every((line) => visibleWidth(line) <= 45));
 		assert.match(narrow[1]!, /^\x1b\[33m! waiting/);
 		assert.match(narrow[2]!, /^◐ agent-1/);
-		assert.equal(narrow[3]!, "3 hidden · /subagents live");
+		assert.equal(narrow[3]!, "3 hidden · /jobs");
 
 		h.terminal.rows = 52;
 		h.widget.toggle();
@@ -155,7 +158,7 @@ await test("widget condenses whole runs before hiding them and prioritizes appro
 		assert.match(expanded, /123 this task \/ 456 lifetime/);
 		assert.match(expanded, /Lifetime cost: \$0\.034/);
 		assert.match(expanded, /Recent: .*Approval arrived/);
-		assert.match(expanded, /4 hidden · \/subagents live/);
+		assert.match(expanded, /◐ agent-1/);
 	} finally { h.widget.dispose(); }
 });
 
@@ -177,7 +180,7 @@ await test("inspection hides the widget, pages through live details, and restore
 			h.key("pageDown");
 		}
 		const text = pages.join("\n");
-		assert.match(text, /Live subagents · 2 running/);
+		assert.match(text, /Background tasks · 2 running/);
 		assert.match(text, /Saved session: \/tmp\/saved-session/);
 		assert.match(text, /Read final file/);
 		assert.match(text, /helper \(second\)/);
@@ -185,10 +188,74 @@ await test("inspection hides the widget, pages through live details, and restore
 		h.setRuns(snapshot({ task: "New task" }));
 		h.widget.update();
 		await Promise.resolve();
-		assert.match(h.inspectRows(42).join("\n"), /Live subagents · 1 running/);
+		assert.match(h.inspectRows(42).join("\n"), /Background tasks · 1 running/);
 		assert.deepEqual(h.render(80), []);
 		h.key("cancel");
 		await inspected;
 		assert.match(h.render(80).join("\n"), /New task/);
+	} finally { h.widget.dispose(); }
+});
+
+await test("bash jobs share chronological rows, expansion, and the live budget with subagents", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 10_000 });
+	const h = harness();
+	try {
+		const job: BashJob = {
+			id: "build", command: "make\n\x1b[31mcheck\x1b[0m", startedAt: 1_000, timeout: 30,
+			status: "running", output: "first\r\x1b[2K\x1b[32m編集中\x1b[0m\n\x1b[2K\n",
+		};
+		h.setJobs(job, { ...job, id: "done", status: "completed" });
+		h.setRuns(snapshot({ startedAt: 2_000 }));
+		await Promise.resolve();
+		assert.deepEqual(h.render(100).slice(1, 4), [
+			"◐ bash build — make check",
+			"  9s / 30s timeout · 編集中",
+			"◐ helper abc123 · task 2 · provider/model (high) — Review tests",
+		]);
+		assert.equal(h.render(100).length, 5);
+
+		h.widget.toggle();
+		const expanded = h.render(100);
+		assert.deepEqual(expanded.slice(3, 5), ["  Recent output", "  first"]);
+		assert.match(expanded.at(-1)!, /^◐ abc123/);
+
+		h.terminal.rows = 14;
+		assert.equal(h.render(100).at(-1), "1 hidden · /jobs");
+	} finally { h.widget.dispose(); }
+});
+
+await test("the inspector pages through recent bash output, polls live output, and refreshes as a job finishes", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+	const h = harness();
+	h.terminal.rows = 14;
+	const job: BashJob = {
+		id: "build", command: "make check", startedAt: Date.now(), status: "running",
+		output: "\x1b[31mstarting\x1b[0m\n" + "testing\n".repeat(5) + "last\x07 line\n",
+	};
+	h.setJobs(job);
+	await Promise.resolve();
+	assert.ok(h.render(80).length);
+	const inspected = h.widget.inspect();
+	try {
+		assert.deepEqual(h.render(80), []);
+		const first = h.inspectRows(42);
+		assert.match(first.join("\n"), /Background tasks · 1 bash[\s\S]*Command: make check[\s\S]*Recent output[\s\S]*starting/);
+		assert.ok(first.every((row) => !row.includes("\x1b") && visibleWidth(row) <= 42));
+		h.key("pageDown");
+		assert.match(h.inspectRows(42).join("\n"), /last +line/);
+
+		job.output += "new output\n";
+		t.mock.timers.tick(1_000);
+		await Promise.resolve();
+		h.key("down");
+		assert.match(h.inspectRows(42).join("\n"), /new output/);
+
+		h.setJobs({ ...job, status: "completed" });
+		h.widget.update();
+		await Promise.resolve();
+		assert.match(h.inspectRows(42).join("\n"), /No active background tasks/);
+		h.key("cancel");
+		await inspected;
+		assert.deepEqual(h.render(80), []);
 	} finally { h.widget.dispose(); }
 });
