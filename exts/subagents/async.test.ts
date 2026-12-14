@@ -168,7 +168,7 @@ try {
 			assert.equal(notifications.length, 1, `one captured outcome for ${toolCallId}`);
 			assert.ok(ack >= 0 && notifications[0]! > ack, `outcome follows acknowledgment for ${toolCallId}`);
 		}
-		assert.deepEqual(subagentUsage(session), [18, 18]);
+		assert.deepEqual(subagentUsage(session), [18, 18, 18], "usage includes the question, follow-up, and aborted sibling");
 	}, (pi) => pi.on("turn_end", (event) => {
 		if (event.message.role === "assistant" && contentText(event.message.content) === "follow-up received") oneShotWaiting = true;
 	}));
