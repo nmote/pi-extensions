@@ -301,8 +301,9 @@ function processLine(line) {
 		return;
 	}
 	if (command.type === "abort") {
-		send({ id: command.id, type: "response", command: "abort", success: true });
+		// The parent may send SIGTERM as soon as it receives the acknowledgment.
 		finish("aborted");
+		send({ id: command.id, type: "response", command: "abort", success: true });
 		return;
 	}
 	send({ id: command.id, type: "response", command: command.type, success: false, error: "unsupported" });
