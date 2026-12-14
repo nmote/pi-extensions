@@ -6,7 +6,7 @@ import { backlogDir, BacklogStore, isItemId } from "../backlog/store.ts";
 const STATE = "autonomous";
 const NUDGE = "autonomy-nudge";
 const ESCAPE = "autonomy_escape";
-type State = { id: string; stopped?: string };
+type State = { id: string; armed?: true; stopped?: string };
 
 function nudge(id: string) {
 	return {
@@ -41,6 +41,7 @@ export default function autonomous(pi: ExtensionAPI) {
 
 	let state: State | undefined;
 	let startRequest = 0;
+	let userPrompt = false;
 	let outstanding = () => false;
 	const unsubscribe = pi.events.on("subagents:work-probe", (probe) => { outstanding = probe as () => boolean; });
 	pi.on("session_shutdown", () => {
@@ -49,8 +50,9 @@ export default function autonomous(pi: ExtensionAPI) {
 	});
 
 	function refresh(ctx: ExtensionContext) {
-		const active = state && !state.stopped ? state.id : undefined;
-		ctx.ui.setStatus(STATE, active ? `autonomous: ${active}` : undefined);
+		const active = state && !state.stopped && !state.armed;
+		const label = state?.armed ? "autonomy armed" : "autonomous";
+		ctx.ui.setStatus(STATE, state && !state.stopped ? `${label}: ${state.id}` : undefined);
 		const tools = pi.getActiveTools();
 		if (active && !tools.includes(ESCAPE)) pi.setActiveTools([...tools, ESCAPE]);
 		if (!active && tools.includes(ESCAPE)) pi.setActiveTools(tools.filter((name) => name !== ESCAPE));
@@ -77,11 +79,11 @@ export default function autonomous(pi: ExtensionAPI) {
 	pi.on("session_tree", (_, ctx) => restore(ctx, false));
 
 	pi.registerCommand("autonomous", {
-		description: "Start or resume autonomous work on a backlog item: /autonomous <id>",
+		description: "Arm autonomous work for your next prompt: /autonomous <id>",
 		async handler(args, ctx) {
 			const id = args.trim();
 			if (!isItemId(id)) {
-				const status = state ? `${state.id}: ${state.stopped ?? "active"}` : "inactive";
+				const status = state ? `${state.id}: ${state.stopped ?? (state.armed ? "armed" : "active")}` : "inactive";
 				return ctx.ui.notify(`Autonomy ${status}. Usage: /autonomous <id>`, "info");
 			}
 			if (!ctx.isIdle()) return ctx.ui.notify("Start autonomy when Pi is idle.", "warning");
@@ -90,10 +92,10 @@ export default function autonomous(pi: ExtensionAPI) {
 			if (request !== startRequest) return;
 			if (reason) return ctx.ui.notify(`Cannot start autonomy for ${id}: ${reason}`, "warning");
 			if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
-			state = { id };
+			state = { id, armed: true };
 			pi.appendEntry(STATE, state);
 			refresh(ctx);
-			pi.sendMessage(nudge(id), { triggerTurn: true });
+			ctx.ui.notify(`Autonomy armed for ${id}. Send your prompt to start.`, "info");
 		},
 	});
 	pi.registerCommand("pause", {
@@ -113,13 +115,25 @@ export default function autonomous(pi: ExtensionAPI) {
 	});
 
 	pi.on("input", (event, ctx) => {
-		if (event.source !== "extension") stop(ctx, "user input");
+		userPrompt = event.source !== "extension";
+		if (userPrompt && !state?.armed) stop(ctx, "user input");
+	});
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (!state?.armed || !userPrompt || event.messageType !== "user") return;
+		const armed = state;
+		const reason = await stopReason(armed.id);
+		if (state !== armed) return;
+		if (reason) return stop(ctx, reason);
+		state = { id: armed.id };
+		pi.appendEntry(STATE, state);
+		refresh(ctx);
+		return { message: nudge(state.id) };
 	});
 	pi.on("agent_settled", (event, ctx) => {
 		if (event.aborted) stop(ctx, "interrupted");
 	});
 	pi.on("agent_before_settle", async (event, ctx) => {
-		if (!state || state.stopped) return;
+		if (!state || state.stopped || state.armed) return;
 		if (event.outcome !== "completed") return stop(ctx, event.outcome);
 		const current = state;
 		const reason = await stopReason(current.id);

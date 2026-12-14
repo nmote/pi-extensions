@@ -145,7 +145,11 @@ try {
 		return text("Progress summary");
 	}, async (session, requests) => {
 		await session.prompt("/autonomous abc123");
-		await until(() => requests.length >= 3 && session.isIdle, "autonomy waiting on a child");
+		assert.ok(session.isIdle && requests.length === 0, "arming does not start a turn");
+		await session.reload();
+		await settled(session.prompt("Prioritize the tests"), "autonomy waiting on a child");
+		assert.ok(sees(requests[0]!, "Prioritize the tests"));
+		assert.ok(requests[0]!.some((m) => m.role === "user" && /abc123.*autonomy_escape/.test(contentText(m.content))));
 		assert.equal(requests.length, 3, "one nudge after a summary, none while waiting");
 		const nudges = session.sessionManager.getBranch().filter((entry) =>
 			entry.type === "custom_message" && entry.customType === "autonomy-nudge" && entry.display);
@@ -158,12 +162,12 @@ try {
 		await session.reload();
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 		await session.prompt("/autonomous abc123");
-		await until(() => requests.length >= 5 && session.isIdle, "escape and final explanation");
+		await settled(session.prompt("Resume"), "escape and final explanation");
 		assert.equal(requests.length, 5);
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 		completing = true;
 		await session.prompt("/autonomous abc123");
-		await until(() => requests.length >= 6 && session.isIdle, "completed objective");
+		await settled(session.prompt("Finish"), "completed objective");
 		assert.equal(requests.length, 6);
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 	}, (pi) => {
