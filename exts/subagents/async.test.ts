@@ -54,7 +54,7 @@ async function settled(promise: Promise<unknown>, what: string): Promise<void> {
 
 async function inSession(
 	mode: "rpc" | "json",
-	respond: (request: Request, number: number) => Reply,
+	respond: (request: Request, number: number) => Reply | Error,
 	run: (session: AgentSession, requests: Request[]) => Promise<void>,
 	extra?: (pi: ExtensionAPI) => void,
 	select?: () => Promise<string | undefined>,
@@ -74,7 +74,8 @@ async function inSession(
 				streamSimple(model, { messages }) {
 					const request = structuredClone(messages);
 					requests.push(request);
-					const content = respond(request, requests.length);
+					const reply = respond(request, requests.length);
+					const content = reply instanceof Error ? [] : reply;
 					const stopReason = content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
 					const message: AssistantMessage = {
 						role: "assistant", provider: model.provider, model: model.id, api: model.api,
@@ -83,7 +84,12 @@ async function inSession(
 							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 					};
 					const stream = createAssistantMessageEventStream();
-					stream.push({ type: "done", reason: stopReason, message });
+					if (reply instanceof Error) {
+						stream.push({ type: "error", reason: "error",
+							error: { ...message, stopReason: "error", errorMessage: reply.message } });
+					} else {
+						stream.push({ type: "done", reason: stopReason, message });
+					}
 					stream.end();
 					return stream;
 				},
@@ -138,6 +144,31 @@ try {
 		id: "abc123", title: "Test", status, repos: [root], created: "today", updated: "today", body: "",
 	}));
 	await objective("approved");
+	for (const reason of ["error", "interrupted"]) {
+		await inSession("rpc", (_, number) => {
+			if (number === 2 && reason === "error") return new Error("Monthly usage limit reached");
+			return text("Progress summary");
+		}, async (session, requests) => {
+			await session.prompt("/autonomous abc123");
+			await settled(session.prompt("Start"), `autonomy stop: ${reason}`);
+			assert.equal(requests.length, 2, "no further request after the interrupted continuation");
+			const last = session.sessionManager.getBranch().reverse().find((entry) =>
+				entry.type === "custom" && entry.customType === "autonomous");
+			assert.ok(last?.type === "custom");
+			assert.deepEqual(last.data, { id: "abc123", stopped: reason });
+			assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+		}, (pi) => {
+			autonomous(pi);
+			let turns = 0;
+			pi.on("turn_end", (_, ctx) => {
+				turns++;
+				// Bound the loop even if autonomy incorrectly nudges again.
+				if (turns > 2 || (turns === 2 && reason === "interrupted")) ctx.abort();
+			});
+		});
+	}
+	console.log("  ok  autonomy stops on a terminal usage limit or abort during a continuation");
+
 	let completing = false;
 	await inSession("rpc", (_, number) => {
 		if (number === 2) return [call("dispatch", "subagent", { task: "hang" })];
