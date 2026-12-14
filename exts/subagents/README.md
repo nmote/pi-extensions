@@ -63,7 +63,7 @@ Restoring a history adds one notice to the parent’s context for interrupted ta
 
 ## Usage
 
-Pi 1.9.1 records reported subagent usage independently of outcome delivery, including on failure, cancellation, and orderly shutdown. `/session` breaks it out per assigned model (`subagent/<provider>/<model>`), separate from the main session; `subagent_status` shows latest-task and lifetime totals. Under orderly operation, each reported delta is counted once across session branches, even if the child is pruned. Recording failures are reported and pending usage is retried. Tool acknowledgments and status snapshots carry no child usage.
+Pi records reported subagent usage independently of outcome delivery, including on failure, cancellation, and orderly shutdown. `/session` breaks it out per assigned model (`subagent/<provider>/<model>`), separate from the main session; `subagent_status` shows latest-task and lifetime totals. Under orderly operation, each reported delta is counted once across session branches, even if the child is pruned. Recording failures are reported and pending usage is retried. Tool acknowledgments and status snapshots carry no child usage.
 
 `<agent-dir>` defaults to `~/.pi/agent`; `PI_CODING_AGENT_DIR` overrides it.
 
