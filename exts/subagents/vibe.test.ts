@@ -38,7 +38,12 @@ const originalEnv = Object.fromEntries(Object.keys(env).map((key) => [key, proce
 Object.assign(process.env, env);
 const inheritedSkills = process.env.VIBE_SKILL_PATHS;
 delete process.env.VIBE_SKILL_PATHS;
-writeFileSync(join(cwd, "settings.json"), JSON.stringify({ skills: ["shared"] }));
+writeFileSync(join(cwd, "settings.json"), JSON.stringify({ skills: ["shared", "filtered", "standalone.md"] }));
+for (const root of ["shared", "filtered"]) {
+	mkdirSync(join(cwd, root, "review"), { recursive: true });
+	writeFileSync(join(cwd, root, "review/SKILL.md"), "---\nname: review\ndescription: Review changes\n---\nReview\n");
+}
+writeFileSync(join(cwd, "filtered/.ignore"), "review/\n");
 const managers: SubagentManager[] = [];
 const ctx = { hasUI: false } as ExtensionContext;
 function manager(onApprovalRequest?: SubagentManagerOptions["onApprovalRequest"], onEvaluateCall?: SubagentManagerOptions["onEvaluateCall"], onStat?: SubagentManagerOptions["onStat"]): SubagentManager {
@@ -192,7 +197,7 @@ try {
 		&& approve.consumeUsage([first.id]).totalTokens === 12 && approve.consumeUsage([first.id]).totalTokens === 0);
 
 	const childEnv = rows().find((row) => row.env)?.env;
-	check("Vibe receives Pi's global skill roots relative to the agent directory",
+	check("Vibe receives only global directories without ignored skills",
 		childEnv?.VIBE_SKILL_PATHS === JSON.stringify([join(cwd, "shared")]));
 	check("managed Vibe disables wire logging and strips PI_SESSION_*", childEnv?.VIBE_ACP_LOGGING_ENABLED === "0" && childEnv?.PI_SESSION_CUSTOM === null);
 	preferences = { routine: { ...routine, model: otherAlias, thinkingLevel: "medium" } };

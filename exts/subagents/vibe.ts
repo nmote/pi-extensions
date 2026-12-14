@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
-import { getAgentDir, SettingsManager, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { join, resolve } from "node:path";
+import { getAgentDir, loadSkillsFromDir, SettingsManager, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { appendAgentConfig, loadAgentConfig } from "../agent-config/index.ts";
 import { agentConfigPaths } from "../agent-config/config.ts";
 import { loadConfig } from "../auto-approve/config.ts";
@@ -55,6 +56,19 @@ export function supervisorToolPermissionEnv(): Record<string, string> {
 	return { [`VIBE_TOOLS__${tool}__PERMISSION`]: "always" };
 }
 
+// Vibe scans every immediate child, including ones Pi ignores.
+function isSharedSkillRoot(dir: string): boolean {
+	try {
+		const files = readdirSync(dir).map((name) => join(dir, name, "SKILL.md")).filter((file) => existsSync(file));
+		if (!files.length) return false;
+		const { skills } = loadSkillsFromDir({ dir, source: "user" });
+		const visible = new Set(skills.map((skill) => skill.filePath));
+		return files.every((file) => visible.has(file));
+	} catch {
+		return false;
+	}
+}
+
 function vibeEnvironment(id: string, token: string, cwd: string): NodeJS.ProcessEnv {
 	const env = createChildEnvironment(id, token, cwd);
 	// Vibe treats extra roots as global. Never promote project settings or drop Pi exclusions.
@@ -62,8 +76,9 @@ function vibeEnvironment(id: string, token: string, cwd: string): NodeJS.Process
 		const dir = getAgentDir();
 		const { skills } = SettingsManager.create(cwd, dir, { projectTrusted: false }).getGlobalSettings();
 		if (skills?.length && skills.every((path) => path && !/^[!+-]|[*?]/.test(path))) {
-			env.VIBE_SKILL_PATHS = JSON.stringify(skills.map((path) =>
-				path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : resolve(dir, path)));
+			const roots = skills.map((path) => path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : resolve(dir, path));
+			const shared = roots.filter(isSharedSkillRoot);
+			if (shared.length) env.VIBE_SKILL_PATHS = JSON.stringify(shared);
 		}
 	}
 	for (const key of Object.keys(env)) if (key.startsWith("VIBE_ACP_LOG")) delete env[key];
