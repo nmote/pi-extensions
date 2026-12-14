@@ -10,6 +10,8 @@ session.appendMessage({ role: "user", content: "Abandoned branch", timestamp: 0 
 session.branch(root);
 session.appendCompaction("Hidden summary", root, 1000);
 session.appendCustomMessageEntry("notice", "Hidden notice", true);
+session.appendCustomMessageEntry("autonomy-nudge", "Hidden nudge", false);
+session.appendCustomMessageEntry("autonomy-nudge", "Continue authorized work", true);
 session.appendMessage({ role: "assistant", content: [
 	{ type: "thinking", thinking: "Hidden reasoning" },
 	{ type: "text", text: "Progress commentary" },
@@ -24,6 +26,7 @@ session.appendMessage({ role: "assistant", content: [{ type: "text", text: "Fina
 const before = JSON.stringify(session.getEntries());
 assert.deepEqual(conversationSnapshot(session.getBranch()), [
 	{ role: "user", text: "Original question" },
+	{ role: "nudge", text: "Continue authorized work" },
 	{ role: "assistant", text: "Progress commentary" },
 	{ role: "user", text: "Image question\n\n[Image attachment]" },
 	{ role: "assistant", text: "Final answer" },
@@ -98,6 +101,7 @@ try {
 	assert.match(writes, /Snapshot line 79/);
 	assert(tui.captureRenderState().previousLines.length > terminal.rows);
 	assert(!writes.includes("\x1b[?1049h"), "reader must not enter the alternate screen");
+	assert.match(writes, /Autonomy nudge/);
 	assert.match(writes, /Progress commentary/);
 	assert(writes.includes("\x1b[44m"), "user messages have a background");
 	assert(writes.includes("\x1b[45m"), "assistant messages have a distinct background");

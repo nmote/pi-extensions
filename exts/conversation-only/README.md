@@ -10,9 +10,10 @@ These keys close the reader rather than interrupting Pi. Approval dialogs
 temporarily replace the reader; answering them restores the frozen snapshot.
 New messages appear only after reopening.
 
-The snapshot includes user and assistant text from the active branch, including
-history before compaction. It omits thinking, tool calls/results, summaries, and
-extension notices. User images appear as `[Image attachment]` placeholders.
+The snapshot includes user and assistant text and visible autonomy nudges from
+the active branch, including history before compaction. It omits thinking, tool
+calls/results, summaries, and other extension notices. User images appear as
+`[Image attachment]` placeholders.
 
 This appends a separate view below the normal transcript; it does not filter the
 original transcript. Reopening builds a fresh snapshot. Closing rebuilds terminal

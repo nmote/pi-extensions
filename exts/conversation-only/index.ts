@@ -4,9 +4,15 @@ import { Box, Container, Key, Markdown, matchesKey, Spacer, Text } from "@earend
 
 const shortcut = Key.ctrlAlt("o");
 
-export function conversationSnapshot(entries: SessionEntry[]): Array<{ role: "user" | "assistant"; text: string }> {
-	const messages: Array<{ role: "user" | "assistant"; text: string }> = [];
+const labels = { user: "You", assistant: "Assistant", nudge: "Autonomy nudge" };
+
+export function conversationSnapshot(entries: SessionEntry[]) {
+	const messages: Array<{ role: keyof typeof labels; text: string }> = [];
 	for (const entry of entries) {
+		if (entry.type === "custom_message" && entry.customType === "autonomy-nudge" && entry.display && typeof entry.content === "string") {
+			messages.push({ role: "nudge", text: entry.content });
+			continue;
+		}
 		if (entry.type !== "message") continue;
 		const message = entry.message;
 		if (message.role !== "user" && message.role !== "assistant") continue;
@@ -48,7 +54,7 @@ export default function (pi: ExtensionAPI) {
 				for (const message of messages) {
 					content.addChild(new Spacer(1));
 					const box = new Box(1, 1, (text) => theme.bg(message.role === "user" ? "userMessageBg" : "customMessageBg", text));
-					box.addChild(new Text(theme.bold(message.role === "user" ? "You" : "Assistant"), 0, 0));
+					box.addChild(new Text(theme.bold(labels[message.role]), 0, 0));
 					box.addChild(new Markdown(message.text, 0, 0, getMarkdownTheme()));
 					content.addChild(box);
 				}
