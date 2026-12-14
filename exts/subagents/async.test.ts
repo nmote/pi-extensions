@@ -147,6 +147,9 @@ try {
 		await session.prompt("/autonomous abc123");
 		await until(() => requests.length >= 3 && session.isIdle, "autonomy waiting on a child");
 		assert.equal(requests.length, 3, "one nudge after a summary, none while waiting");
+		const nudges = session.sessionManager.getBranch().filter((entry) =>
+			entry.type === "custom_message" && entry.customType === "autonomy-nudge" && entry.display);
+		assert.equal(nudges.length, 2, "kickoff and continuation are visible in the transcript");
 		const nudge = requests[1]!.at(-1);
 		assert.ok(nudge?.role === "user");
 		assert.match(contentText(nudge.content), /abc123.*autonomy_escape/);

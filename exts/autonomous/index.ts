@@ -1,16 +1,19 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { backlogDir, BacklogStore, isItemId } from "../backlog/store.ts";
 
 const STATE = "autonomous";
+const NUDGE = "autonomy-nudge";
 const ESCAPE = "autonomy_escape";
 type State = { id: string; stopped?: string };
 
 function nudge(id: string) {
 	return {
-		customType: "autonomy-nudge",
+		customType: NUDGE,
+		details: { id },
 		content: `Autonomous mode is active for backlog item ${id}. Read the item and continue authorized work until it is done. This grants no additional approvals. A progress summary is not a stopping point. If blocked, pursue other authorized work on the objective. Only if none can proceed, use autonomy_escape and explain the blocker.`,
-		display: false,
+		display: true,
 	};
 }
 
@@ -26,6 +29,16 @@ async function stopReason(id: string): Promise<string | undefined> {
 }
 
 export default function autonomous(pi: ExtensionAPI) {
+	pi.registerMessageRenderer<{ id: string }>(NUDGE, (message, { expanded, outputPad, keyHint }, theme) => {
+		const id = message.details?.id;
+		if (!isItemId(id) || typeof message.content !== "string") return undefined;
+		const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
+		const hint = expanded ? "" : ` ${keyHint("app.tools.expand", "to expand")}`;
+		box.addChild(new Text(theme.bold(`Autonomy nudge · ${id}`) + hint, 0, 0));
+		if (expanded) box.addChild(new Text(theme.fg("customMessageText", message.content), 0, 0));
+		return box;
+	});
+
 	let state: State | undefined;
 	let startRequest = 0;
 	let outstanding = () => false;
