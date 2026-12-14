@@ -52,6 +52,7 @@ import {
 	isThinkingLevel,
 	loadSubagentModels,
 	saveSubagentEffort,
+	SLOT_GUIDANCE,
 	THINKING_LEVELS,
 	pickSubagentModel,
 	type SubagentModelsConfig,
@@ -83,7 +84,7 @@ const MAX_PARALLEL_TASKS = 8;
 
 const TaskFields = {
 	task: Type.String({ minLength: 1, description: "Specific task to delegate" }),
-	slot: Type.Optional(Type.Union([Type.Literal("routine"), Type.Literal("complex")], { description: "Use saved preferences for this slot" })),
+	slot: Type.Optional(Type.Union([Type.Literal("execution"), Type.Literal("judgment")], { description: "Execution for verifiable work with clear criteria; judgment for ambiguity, risks, or tradeoffs" })),
 	cwd: Type.Optional(Type.String({ description: "Working directory; relative paths resolve from the parent cwd; paths outside its directory tree require user approval" })),
 	model: Type.Optional(Type.String({ description: "Model as provider/id or an unambiguous model pattern" })),
 	thinkingLevel: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string", description: "Subagent thinking level" })),
@@ -405,7 +406,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		pi.registerTool({
 			name: "subagent",
 			label: "Subagent",
-			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution; final results and failures arrive automatically. Each task may select its cwd, model, thinking level, and routine or complex slot. Use vibe/<alias> for Mistral Vibe. Successful children remain idle with their context. ${policy.text}`,
+			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution; final results and failures arrive automatically. Each task may select its cwd, model, thinking level, and model slot. Use vibe/<alias> for Mistral Vibe. Successful children remain idle with their context. ${policy.text}`,
 			promptSnippet: "Delegate substantial, focused work to isolated supervised agents",
 			promptGuidelines: [
 				"Use subagent only when independent investigation has clear value over startup and context-transfer cost. Work directly on trivial, mechanical, narrowly scoped, or directly verifiable tasks.",
@@ -533,25 +534,26 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	});
 
 	pi.registerCommand("subagent-models", {
-		description: "Show or set preferred subagent models and effort for routine and complex tasks",
+		description: "Show or set preferred subagent models and effort for execution and judgment",
 		handler: async (args, ctx) => {
 			const [slotRaw, action, level, ...extra] = (args ?? "").trim().split(/\s+/);
-			const usage = "usage: /subagent-models [routine|complex [clear|effort <level|clear>]]";
+			const usage = "usage: /subagent-models [execution|judgment [clear|effort <level|clear>]]";
 			if (!slotRaw) {
 				const config = loadSubagentModels();
-				const routine = config.routine ? formatModelRef(config.routine) : "not set (session model)";
-				const complex = config.complex ? formatModelRef(config.complex) : "not set (session model)";
+				const execution = config.execution ? formatModelRef(config.execution) : "not set (session model)";
+				const judgment = config.judgment ? formatModelRef(config.judgment) : "not set (session model)";
 				ctx.ui.notify(
 					[
-						`Routine subagent model: ${routine}`,
-						`Complex subagent model: ${complex}`,
-						"Use /subagent-models <tier> to pick a model, <tier> clear to unset, or <tier> effort <level|clear> to set or clear effort.",
+						`Execution subagent model: ${execution}`,
+						`Judgment subagent model: ${judgment}`,
+						SLOT_GUIDANCE,
+						"Use /subagent-models <slot> to pick a model, <slot> clear to unset, or <slot> effort <level|clear> to set or clear effort.",
 					].join("\n"),
 					"info",
 				);
 				return;
 			}
-			if ((slotRaw !== "routine" && slotRaw !== "complex") || extra.length > 0 || (action !== "effort" && level !== undefined)) {
+			if ((slotRaw !== "execution" && slotRaw !== "judgment") || extra.length > 0 || (action !== "effort" && level !== undefined)) {
 				ctx.ui.notify(usage, "error");
 				return;
 			}

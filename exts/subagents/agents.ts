@@ -44,12 +44,16 @@ Work autonomously when the answer follows from the task or repository. If you ar
 ${SUPERVISION_OUTRO}`;
 }
 
-export function upgradeSubagentTask(task: ResolvedSubagentTask): ResolvedSubagentTask {
+type SavedTask = Omit<ResolvedSubagentTask, "slot"> & { slot?: SubagentModelSlot | "routine" | "complex" };
+
+export function upgradeSubagentTask(task: SavedTask): ResolvedSubagentTask {
 	const [intro, instructions, outro, ...body] = task.systemPrompt.split("\n\n");
 	const legacyPrompt = intro === SUPERVISION_INTRO && outro === SUPERVISION_OUTRO && instructions.includes("Use ask_supervisor");
+	const { slot, ...rest } = task;
 	const tools = task.tools;
 	return {
-		...task,
+		...rest,
+		...(slot && { slot: slot === "routine" ? "execution" : slot === "complex" ? "judgment" : slot }),
 		...(legacyPrompt ? { systemPrompt: [supervisionPrompt(task.backend), ...body].join("\n\n") } : {}),
 		...(tools?.includes("ask_supervisor") ? { tools: tools.filter((tool) => tool !== "ask_supervisor") } : {}),
 	};

@@ -15,7 +15,7 @@ Bash jobs share subagent delivery and shutdown rules. Aborting stops running job
 - `/jobs` — Inspect active Bash jobs and subagents. `/jobs cancel <id|all>` stops running work and leaves idle children available.
 
 - `/subagents` — Show child status. `/subagents live` opens the full live view in the TUI. `/subagents cancel <id|all>` ends children.
-- `/subagent-models [routine|complex [clear|effort <level|clear>]]` — Show preferences, pick a model for a task tier, or clear that tier. Use `effort <level>` to set its thinking-level recommendation and `effort clear` to remove only that recommendation. Levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Set a model before setting effort; changing the model preserves effort. Unset tiers inherit the session model.
+- `/subagent-models [execution|judgment [clear|effort <level|clear>]]` — Show preferences, pick a model for a slot, or clear that slot. Use `effort <level>` to set its thinking-level recommendation and `effort clear` to remove only that recommendation. Levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Set a model before setting effort; changing the model preserves effort. Unset slots inherit the session model.
 - `/_subagent-task` — Internal child-only approval-policy update; not for manual use.
 - `/_subagent-handshake` — Internal child-only protocol check; not for manual use.
 - `/_subagent-fast` — Internal child-only Fast preference update provided by [fast-mode](../fast-mode/README.md); not for manual use.
@@ -28,6 +28,8 @@ Bash jobs share subagent delivery and shutdown rules. Aborting stops running job
 - `subagent_cancel` — Stop a child and wait for cleanup, or omit the ID to stop all live children. Cancellation dismisses pending dialogs in the TUI and does not send a second failure notification. Pi's RPC protocol cannot close a client's dialog; cancellation releases the server queue and ignores late replies.
 
 Dispatch tools validate the request and return accepted child IDs, task numbers, and statuses without waiting for child model work. Acceptance is not success: pre-dispatch errors are tool errors, while later startup or execution failures arrive as outcomes. Tool approval and session guidance still route through the parent after dispatch.
+
+Choose by what the child must decide, not task size. Use `execution` for well-specified work you can verify, such as applying a refactor across many files. Use `judgment` to identify risks, weigh tradeoffs, or resolve ambiguity, even in a one-line change.
 
 Model and effort preferences are saved in `<agent-dir>/extensions/subagent-models.json`. Model precedence: explicit `model`, selected `slot`, session model. An explicit model bypasses slot effort. `thinkingLevel` overrides any saved effort.
 

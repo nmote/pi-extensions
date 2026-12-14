@@ -1,5 +1,5 @@
 /**
- * Preferred subagent models for routine and complex tasks.
+ * Preferred subagent models for execution and judgment.
  *
  * The choice lives at ~/.pi/agent/extensions/subagent-models.json and is
  * managed by /subagent-models.
@@ -19,7 +19,9 @@ export function isThinkingLevel(value: unknown): value is ThinkingLevel {
 	return THINKING_LEVELS.some((level) => level === value);
 }
 
-export type SubagentModelSlot = "routine" | "complex";
+export type SubagentModelSlot = "execution" | "judgment";
+
+export const SLOT_GUIDANCE = "Choose by the decision required, not task size. Use execution for well-specified work you can independently verify (including large refactors or factual investigation). Use judgment to uncover risks, weigh tradeoffs, or decide under uncertainty (even for a small change).";
 
 export interface SubagentModelRef {
 	provider: string;
@@ -27,10 +29,7 @@ export interface SubagentModelRef {
 	thinkingLevel?: ThinkingLevel;
 }
 
-export interface SubagentModelsConfig {
-	routine?: SubagentModelRef;
-	complex?: SubagentModelRef;
-}
+export type SubagentModelsConfig = Partial<Record<SubagentModelSlot, SubagentModelRef>>;
 
 export function configPath(): string {
 	return join(getAgentDir(), "extensions", "subagent-models.json");
@@ -65,8 +64,8 @@ export function loadSubagentModels(path = configPath()): SubagentModelsConfig {
 	const raw = readConfig(path);
 	if (!raw) return {};
 	return {
-		routine: parseRef(raw.routine),
-		complex: parseRef(raw.complex),
+		execution: parseRef(raw.execution ?? raw.routine),
+		judgment: parseRef(raw.judgment ?? raw.complex),
 	};
 }
 
@@ -118,15 +117,10 @@ export interface SubagentModelPolicy {
 
 /** Build advisory model guidance from the saved preferences. */
 export function describeSubagentModelPolicy(config: SubagentModelsConfig): SubagentModelPolicy {
-	const routine = config.routine ? formatModelRef(config.routine) : "the session model";
-	const complex = config.complex ? formatModelRef(config.complex) : "the session model (omit model)";
-	const guidance = "Pass the matching slot to use its saved model and effort. Honor an explicit user request for a model or thinking level first.";
-	return {
-		text: `Preferred subagent models (advisory, not binding): routine tasks -> ${routine}; complex tasks -> ${complex}. ${guidance}`,
-		guidelines: [
-			`Prefer the user's subagent model preferences when they fit: routine tasks -> ${routine}, complex tasks -> ${complex}. ${guidance}`,
-		],
-	};
+	const execution = config.execution ? formatModelRef(config.execution) : "the session model";
+	const judgment = config.judgment ? formatModelRef(config.judgment) : "the session model";
+	const text = `Preferred subagent models: execution -> ${execution}; judgment -> ${judgment}. Pass the slot to use its saved model and effort. Honor an explicit user request for a model or thinking level first.`;
+	return { text, guidelines: [text, SLOT_GUIDANCE] };
 }
 
 /** Show the shared picker for one slot and persist the choice. Returns the chosen model. */

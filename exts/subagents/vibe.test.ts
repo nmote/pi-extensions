@@ -28,8 +28,8 @@ const invocation = { command: process.execPath, args: [fileURLToPath(new URL("./
 const alias = "mistral-large-4-0";
 const otherAlias = "mistral-medium-latest";
 const model = `vibe/${alias}`;
-const routine = { provider: "vibe", model: alias, thinkingLevel: "minimal" } as const;
-let preferences: SubagentModelsConfig = { routine };
+const execution = { provider: "vibe", model: alias, thinkingLevel: "minimal" } as const;
+let preferences: SubagentModelsConfig = { execution };
 const env = {
 	FAKE_ACP_SCENARIO: scenarioPath, FAKE_ACP_LOG: logPath, PI_CODING_AGENT_DIR: cwd,
 	VIBE_ACP_LOGGING_ENABLED: "1", PI_SESSION_CUSTOM: "parent-only",
@@ -52,7 +52,7 @@ function manager(onApprovalRequest?: SubagentManagerOptions["onApprovalRequest"]
 	return result;
 }
 const task = (input?: Partial<SubagentTaskInput>, mode = "manual") => resolveSubagentTask({
-	task: "/literal task", slot: "routine", ...input,
+	task: "/literal task", slot: "execution", ...input,
 }, { cwd, autoApproveMode: mode }, preferences);
 const opts = [
 	{ optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -169,7 +169,7 @@ try {
 	const promptText = rows().map((row) => row.promptText ?? "").join("\n");
 	check("vibe subagent prompt includes the global agent config block", withConfig?.status === "idle"
 		&& promptText.includes("<global_user_instructions>") && promptText.includes("Shared global test instructions."));
-	const pi = resolveSubagentTask({ task: "test", slot: "complex" }, { cwd }, { complex: { provider: "test", model: "pi", thinkingLevel: "high" } });
+	const pi = resolveSubagentTask({ task: "test", slot: "judgment" }, { cwd }, { judgment: { provider: "test", model: "pi", thinkingLevel: "high" } });
 	check("Pi may select a saved Pi slot", pi.model === "test/pi" && pi.thinkingLevel === "high");
 
 	const select = (id: string, category: string, values: string[]) => ({ id, category, type: "select", currentValue: values[0],
@@ -200,7 +200,7 @@ try {
 	check("Vibe receives only global directories without ignored skills",
 		childEnv?.VIBE_SKILL_PATHS === JSON.stringify([join(cwd, "shared")]));
 	check("managed Vibe disables wire logging and strips PI_SESSION_*", childEnv?.VIBE_ACP_LOGGING_ENABLED === "0" && childEnv?.PI_SESSION_CUSTOM === null);
-	preferences = { routine: { ...routine, model: otherAlias, thinkingLevel: "medium" } };
+	preferences = { execution: { ...execution, model: otherAlias, thinkingLevel: "medium" } };
 	const second = await approve.continue(first.id, "follow up", () => "auto", ctx);
 	check("live continue keeps the session and model but rereads slot effort", second.status === "idle" && second.taskNumber === 2
 		&& second.usage.totalTokens === 0 && prompts.at(-1) === "Task: follow up" && !loaded.length
@@ -210,11 +210,14 @@ try {
 		&& second.model === model);
 	check("auto uses the parent evaluator and allows without a human dialog", allowEvaluations === 1 && directDialogs === 1
 		&& outcomes().join() === "allow_once,allow_once");
-	preferences = { routine: { provider: "vibe", model: otherAlias } };
+	preferences = { execution: { provider: "vibe", model: otherAlias } };
 	await approve.continue(first.id, "without slot effort", () => "auto", ctx);
 	check("clearing slot effort restores the live model's default", rows().filter((row) => row.configId === "thinking")
 		.map((row) => row.value).join() === "low,medium,high");
-	const saved = restoreSubagents([{ type: "custom", customType: SUBAGENT_STATE_ENTRY, data: subagentState(approve.persistedState()) } as SessionEntry]);
+	const legacy = subagentState(approve.persistedState());
+	Object.assign(legacy.runs[0].task, { slot: "routine" });
+	const saved = restoreSubagents([{ type: "custom", customType: SUBAGENT_STATE_ENTRY, data: legacy } as SessionEntry]);
+	check("restored Vibe tasks follow the migrated effort preference", saved[0].task.slot === "execution");
 	await approve.shutdown();
 	const restored = manager(async () => "Allow once");
 	restored.restore(saved);
@@ -227,7 +230,7 @@ try {
 	check("resuming without slot effort leaves the model's thinking setting alone", rows().filter((row) => row.configId === "thinking")
 		.map((row) => row.value).join() === "low,medium,high");
 	await restored.shutdown();
-	preferences = { routine: { provider: "vibe", model: alias } };
+	preferences = { execution: { provider: "vibe", model: alias } };
 
 	const interrupted = manager();
 	const running = { ...saved[0]!.snapshot, status: "running" as const };
@@ -302,7 +305,7 @@ try {
 		chunk(undefined, " final"), chunk("answer", " answer"),
 		{ stopReason: "end_turn", usage: { inputTokens: 5, outputTokens: 3, cachedReadTokens: 2, totalTokens: 10 } }]);
 	const [streamed] = await manager().start([task({ model: `vibe/${otherAlias}` })], cwd, ctx);
-	check("an explicit alias overrides the routine slot in ACP and usage snapshots", streamed?.model === `vibe/${otherAlias}`
+	check("an explicit alias overrides the execution slot in ACP and usage snapshots", streamed?.model === `vibe/${otherAlias}`
 		&& rows().some((row) => row.configId === "model" && row.value === otherAlias));
 	check("chunks accumulate by message ID, ignoring thoughts and appending chunks without IDs", streamed?.output === "new final answer");
 	check("camelCase prompt response usage is counted", streamed?.usage.input === 5 && streamed.usage.output === 3

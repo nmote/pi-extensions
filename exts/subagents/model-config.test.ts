@@ -58,35 +58,33 @@ async function main(): Promise<void> {
 	const temp = mkdtempSync(join(tmpdir(), "subagent-models-test-"));
 	try {
 		const path = join(temp, "subagent-models.json");
-		check("config has no default slots", loadSubagentModels(path).routine === undefined && loadSubagentModels(path).complex === undefined);
+		check("config has no default slots", loadSubagentModels(path).execution === undefined && loadSubagentModels(path).judgment === undefined);
 
-		saveSubagentModel("routine", "anthropic", "claude-haiku-4-5", path);
+		writeFileSync(path, JSON.stringify({
+			routine: { provider: "vibe", model: "small", thinkingLevel: "low" },
+			complex: { provider: "test", model: "reasoning", thinkingLevel: "high" },
+		}));
 		const saved = loadSubagentModels(path);
-		check("routine slot persists", saved.routine?.provider === "anthropic" && saved.routine?.model === "claude-haiku-4-5");
+		check("legacy slots retain models and effort", saved.execution?.model === "small" && saved.execution.thinkingLevel === "low"
+			&& saved.judgment?.model === "reasoning" && saved.judgment.thinkingLevel === "high");
 
-		writeFileSync(path, JSON.stringify({ ...saved, basic: { provider: "test", model: "legacy" } }));
-		check("legacy basic preference is ignored", !("basic" in loadSubagentModels(path)));
-		saveSubagentModel("complex", "test", "reasoning", path);
-		const both = loadSubagentModels(path);
-		check("saving a second slot preserves the first", both.complex?.model === "reasoning" && both.routine?.model === "claude-haiku-4-5");
+		saveSubagentEffort("judgment", "off", path);
+		saveSubagentModel("judgment", "test", "replacement", path);
+		check("model replacement preserves effort", loadSubagentModels(path).judgment?.thinkingLevel === "off");
+		saveSubagentEffort("judgment", undefined, path);
+		const replacement = loadSubagentModels(path).judgment;
+		check("clearing effort preserves the model", replacement?.model === "replacement" && replacement.thinkingLevel === undefined);
 
-		saveSubagentEffort("complex", "off", path);
-		check("effort off persists", loadSubagentModels(path).complex?.thinkingLevel === "off");
-		saveSubagentModel("complex", "test", "replacement", path);
-		check("model replacement preserves effort", loadSubagentModels(path).complex?.thinkingLevel === "off");
-		saveSubagentEffort("complex", undefined, path);
-		check("clearing effort preserves the model", loadSubagentModels(path).complex?.thinkingLevel === undefined && loadSubagentModels(path).complex?.model === "replacement");
-
-		writeFileSync(path, JSON.stringify({ ...loadSubagentModels(path), complex: { provider: "test", model: "reasoning", thinkingLevel: "invalid" } }));
-		check("invalid effort preserves a valid model", loadSubagentModels(path).complex?.model === "reasoning" && loadSubagentModels(path).complex?.thinkingLevel === undefined);
-		saveSubagentEffort("complex", "high", path);
-		clearSubagentModel("complex", path);
+		writeFileSync(path, JSON.stringify({ ...loadSubagentModels(path), judgment: { provider: "test", model: "reasoning", thinkingLevel: "invalid" } }));
+		const ref = loadSubagentModels(path).judgment;
+		check("invalid effort preserves a valid model", ref?.model === "reasoning" && ref.thinkingLevel === undefined);
+		clearSubagentModel("judgment", path);
 		const cleared = loadSubagentModels(path);
-		check("clear removes only the complex slot", cleared.complex === undefined && cleared.routine?.model === "claude-haiku-4-5");
+		check("clear removes only the judgment slot", cleared.judgment === undefined && cleared.execution?.model === "small");
 
-		writeFileSync(path, JSON.stringify({ routine: { provider: 1 }, complex: { model: "missing-provider" }, vibeModel: "legacy" }));
+		writeFileSync(path, JSON.stringify({ execution: { provider: 1 }, judgment: { model: "missing-provider" }, vibeModel: "legacy" }));
 		const invalid = loadSubagentModels(path);
-		check("invalid slots and the legacy global Vibe alias are ignored", invalid.routine === undefined && invalid.complex === undefined && !("vibeModel" in invalid));
+		check("invalid slots and the legacy global Vibe alias are ignored", invalid.execution === undefined && invalid.judgment === undefined && !("vibeModel" in invalid));
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}
@@ -94,33 +92,28 @@ async function main(): Promise<void> {
 	check("formatModelRef joins provider and model", formatModelRef({ provider: "test", model: "tiny" }) === "test/tiny");
 
 	const vibePolicy = describeSubagentModelPolicy({
-		routine: { provider: "vibe", model: "small", thinkingLevel: "low" },
-		complex: { provider: "vibe", model: "large", thinkingLevel: "high" },
+		execution: { provider: "vibe", model: "small", thinkingLevel: "low" },
+		judgment: { provider: "vibe", model: "large", thinkingLevel: "high" },
 	});
 	check("both policy surfaces show each Vibe slot's alias and effort",
 		[vibePolicy.text, vibePolicy.guidelines.join("\n")].every((text) =>
-			text.includes("routine tasks -> vibe/small (thinkingLevel: low)") &&
-			text.includes("complex tasks -> vibe/large (thinkingLevel: high)")));
+			text.includes("execution -> vibe/small (thinkingLevel: low)") &&
+			text.includes("judgment -> vibe/large (thinkingLevel: high)") && text.includes("explicit user request")));
 
-	const configured = describeSubagentModelPolicy({ routine: { provider: "test", model: "tiny" } });
-	check("configured slots replace the session model", configured.text.includes("routine tasks -> test/tiny"));
-	check("complex tasks use the session model when unset", configured.text.includes("complex tasks -> the session model (omit model)"));
-	const complexPolicy = describeSubagentModelPolicy({ complex: { provider: "test", model: "reasoning" } });
-	check("complex preference appears in both policy surfaces with an explicit-user override", complexPolicy.text.includes("complex tasks -> test/reasoning") && complexPolicy.guidelines[0].includes("complex tasks -> test/reasoning") && complexPolicy.guidelines[0].includes("explicit user request"));
 
 	const pickDir = mkdtempSync(join(tmpdir(), "subagent-models-pick-"));
 	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = pickDir;
 	try {
 		const first = pickerCtx("test/tiny");
-		const picked = await pickSubagentModel(first.ctx, "routine");
-		check("pickSubagentModel persists the chosen slot", picked?.id === "tiny" && loadSubagentModels().routine?.model === "tiny");
-		check("pickSubagentModel shows a slot-specific title", first.title().includes("routine"));
+		const picked = await pickSubagentModel(first.ctx, "execution");
+		check("pickSubagentModel persists the chosen slot", picked?.id === "tiny" && loadSubagentModels().execution?.model === "tiny");
+		check("pickSubagentModel shows a slot-specific title", first.title().includes("execution"));
 
 		const again = pickerCtx("test/small");
-		await pickSubagentModel(again.ctx, "routine");
+		await pickSubagentModel(again.ctx, "execution");
 		check("re-picking includes the current value in the title", again.title().includes("current: test/tiny"));
-		check("re-picking replaces the saved choice", loadSubagentModels().routine?.model === "small");
+		check("re-picking replaces the saved choice", loadSubagentModels().execution?.model === "small");
 
 		const tools = new Map<string, any>();
 		const commands = new Map<string, any>();
@@ -135,42 +128,42 @@ async function main(): Promise<void> {
 		const command = commands.get("subagent-models");
 		const picker = pickerCtx("test/tiny");
 		await command.handler("", picker.ctx);
-		check("command shows an unset complex slot", picker.notifications.at(-1)?.message.includes("Complex subagent model: not set (session model)") === true);
-		await command.handler("complex effort medium", picker.ctx);
-		check("effort requires a model", picker.notifications.at(-1)?.level === "error" && loadSubagentModels().complex === undefined);
-		await command.handler("complex", picker.ctx);
-		check("command picker saves the complex slot", loadSubagentModels().complex?.model === "tiny" && picker.title().includes("complex"));
-		check("command refreshes tool guidance after selection", tools.get("subagent")?.description.includes("complex tasks -> test/tiny") && tools.get("subagent")?.promptGuidelines.some((line: string) => line.includes("complex tasks -> test/tiny")));
+		check("command shows an unset judgment slot", picker.notifications.at(-1)?.message.includes("Judgment subagent model: not set (session model)") === true);
+		await command.handler("judgment effort medium", picker.ctx);
+		check("effort requires a model", picker.notifications.at(-1)?.level === "error" && loadSubagentModels().judgment === undefined);
+		await command.handler("judgment", picker.ctx);
+		check("command picker saves the judgment slot", loadSubagentModels().judgment?.model === "tiny" && picker.title().includes("judgment"));
+		check("command refreshes tool guidance after selection", tools.get("subagent")?.description.includes("judgment -> test/tiny") && tools.get("subagent")?.promptGuidelines.some((line: string) => line.includes("judgment -> test/tiny")));
 		await command.handler("", picker.ctx);
-		check("command displays the selected complex model", picker.notifications.at(-1)?.message.includes("Complex subagent model: test/tiny") === true);
+		check("command displays the selected judgment model", picker.notifications.at(-1)?.message.includes("Judgment subagent model: test/tiny") === true);
 
 		const reloadedTools = new Map<string, any>();
 		subagents({ ...pi, registerTool(tool: any) { reloadedTools.set(tool.name, tool); } } as ExtensionAPI);
-		check("reloading retains the complex preference in tool guidance", reloadedTools.get("subagent")?.description.includes("complex tasks -> test/tiny"));
+		check("reloading retains the judgment preference in tool guidance", reloadedTools.get("subagent")?.description.includes("judgment -> test/tiny"));
 
-		await command.handler("complex effort medium", picker.ctx);
-		check("effort command persists and refreshes both policy surfaces", loadSubagentModels().complex?.thinkingLevel === "medium" && tools.get("subagent")?.description.includes("test/tiny (thinkingLevel: medium)") && tools.get("subagent")?.promptGuidelines.some((line: string) => line.includes("test/tiny (thinkingLevel: medium)")));
+		await command.handler("judgment effort medium", picker.ctx);
+		check("effort command persists and refreshes both policy surfaces", loadSubagentModels().judgment?.thinkingLevel === "medium" && tools.get("subagent")?.description.includes("test/tiny (thinkingLevel: medium)") && tools.get("subagent")?.promptGuidelines.some((line: string) => line.includes("test/tiny (thinkingLevel: medium)")));
 		await command.handler("", picker.ctx);
 		check("summary displays effort", picker.notifications.at(-1)?.message.includes("test/tiny (thinkingLevel: medium)") === true);
-		for (const args of ["basic", "basic clear", "basic effort high", "complex effort", "complex effort invalid", "complex effort high extra", "complex clear extra"]) {
+		for (const args of ["basic", "basic clear", "basic effort high", "judgment effort", "judgment effort invalid", "judgment effort high extra", "judgment clear extra"]) {
 			await command.handler(args, picker.ctx);
-			check(`rejects malformed command: ${args}`, picker.notifications.at(-1)?.level === "error" && loadSubagentModels().complex?.thinkingLevel === "medium");
+			check(`rejects malformed command: ${args}`, picker.notifications.at(-1)?.level === "error" && loadSubagentModels().judgment?.thinkingLevel === "medium");
 		}
-		await command.handler("complex effort clear", picker.ctx);
-		check("effort clear keeps model and refreshes guidance", loadSubagentModels().complex?.model === "tiny" && loadSubagentModels().complex?.thinkingLevel === undefined && !tools.get("subagent")?.description.includes("thinkingLevel: medium"));
-		await command.handler("complex effort high", picker.ctx);
-		await command.handler("complex clear", picker.ctx);
-		check("command clearing complex keeps other slots", loadSubagentModels().complex === undefined && loadSubagentModels().routine?.model === "small");
-		check("clearing restores the session-model guidance", tools.get("subagent")?.description.includes("complex tasks -> the session model (omit model)"));
+		await command.handler("judgment effort clear", picker.ctx);
+		check("effort clear keeps model and refreshes guidance", loadSubagentModels().judgment?.model === "tiny" && loadSubagentModels().judgment?.thinkingLevel === undefined && !tools.get("subagent")?.description.includes("thinkingLevel: medium"));
+		await command.handler("judgment effort high", picker.ctx);
+		await command.handler("judgment clear", picker.ctx);
+		check("command clearing judgment keeps other slots", loadSubagentModels().judgment === undefined && loadSubagentModels().execution?.model === "small");
+		check("clearing restores the session-model guidance", tools.get("subagent")?.description.includes("judgment -> the session model"));
 
 		check("the picker lists no Vibe entries without discovered aliases", first.options().every((id) => !id.startsWith("vibe/")));
-		saveSubagentEffort("routine", "high");
+		saveSubagentEffort("execution", "high");
 		const vibePicker = pickerCtx("vibe/vibe-large");
-		const pickedVibe = await pickSubagentModel(vibePicker.ctx, "routine", { aliases: ["vibe-small", "vibe-large"] });
+		const pickedVibe = await pickSubagentModel(vibePicker.ctx, "execution", { aliases: ["vibe-small", "vibe-large"] });
 		check("the picker offers all discovered aliases alongside Pi models", ["test/tiny", "vibe/vibe-small", "vibe/vibe-large"].every((id) => vibePicker.options().includes(id)));
 		const savedVibe = loadSubagentModels();
 		check("selecting a Vibe alias saves it in the slot and preserves effort", pickedVibe?.provider === "vibe" && pickedVibe.id === "vibe-large" &&
-			savedVibe.routine?.provider === "vibe" && savedVibe.routine.model === "vibe-large" && savedVibe.routine.thinkingLevel === "high");
+			savedVibe.execution?.provider === "vibe" && savedVibe.execution.model === "vibe-large" && savedVibe.execution.thinkingLevel === "high");
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
