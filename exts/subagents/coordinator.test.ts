@@ -124,6 +124,7 @@ function harness(session = SessionManager.inMemory("/")) {
 	assert.equal(draft?.entries?.[0]?.type, "custom_message");
 	const retried = h.coordinator.beforeSettle(boundary, h.ctx);
 	assert.deepEqual(retried, draft);
+	assert.equal(h.coordinator.widgetTasks().runs[0]?.phase, "pending delivery");
 	const recorded = h.commit(retried);
 	assert.match(String(recorded.content), /child · task 1 failed\s+Child aborted/);
 	assert.equal(recorded.customType, SUBAGENT_NOTIFICATION_TYPE);
@@ -132,6 +133,7 @@ function harness(session = SessionManager.inMemory("/")) {
 	resumed.coordinator.restore();
 	await tick();
 	assert.equal(resumed.sent.length, 0);
+	assert.deepEqual(resumed.coordinator.widgetTasks().runs, []);
 	console.log("  ok  acknowledgment gates fast failure and only recorded delivery survives restore");
 }
 
@@ -271,11 +273,13 @@ function harness(session = SessionManager.inMemory("/")) {
 
 	h.runtime.idle = false;
 	const result = await h.coordinator.turnEnd(h.turn(id, [receipt()]), h.ctx);
+	assert.equal(h.coordinator.widgetTasks().jobs[0]?.status, "completed");
 	const draft = h.commit(result);
 	assert.equal(result?.continue, true);
 	assert.equal(draft.customType, bashOutcomeType);
 	assert.match(String(draft.content), /bash-ready/);
 	assert.equal(h.coordinator.beforeSettle(boundary, h.ctx), undefined, "recorded delivery is final");
+	assert.deepEqual(h.coordinator.widgetTasks().jobs, []);
 	console.log("  ok  nested Bash acknowledgment gates delivery at the busy boundary");
 }
 

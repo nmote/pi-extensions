@@ -311,7 +311,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			widget?.update();
 			refreshBashStatus(ctx, coordinator.jobs.activeCount());
 		});
-		const widget = ctx.mode === "tui" ? new SubagentWidget(ctx, manager, coordinator.jobs) : undefined;
+		const widget = ctx.mode === "tui" ? new SubagentWidget(ctx, coordinator) : undefined;
 		const next = { ctx, manager, coordinator, widget };
 		history = next;
 		coordinator.restore();

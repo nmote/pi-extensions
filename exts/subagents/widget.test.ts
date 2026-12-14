@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import type { BashJob } from "../background-bash/jobs.ts";
-import { emptyUsage, type SubagentManager, type SubagentSnapshot } from "./manager.ts";
+import { emptyUsage, type SubagentSnapshot } from "./manager.ts";
 import { SubagentWidget } from "./widget.ts";
 
 function snapshot(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
@@ -57,9 +57,9 @@ function harness(mode = "tui") {
 			});
 		},
 	} } as unknown as ExtensionContext;
-	const manager = { activeSnapshots: () => { reads++; return runs; } } as unknown as SubagentManager;
+	const widgetTasks = () => { reads++; return { runs, jobs: jobs.map((job) => ({ ...job })) }; };
 	return {
-		widget: new SubagentWidget(ctx, manager, { status: () => jobs.map((job) => ({ ...job })) }), terminal,
+		widget: new SubagentWidget(ctx, { widgetTasks }), terminal,
 		counts: () => ({ installs, clears, renders, reads, disposals }),
 		setRuns: (...value: SubagentSnapshot[]) => { runs = value; },
 		setJobs: (...value: BashJob[]) => { jobs = value; },
@@ -204,7 +204,7 @@ await test("bash jobs share chronological rows, expansion, and the live budget w
 			id: "build", command: "make\n\x1b[31mcheck\x1b[0m", startedAt: 1_000, timeout: 30,
 			status: "running", output: "first\r\x1b[2K\x1b[32m編集中\x1b[0m\n\x1b[2K\n",
 		};
-		h.setJobs(job, { ...job, id: "done", status: "completed" });
+		h.setJobs(job);
 		h.setRuns(snapshot({ startedAt: 2_000 }));
 		await Promise.resolve();
 		assert.deepEqual(h.render(100).slice(1, 4), [
@@ -250,7 +250,13 @@ await test("the inspector pages through recent bash output, polls live output, a
 		h.key("down");
 		assert.match(h.inspectRows(42).join("\n"), /new output/);
 
-		h.setJobs({ ...job, status: "completed" });
+		h.setJobs({ ...job, status: "completed", endedAt: Date.now() });
+		h.widget.update();
+		await Promise.resolve();
+		h.key("pageUp");
+		h.key("up");
+		assert.match(h.inspectRows(100).join("\n"), /completed · pending delivery/);
+		h.setJobs();
 		h.widget.update();
 		await Promise.resolve();
 		assert.match(h.inspectRows(42).join("\n"), /No active background tasks/);

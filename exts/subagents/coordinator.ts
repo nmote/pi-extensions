@@ -143,7 +143,7 @@ export class SubagentCoordinator {
 		private readonly pi: ExtensionAPI,
 		private readonly ctx: ExtensionContext,
 		private readonly manager: SubagentManager,
-		onJobsChanged?: () => void,
+		private readonly onJobsChanged?: () => void,
 	) {
 		this.jobs = new BashJobs({
 			start: (job, toolCallId) => this.onBashStart(job, toolCallId),
@@ -383,6 +383,18 @@ export class SubagentCoordinator {
 		if (event.message.role === "custom" && outcomeIds(event.message.customType, event.message.details).length) this.changed();
 	}
 
+	widgetTasks(): { runs: SubagentSnapshot[]; jobs: BashJob[] } {
+		const runs = this.manager.activeSnapshots();
+		for (const { childId, taskNumber, status, presentation } of this.outcomes.values()) {
+			if (presentation) runs.push({ ...presentation, id: childId, taskNumber, status, phase: "pending delivery" });
+		}
+		const jobs = this.jobs.status().filter((job) => job.status === "running");
+		for (const { job } of this.bashRecords.values()) {
+			if (job.status !== "running") jobs.push(job);
+		}
+		return { runs, jobs };
+	}
+
 	private hasActiveWork(): boolean {
 		return this.pendingCancels > 0 || this.manager.activeCount() > 0 || this.jobs.activeCount() > 0;
 	}
@@ -413,7 +425,10 @@ export class SubagentCoordinator {
 
 	private drop(id: string): void {
 		this.inFlight.delete(id);
-		if (this.outcomes.delete(id)) this.dirty = true;
+		if (this.outcomes.delete(id)) {
+			this.dirty = true;
+			if (!this.fenced) this.onJobsChanged?.();
+		}
 	}
 
 	private ready(): Delivery[] {
@@ -453,6 +468,7 @@ export class SubagentCoordinator {
 			for (const [id, record] of this.bashRecords) {
 				if (delivered.has(record.taskId) || lost(record)) {
 					this.bashRecords.delete(id);
+					if (!this.fenced) this.onJobsChanged?.();
 					this.inFlight.delete(record.taskId);
 					if (!delivered.has(record.taskId)) {
 						this.saveBash({ ...record, disposition: "discarded" });

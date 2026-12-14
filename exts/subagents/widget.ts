@@ -3,8 +3,9 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import type { BashJob, BashJobs } from "../background-bash/jobs.ts";
-import type { SubagentManager, SubagentSnapshot } from "./manager.ts";
+import type { BashJob } from "../background-bash/jobs.ts";
+import type { SubagentCoordinator } from "./coordinator.ts";
+import type { SubagentSnapshot } from "./manager.ts";
 import {
 	formatActivity, formatContextUsage, formatCost, formatDuration, formatElapsedTime, formatExpandedMetadata, formatModel, formatResultHeading, progressText, statusIcon,
 } from "./status.ts";
@@ -82,12 +83,14 @@ function expanded(run: SubagentSnapshot, width: number, theme: Theme, preview: b
 }
 
 function jobTiming(job: BashJob, now: number): string {
-	const elapsed = formatDuration(now - job.startedAt);
+	const elapsed = formatDuration((job.endedAt ?? now) - job.startedAt);
+	if (job.status !== "running") return `pending delivery · ${elapsed}`;
 	return job.timeout ? `${elapsed} / ${formatDuration(job.timeout * 1_000)} timeout` : elapsed;
 }
 
 function compactJob(job: BashJob, output: string[], width: number, theme: Theme, now: number, summary: boolean): string[] {
-	const label = `◐ bash ${plain(job.id)}`;
+	const icon = job.status === "running" ? "◐" : job.status === "completed" ? "✓" : "✗";
+	const label = `${icon} bash ${plain(job.id)}`;
 	const command = plain(job.command).replace(/\s+/g, " ").trim();
 	const timing = jobTiming(job, now);
 	const recent = output.at(-1)?.trim();
@@ -101,7 +104,7 @@ function expandedTask(task: BackgroundTask, width: number, theme: Theme, now: nu
 	const { job, output } = task;
 	return [
 		...(preview ? compactJob(job, output, width, theme, now, false) : [
-			...wrapped(`bash (${job.id}) — running · ${jobTiming(job, now)}`, width).map((line) => theme.fg("accent", line)),
+			...wrapped(`bash (${job.id}) — ${job.status} · ${jobTiming(job, now)}`, width).map((line) => theme.fg("accent", line)),
 			...wrapped(`  Command: ${job.command}`, width).map((line) => theme.fg("text", line)),
 		]),
 		...(!preview || output.length > 1 ? [theme.fg("dim", truncateToWidth("  Recent output", width, "…"))] : []),
@@ -160,8 +163,7 @@ export class SubagentWidget {
 
 	constructor(
 		private readonly ctx: ExtensionContext,
-		private readonly manager: SubagentManager,
-		private readonly jobs?: Pick<BashJobs, "status">,
+		private readonly coordinator: Pick<SubagentCoordinator, "widgetTasks">,
 	) {
 		this.cwd = ctx.cwd;
 		if (ctx.mode === "tui") {
@@ -176,10 +178,9 @@ export class SubagentWidget {
 		queueMicrotask(() => {
 			this.pending = false;
 			if (this.disposed) return;
-			this.tasks = this.manager.activeSnapshots().map((run) => ({ run }));
-			for (const job of this.jobs?.status() ?? []) {
-				if (job.status === "running") this.tasks.push({ job, output: latestOutput(job) });
-			}
+			const { runs, jobs } = this.coordinator.widgetTasks();
+			this.tasks = runs.map((run) => ({ run }));
+			for (const job of jobs) this.tasks.push({ job, output: latestOutput(job) });
 			const startedAt = (task: BackgroundTask) => ("run" in task ? task.run : task.job).startedAt;
 			this.tasks.sort((a, b) => startedAt(a) - startedAt(b));
 			if (this.tasks.length === 0) {
@@ -219,7 +220,7 @@ export class SubagentWidget {
 	}
 
 	private refresh(): void {
-		if (this.tasks.some((task) => "job" in task)) {
+		if (this.tasks.some((task) => "job" in task && task.job.status === "running")) {
 			this.update();
 			return;
 		}
