@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import type { ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { resolve } from "node:path";
+import { getAgentDir, SettingsManager, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { appendAgentConfig, loadAgentConfig } from "../agent-config/index.ts";
 import { agentConfigPaths } from "../agent-config/config.ts";
 import { loadConfig } from "../auto-approve/config.ts";
@@ -56,6 +57,15 @@ export function supervisorToolPermissionEnv(): Record<string, string> {
 
 function vibeEnvironment(id: string, token: string, cwd: string): NodeJS.ProcessEnv {
 	const env = createChildEnvironment(id, token, cwd);
+	// Vibe treats extra roots as global. Never promote project settings or drop Pi exclusions.
+	if (env.VIBE_SKILL_PATHS === undefined) {
+		const dir = getAgentDir();
+		const { skills } = SettingsManager.create(cwd, dir, { projectTrusted: false }).getGlobalSettings();
+		if (skills?.length && skills.every((path) => path && !/^[!+-]|[*?]/.test(path))) {
+			env.VIBE_SKILL_PATHS = JSON.stringify(skills.map((path) =>
+				path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : resolve(dir, path)));
+		}
+	}
 	for (const key of Object.keys(env)) if (key.startsWith("VIBE_ACP_LOG")) delete env[key];
 	env.VIBE_ACP_LOGGING_ENABLED = "0";
 	Object.assign(env, supervisorToolPermissionEnv());

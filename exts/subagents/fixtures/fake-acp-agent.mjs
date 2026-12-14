@@ -71,6 +71,7 @@ function receive(line) {
 			log({ env: {
 				VIBE_ACP_LOGGING_ENABLED: process.env.VIBE_ACP_LOGGING_ENABLED ?? null,
 				PI_SESSION_CUSTOM: process.env.PI_SESSION_CUSTOM ?? null,
+				VIBE_SKILL_PATHS: process.env.VIBE_SKILL_PATHS,
 				VIBE_MCP_SERVERS: process.env.VIBE_MCP_SERVERS ?? null,
 			} });
 			return respond({ protocolVersion: scenario.protocolVersion ?? 1, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } } });

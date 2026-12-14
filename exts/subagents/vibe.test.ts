@@ -39,6 +39,9 @@ const env = {
 };
 const originalEnv = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
 Object.assign(process.env, env);
+const inheritedSkills = process.env.VIBE_SKILL_PATHS;
+delete process.env.VIBE_SKILL_PATHS;
+writeFileSync(join(cwd, "settings.json"), JSON.stringify({ skills: ["shared"] }));
 const managers: SubagentManager[] = [];
 const ctx = { hasUI: false } as ExtensionContext;
 function manager(onApprovalRequest?: SubagentManagerOptions["onApprovalRequest"], onEvaluateCall?: SubagentManagerOptions["onEvaluateCall"], onStat?: SubagentManagerOptions["onStat"]): SubagentManager {
@@ -198,6 +201,8 @@ try {
 		&& approve.consumeUsage([first.id]).totalTokens === 12 && approve.consumeUsage([first.id]).totalTokens === 0);
 
 	const childEnv = rows().find((row) => row.env)?.env;
+	check("Vibe receives Pi's global skill roots relative to the agent directory",
+		childEnv?.VIBE_SKILL_PATHS === JSON.stringify([join(cwd, "shared")]));
 	check("managed Vibe disables wire logging and strips PI_SESSION_*", childEnv?.VIBE_ACP_LOGGING_ENABLED === "0" && childEnv?.PI_SESSION_CUSTOM === null);
 	preferences = { routine: { ...routine, model: otherAlias, thinkingLevel: "medium" } };
 	const second = await approve.continue(first.id, "follow up", () => "auto", ctx);
@@ -755,6 +760,7 @@ try {
 	}
 } finally {
 	clearTimeout(timeout);
+	if (inheritedSkills !== undefined) process.env.VIBE_SKILL_PATHS = inheritedSkills;
 	await Promise.all(managers.map((runManager) => runManager.shutdown()));
 	SupervisorMcpHost.prototype.mcpServerConfigEnv = hostConfigEnv;
 	AcpClient.prototype.loadSession = originalLoad;
