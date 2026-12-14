@@ -64,6 +64,7 @@ import {
 	formatExpandedMetadata,
 	formatResultHeading,
 	formatRunStatus,
+	formatStatusList,
 	progressText,
 } from "./status.ts";
 
@@ -196,10 +197,10 @@ function formatStatusResults(results: SubagentSnapshot[]): string {
 		.join("\n\n");
 }
 
-function subagentResult(operation: SubagentDetails["operation"], results: SubagentSnapshot[]) {
+function subagentResult(operation: SubagentDetails["operation"], results: SubagentSnapshot[], format = formatResults) {
 	const text = operation === "spawn" || operation === "continue"
 		? `Accepted for background execution; outcomes arrive automatically.\n${results.map(({ id, taskNumber, status }) => `- ${id} · task ${taskNumber} (${status})`).join("\n")}`
-		: formatResults(results);
+		: format(results);
 	return { content: [{ type: "text" as const, text }], details: { operation, results } satisfies SubagentDetails };
 }
 
@@ -515,10 +516,10 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.registerTool({
 		name: "subagent_status",
 		label: "Subagent Status",
-		description: "Take an immediate snapshot of progress, latest outcome, and task and lifetime usage in the current history. Outcomes arrive automatically; do not poll.",
+		description: "List subagents briefly, or pass an ID for progress, latest outcome, and task and lifetime usage. Outcomes arrive automatically; do not poll.",
 		parameters: Type.Object({ id: Type.Optional(Type.String({ description: "Run ID; omit to list all" })) }),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			return subagentResult("status", requireHistory(ctx).manager.status(params.id));
+			return subagentResult("status", requireHistory(ctx).manager.status(params.id), params.id ? formatResults : formatStatusList);
 		},
 		renderResult: renderSubagentResult,
 	});

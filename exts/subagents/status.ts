@@ -87,6 +87,22 @@ export function formatExpandedMetadata(result: SubagentSnapshot): string {
 	].join("\n");
 }
 
+export function formatStatusList(results: SubagentSnapshot[]): string {
+	if (!results.length) return "No subagents.";
+	const active: string[] = [], available: string[] = [], inactive: string[] = [];
+	for (const result of results) {
+		const state = isInterrupted(result.status, result.failureKind) ? "interrupted" : result.status;
+		const busy = state === "starting" || state === "running";
+		const continuation = state === "idle" ? "continuable" : result.recoverable ? "recoverable" : undefined;
+		const rows = busy ? active : continuation ? available : inactive;
+		const label = busy ? state : `${state} · ${continuation ?? "cannot continue"}`;
+		const summary = Array.from((result.error || result.task).replace(/\s+/g, " ").trim());
+		const brief = summary.length > 120 ? `${summary.slice(0, 119).join("")}…` : summary.join("");
+		rows.push(`${result.id} · task ${result.taskNumber} · ${label} · ${brief}`);
+	}
+	return [...active, ...available, ...inactive, "Use subagent_status({id}) for details."].join("\n");
+}
+
 export function formatRunStatus(result: SubagentSnapshot, now = Date.now()): string {
 	return `${statusIcon(result.status)} ${result.agent} ${result.id} · task ${result.taskNumber ?? 1} · ${formatModel(result)} · ${formatElapsedTime(result, now)} · ${formatCost(result)} · ${formatContextUsage(result)} · ${result.phase}${result.recoverable ? " · recoverable via subagent_continue" : ""}`;
 }

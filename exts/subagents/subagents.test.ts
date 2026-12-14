@@ -490,11 +490,12 @@ try {
 		const active = register(reloadEntries);
 		await active.beginSession(ctx);
 		const batch = await active.accept("subagent", "background", { tasks: [
-			{ task: "hang retained" }, { task: "hang missing" }, { task: "hang cancelled" }, { task: "done" },
+			{ task: "hang retained" }, { task: "hang missing" }, { task: "hang cancelled" },
+			{ task: `recall\n  ${"x".repeat(500)}` }, { task: "fail" },
 		] });
-		const [retained, lost, cancelled, done] = batch.snapshots;
+		const [retained, lost, cancelled, done, failed] = batch.snapshots;
 		await active.cancel(cancelled.id);
-		await active.complete(batch, [done.id]);
+		await active.complete(batch, [done.id, failed.id]);
 		for (const child of [retained, lost]) await active.waitForStatus(child.id, (s) => s.phase === "model thinking");
 		await active.treeEvent("session_before_tree");
 		const originalBranch = reloadEntries.splice(0);
@@ -510,6 +511,19 @@ try {
 		check("returning to a branch reports only interrupted children together", notices().length === 1
 			&& notice.content.includes(`${retained.id} · task 1 (idle; subagent_continue available): hang retained`)
 			&& notice.content.includes(`${lost.id} · task 1 (idle; cannot continue`) && !notice.content.includes(cancelled.id) && !notice.content.includes(done.id));
+		const [running] = (await active.accept("subagent", "live", { task: "hang live" })).snapshots;
+		await active.waitForStatus(running.id, (s) => s.status === "running");
+		const listing = await active.execute("subagent_status", "list", {});
+		const rows: string[] = listing.content[0].text.split("\n");
+		const blocked = rows.findIndex(row => row.startsWith(`${lost.id} · task 1 · interrupted · cannot continue`));
+		check("status lists active and resumable children first after reload", rows[0].startsWith(`${running.id} · task 1 · running`)
+			&& blocked > 0 && rows.slice(1, blocked).some(row => row.startsWith(`${retained.id} · task 1 · interrupted · recoverable`))
+			&& rows.slice(1, blocked).some(row => row.startsWith(`${failed.id} · task 1 · failed · recoverable`)));
+		const detail = await active.execute("subagent_status", "detail", { id: done.id });
+		check("status bounds summaries but retains reports by ID", rows.length === listing.details.results.length + 1
+			&& rows.includes(`${done.id} · task 1 · idle · continuable · recall ${"x".repeat(112)}…`)
+			&& detail.content[0].text.includes("x".repeat(500)) && detail.content[0].text.includes("Usage:"));
+		await active.cancel(running.id);
 		check("missing interrupted context cannot restart as a fresh task", (await errorMessage(active.execute("subagent_continue", "lost", { id: lost.id, task: "retry" }))).includes("missing"));
 		const resumed = await active.runTask("subagent_continue", "resume", { id: retained.id, task: "recall after reload" });
 		check("explicit continuation retains interrupted history", JSON.parse(resumed.snapshots[0].output!).history[0].text === "Task: hang retained");

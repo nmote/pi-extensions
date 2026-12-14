@@ -25,7 +25,7 @@ Bash jobs share subagent delivery and shutdown rules. Aborting stops running job
 - `list_subagents` — List named-agent definitions and discovery errors without a model call; the parent must read this result before selecting a named agent. Configure definitions through [agent-config](../agent-config/README.md).
 - `subagent` — Dispatch one task or up to eight concurrent tasks. You can choose a named agent, slot, model, thinking level, and cwd. Paths outside the parent's directory tree require your direct approval after resolving symlinks, before dispatch.
 - `subagent_continue` — Dispatch a related task or answer a blocking question for an eligible child with a usable saved session.
-- `subagent_status` — Get an immediate snapshot of progress, latest outcome, and usage for a child by ID. Omit the ID to inspect all children.
+- `subagent_status` — List children in one line each, active first, then resumable. Pass an ID for progress, latest outcome, and usage.
 - `subagent_cancel` — Stop a child and wait for cleanup, or omit the ID to stop all live children. Cancellation dismisses pending dialogs in the TUI and does not send a second failure notification. Pi's RPC protocol cannot close a client's dialog; cancellation releases the server queue and ignores late replies.
 
 Dispatch tools validate the request and return accepted child IDs, task numbers, and statuses without waiting for child model work. Acceptance is not success: pre-dispatch errors are tool errors, while later startup or execution failures arrive as outcomes. Tool approval and session guidance still route through the parent after dispatch.
