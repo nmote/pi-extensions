@@ -492,7 +492,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		},
 	});
 
-	pi.registerShortcut(Key.alt("s"), {
+	pi.registerShortcut(Key.alt("j"), {
 		description: "Toggle compact or expanded live job status",
 		handler: async () => { history?.widget?.toggle(); },
 	});
