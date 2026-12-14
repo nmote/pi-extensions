@@ -139,7 +139,7 @@ function formatExpandedResult(result: SubagentSnapshot): string {
 	let outcome = "";
 	if (result.status === "idle" || result.status === "completed") outcome = `#### Output\n\n${truncateOutput(result.output || "(no output)")}`;
 	else if (result.error) outcome = `#### Error\n\n${result.error}`;
-	return `### ${result.agent} (${result.id}) — ${result.status}\n\n${metadata}\n\n#### Recent activity\n\n\`\`\`text\n${activity}\n\`\`\`${outcome ? `\n\n${outcome}` : ""}`;
+	return `### ${result.id} — ${result.status}\n\n${metadata}\n\n#### Recent activity\n\n\`\`\`text\n${activity}\n\`\`\`${outcome ? `\n\n${outcome}` : ""}`;
 }
 
 function renderSubagentResult(

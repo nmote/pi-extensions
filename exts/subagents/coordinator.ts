@@ -104,7 +104,7 @@ function outcomeMessage(outcomes: PendingSubagentOutcome[]): CustomMessageEntryD
 
 function outcomePresentation(snapshot: SubagentSnapshot, vibeSessionId?: string): OutcomePresentation {
 	const {
-		agent, task, cwd, model, thinkingLevel, phase, startedAt, updatedAt, taskEndedAt,
+		task, cwd, model, thinkingLevel, phase, startedAt, updatedAt, taskEndedAt,
 		failureKind, previousFailure, activity, contextUsage, usage, totalUsage,
 	} = snapshot;
 	// ACP tool titles can contain transcript payloads.
@@ -112,7 +112,7 @@ function outcomePresentation(snapshot: SubagentSnapshot, vibeSessionId?: string)
 		? "tool activity" : message;
 	const assignment = truncateHead(task, { maxBytes: 2_048, maxLines: 24 });
 	return structuredClone({
-		agent, task: assignment.truncated ? `${assignment.content}… (see dispatch receipt)` : task,
+		task: assignment.truncated ? `${assignment.content}… (see dispatch receipt)` : task,
 		cwd, model, thinkingLevel, phase: safePhase(phase), startedAt, updatedAt, taskEndedAt,
 		failureKind, previousFailure, contextUsage, usage, totalUsage, vibeSessionId,
 		activity: activity.filter((entry) => entry.at >= startedAt).slice(-8)

@@ -18,7 +18,6 @@ export interface DispatchDefaults {
 
 export interface ResolvedSubagentTask {
 	task: string;
-	agent: string;
 	cwd: string;
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
@@ -82,7 +81,6 @@ export function resolveSubagentTask(
 
 	return {
 		task,
-		agent: "general",
 		cwd: input.cwd ?? defaults.cwd,
 		backend, slot, model,
 		autoApproveMode: defaults.autoApproveMode,

@@ -15,7 +15,7 @@ import { SUBAGENT_USAGE_ENTRY } from "./state.ts";
 
 const usage = { ...emptyUsage(), cacheWrite: 3, cost: { ...emptyUsage().cost, cacheWrite: 0.001 } };
 const initial: SubagentSnapshot = {
-	id: "child", taskNumber: 1, agent: "general", task: "work", cwd: "/", model: "test/mock",
+	id: "child", taskNumber: 1, task: "work", cwd: "/", model: "test/mock",
 	status: "running", phase: "working", startedAt: 1, updatedAt: 1, activity: [], usage, totalUsage: usage,
 };
 const finished: SubagentSnapshot = { ...initial, status: "idle", output: "Result", phase: "idle" };
@@ -143,7 +143,7 @@ function harness(session = SessionManager.inMemory("/")) {
 	h.finish({ ...finished, output, sessionFile: "/sessions/child.jsonl", taskEndedAt: 3_001, updatedAt: 10_001, usage: {
 		...usage, totalTokens: 17, cost: { ...usage.cost, total: 0.012 },
 	} });
-	const vibe = { ...initial, id: "vibe-child", backend: "vibe", model: "vibe/mistral-large-4-0", agent: "reviewer", cwd: "/review" } as const;
+	const vibe = { ...initial, id: "vibe-child", backend: "vibe", model: "vibe/mistral-large-4-0", cwd: "/review" } as const;
 	h.register(vibe);
 	h.ack();
 	h.finish({
@@ -173,8 +173,8 @@ function harness(session = SessionManager.inMemory("/")) {
 	const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
 	const options = { outputPad: 1, keyText: () => "", keyHint: () => "", expanded: false };
 	const compact = renderer(message, options, theme)?.render(88).join("\n") ?? "";
-	assert.match(compact, /✓ general \(child\) · task #1 · 3s · \$0\.012 · 17 tokens/);
-	assert.match(compact, /報告 🔎[\s\S]+✗ reviewer \(vibe-child\) · task #1[\s\S]+Vibe stopped/);
+	assert.match(compact, /✓ Subagent child · task #1 · 3s · \$0\.012 · 17 tokens/);
+	assert.match(compact, /報告 🔎[\s\S]+✗ Subagent vibe-child · task #1[\s\S]+Vibe stopped/);
 	assert.doesNotMatch(compact, /Working directory|waiting for user approval|\[Subagent output truncated\.\]/);
 	const expanded = renderer(message, { ...options, expanded: true }, theme)?.render(88).join("\n") ?? "";
 	assert.match(expanded, /\[Subagent output truncated\.\][\s\S]+\/sessions\/child\.jsonl[\s\S]+99 lifetime[\s\S]+\/review[\s\S]+waiting for user approval/);

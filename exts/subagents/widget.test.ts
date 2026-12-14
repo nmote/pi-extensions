@@ -14,7 +14,7 @@ function snapshot(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
 	totalUsage.totalTokens = 456;
 	totalUsage.cost.total = 0.034;
 	return {
-		id: "abc123", agent: "general", task: "Review tests", taskNumber: 2, cwd: process.cwd(),
+		id: "abc123", task: "Review tests", taskNumber: 2, cwd: process.cwd(),
 		model: "provider/model", thinkingLevel: "high", phase: "model thinking", status: "running",
 		startedAt: Date.now(), updatedAt: Date.now(), activity: [], usage, totalUsage,
 		contextUsage: { tokens: 2_000, percent: 2, contextWindow: 100_000 }, ...overrides,

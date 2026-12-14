@@ -55,7 +55,7 @@ const usage = Type.Object({
 });
 const backend = Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("vibe")]));
 const finalMetadata = {
-	agent: Type.String(), task: Type.String(), cwd: Type.String(),
+	task: Type.String(), cwd: Type.String(),
 	model: Type.Optional(Type.String()), thinkingLevel: Type.Optional(thinking),
 	phase: Type.String(), startedAt: count, updatedAt: count, taskEndedAt: Type.Optional(count),
 	failureKind: Type.Optional(failureKind),
@@ -112,7 +112,7 @@ const runsSchema = Type.Array(
 		parentCwd: Type.String({ minLength: 1 }),
 		accountedUsage: usage,
 		task: Type.Object({
-			task: Type.String(), agent: Type.String(), cwd: Type.String({ minLength: 1 }), backend,
+			task: Type.String(), cwd: Type.String({ minLength: 1 }), backend,
 			model: Type.Optional(Type.String()), thinkingLevel: Type.Optional(thinking),
 			autoApproveMode: Type.Optional(Type.String()), systemPrompt: Type.String(),
 			tools: Type.Optional(Type.Array(Type.String())),
@@ -161,9 +161,16 @@ export function restoreSubagentState(entries: readonly SessionEntry[]): Restored
 	if (!entry || entry.type !== "custom") return { runs: [], outcomes: [] };
 	if (!Value.Check(schema, entry.data)) throw new Error("Invalid or unsupported saved subagent state");
 	const { runs } = structuredClone(entry.data) as { runs: Array<Omit<PersistedSubagentRun, "snapshot"> & { snapshot: SavedSnapshot }> };
+	const outcomes = entry.data.version === 2 ? structuredClone(entry.data.outcomes) : [];
+	// Don't carry legacy labels into subsequent checkpoints.
+	for (const run of runs) {
+		Reflect.deleteProperty(run.task, "agent");
+		Reflect.deleteProperty(run.snapshot, "agent");
+	}
+	for (const item of outcomes) if (item.presentation) Reflect.deleteProperty(item.presentation, "agent");
 	return {
 		runs: runs.map((run) => ({ ...run, snapshot: upgradeSubagentSnapshot(run.snapshot), task: upgradeSubagentTask(run.task) })),
-		outcomes: entry.data.version === 2 ? structuredClone(entry.data.outcomes) : [],
+		outcomes,
 	};
 }
 

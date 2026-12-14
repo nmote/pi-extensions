@@ -231,7 +231,7 @@ export class VibeRun {
 	) {
 		const now = Date.now();
 		this.state = saved ? structuredClone(saved.snapshot) : {
-			id, agent: task.agent, task: task.task, taskNumber: 1, cwd: task.cwd,
+			id, task: task.task, taskNumber: 1, cwd: task.cwd,
 			model: task.model, thinkingLevel: task.thinkingLevel, status: "starting", phase: "launching vibe-acp",
 			startedAt: now, updatedAt: now, activity: [{ at: now, message: "launching vibe-acp" }],
 			usage: emptyUsage(), totalUsage: emptyUsage(),
@@ -249,7 +249,7 @@ export class VibeRun {
 		}
 	}
 
-	get displayName(): string { return `${this.task.agent} ${this.id} in ${this.task.cwd}`; }
+	get displayName(): string { return `Subagent ${this.id} in ${this.task.cwd}`; }
 
 	/** Forwards an auto-approve stat to the parent's counter, mirroring pi-backend stat semantics. */
 	private reportStat(stat: AutoApproveStat): void {

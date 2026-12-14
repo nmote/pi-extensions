@@ -64,7 +64,6 @@ const usageBreakdowns = ["cacheWrite1h", "reasoning", "imageOutput"] as const;
 export interface SubagentSnapshot {
 	id: string;
 	backend?: "pi" | "vibe";
-	agent: string;
 	task: string;
 	taskNumber: number;
 	cwd: string;
@@ -312,7 +311,7 @@ class SubagentRun {
 	}
 
 	get displayName(): string {
-		return `${this.task.agent} ${this.id} in ${this.task.cwd}`;
+		return `Subagent ${this.id} in ${this.task.cwd}`;
 	}
 
 	setHooks(hooks: OperationHooks | undefined): void {
@@ -366,7 +365,6 @@ class SubagentRun {
 		const sessionFile = this.status === "starting" || this.status === "running" ? undefined : this.savedSession();
 		return {
 			id: this.id,
-			agent: this.task.agent,
 			task: this.currentTask,
 			taskNumber: this.taskNumber,
 			cwd: this.task.cwd,
@@ -1243,7 +1241,7 @@ export class SubagentManager {
 		}
 
 		const requestedRuns = externalTasks
-			.map((task) => `- ${task.agent}: ${JSON.stringify(task.cwd)}\n  Task:\n${formatTaskForApproval(task.task)}`)
+			.map((task) => `- ${JSON.stringify(task.cwd)}\n  Task:\n${formatTaskForApproval(task.task)}`)
 			.join("\n");
 		const confirmed = await this.enqueueDialog(
 			() => ctx.ui.confirm(

@@ -18,7 +18,7 @@ export function renderReceipt(
 	const title = operation === "continue" ? "Dispatched follow-up" : `Dispatched ${count} ${count === 1 ? "task" : "tasks"}`;
 	const lines = [theme.fg("toolTitle", theme.bold(title))];
 	for (const result of results) {
-		lines.push(`${theme.fg("muted", "↳ ")}${theme.fg("accent", plain(result.id))} · task ${result.taskNumber ?? 1} · ${plain(result.agent)} · ${plain(formatModel(result))}`);
+		lines.push(`${theme.fg("muted", "↳ ")}${theme.fg("accent", plain(result.id))} · task ${result.taskNumber ?? 1} · ${plain(formatModel(result))}`);
 		if (expanded || result.cwd !== parentCwd) lines.push(theme.fg("dim", `  cwd: ${plain(result.cwd)}`));
 		if (expanded) {
 			lines.push(theme.fg("dim", `  Backend: ${result.backend ?? "pi"}`));

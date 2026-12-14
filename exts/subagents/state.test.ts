@@ -18,7 +18,7 @@ const usage = {
 	input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
-const task = { task: "Work", agent: "general", cwd: "/project", systemPrompt: "Help" };
+const task = { task: "Work", cwd: "/project", systemPrompt: "Help" };
 const run: PersistedSubagentRun = {
 	parentCwd: task.cwd,
 	sessionDir: "/sessions",
@@ -26,7 +26,7 @@ const run: PersistedSubagentRun = {
 	accountedUsage: usage,
 	task,
 	snapshot: {
-		id: "run-1", agent: task.agent, task: task.task, cwd: task.cwd, taskNumber: 1,
+		id: "run-1", task: task.task, cwd: task.cwd, taskNumber: 1,
 		status: "idle", phase: "idle", startedAt: 1, updatedAt: 2, activity: [], usage, totalUsage: usage,
 	},
 };
@@ -37,8 +37,9 @@ function restore(data: unknown) {
 	}]);
 }
 
-check("restores v1 state without backend fields or pending outcomes",
-	isDeepStrictEqual(restore({ version: 1, runs: [run] }), { runs: [run], outcomes: [] }));
+const legacy = { ...run, task: { ...task, agent: "reviewer" }, snapshot: { ...run.snapshot, agent: "reviewer" } };
+check("restores v1 state without retaining legacy agent labels",
+	isDeepStrictEqual(restore({ version: 1, runs: [legacy] }), { runs: [run], outcomes: [] }));
 const vibeRun: PersistedSubagentRun = {
 	...run,
 	vibeSessionId: "vibe-session-1",
@@ -55,7 +56,7 @@ check("Vibe session state and independent pending outcome round-trip as v2", sav
 const presentedOutcome: PendingSubagentOutcome = {
 	...outcome, taskId: "task-2", taskNumber: 2,
 	presentation: {
-		agent: task.agent, task: task.task, cwd: task.cwd, phase: "task complete", startedAt: 2, updatedAt: 3,
+		task: task.task, cwd: task.cwd, phase: "task complete", startedAt: 2, updatedAt: 3,
 		activity: [{ at: 3, message: "task complete" }], usage, totalUsage: usage, vibeSessionId: "vibe-session-1",
 	},
 };

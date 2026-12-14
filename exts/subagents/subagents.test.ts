@@ -34,7 +34,6 @@ const fixture = join(testDir, "fixtures/fake-rpc-child.mjs");
 const childStopped = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
 const task = (text: string): ResolvedSubagentTask => ({
 	task: text,
-	agent: "general",
 	cwd: process.cwd(),
 	model: "fake/fake-model",
 	thinkingLevel: "off",
@@ -256,7 +255,7 @@ try {
 		check("empty session omits the subagent footer", footer.at(-1)?.key === "000-pi-04-subagents" && footer.at(-1)?.value === undefined);
 		const generalAccepted = await accept("subagent", "general", { task: "done general" });
 		const [generalAck] = generalAccepted.snapshots;
-		check("general delegation is acknowledged before executing", generalAck.agent === "general" && generalAck.taskNumber === 1 && generalAck.status === "starting" && generalAck.output === undefined);
+		check("general delegation is acknowledged before executing", generalAck.taskNumber === 1 && generalAck.status === "starting" && generalAck.output === undefined);
 		check("the footer counts a dispatched child as active", footer.at(-1)?.value === "[subagents: 1 active · 0 idle]");
 		const general = await complete(generalAccepted);
 		check("general delegation reports a final outcome and model usage separately from acceptance", general.snapshots[0]?.output === "done"
@@ -282,7 +281,7 @@ try {
 		check("parallel children and retained idle children are counted separately", footer.at(-1)?.value === "[subagents: 2 active · 1 idle]");
 		const parallelFinished = await complete(parallelAccepted);
 		const parallelAck = parallelAccepted.ack;
-		check("parallel batches dispatch each task as a general subagent", parallelFinished.snapshots.map(({ agent, output }) => `${agent}:${output}`).join(",") === "general:done,general:done");
+		check("parallel batches dispatch both tasks", parallelFinished.snapshots.map(({ output }) => output).join(",") === "done,done");
 		await rootRuntime.cancel(generalAck.id);
 		check("ending an idle child decrements the footer", footer.at(-1)?.value === "[subagents: 0 active · 2 idle]");
 		await rootRuntime.cancel();
@@ -295,7 +294,7 @@ try {
 		const receipt = renderDisplay(spawn, parallelAck);
 		const followUp = renderDisplay(tools.get("subagent_continue"), continuationAccepted.ack, ctx.cwd, true);
 		check("dispatch receipts identify accepted tasks without frozen progress", receipt.includes("Dispatched 2 tasks")
-			&& receipt.includes("general") && followUp.includes("Dispatched follow-up")
+			&& receipt.includes(parallelFinished.snapshots[0].id) && followUp.includes("Dispatched follow-up")
 			&& followUp.includes(generalAck.id) && followUp.includes("recall") && !/[◐$]|Elapsed:/.test(receipt + followUp));
 		const historical = { ...parallelAck, details: { ...parallelAck.details, results: parallelFinished.snapshots } };
 		check("historical dispatch cards retain final results", renderDisplay(spawn, historical, ctx.cwd, true).includes("Output"));
@@ -495,8 +494,7 @@ try {
 		{ task: "work" },
 		{ cwd: process.cwd(), model: "parent/model", thinkingLevel: "high", autoApproveMode: "auto" },
 	);
-	check("tasks resolve to the general agent with inherited parent settings", resolved.agent === "general"
-		&& resolved.model === "parent/model" && resolved.thinkingLevel === "high" && resolved.cwd === process.cwd());
+	check("tasks inherit parent settings", resolved.model === "parent/model" && resolved.thinkingLevel === "high" && resolved.cwd === process.cwd());
 	const override = resolveSubagentTask(
 		{ task: "work", model: "other/model", thinkingLevel: "low" },
 		{ cwd: process.cwd(), model: "parent/model", thinkingLevel: "high" },
@@ -911,7 +909,7 @@ try {
 		workingDirectoryApprovalTitle.includes("approval required") &&
 			workingDirectoryApprovalMessage.includes(JSON.stringify(process.cwd())) &&
 			workingDirectoryApprovalMessage.includes(JSON.stringify(canonicalHome)) &&
-			workingDirectoryApprovalMessage.includes(`- general: ${JSON.stringify(canonicalHome)}\n  Task:\n    ${crossDirectoryTask.replaceAll("\n", "\n    ")}`),
+			workingDirectoryApprovalMessage.includes(`- ${JSON.stringify(canonicalHome)}\n  Task:\n    ${crossDirectoryTask.replaceAll("\n", "\n    ")}`),
 	);
 
 	const cwdParent = join(agentDir, "cwd-parent");
@@ -956,7 +954,7 @@ try {
 	);
 	check(
 		"working-directory approval includes complete long task prompts",
-		deniedDifferentDirectoryMessage.includes(`- general: ${JSON.stringify(canonicalSibling)}\n  Task:\n    ${longDeniedTask.replaceAll("\n", "\n    ")}`) &&
+		deniedDifferentDirectoryMessage.includes(`- ${JSON.stringify(canonicalSibling)}\n  Task:\n    ${longDeniedTask.replaceAll("\n", "\n    ")}`) &&
 			!deniedDifferentDirectoryMessage.includes("    nested cwd"),
 	);
 	check("denied batch approval starts no children", deniedDifferentDirectory.status().length === 0);

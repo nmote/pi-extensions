@@ -31,7 +31,7 @@ export function registerOutcomeRenderer(pi: ExtensionAPI): void {
 			const output = plainText(content.slice(outputStart, outputEnd));
 			const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
 			const icon = theme.fg(status === "failed" ? "error" : "success", statusIcon(status));
-			const title = plainText(`${snapshot?.agent ?? "Subagent"} (${childId}) · task #${taskNumber}`);
+			const title = plainText(`Subagent ${childId} · task #${taskNumber}`);
 			const stats = snapshot ? ` · ${formatElapsedTime(snapshot)} · ${formatCost(snapshot)} · ${snapshot.usage.totalTokens} tokens` : "";
 			box.addChild(new Text(`${icon} ${theme.bold(title)}${theme.fg("muted", stats)}`, 0, 0));
 			box.addChild(new Spacer(1));

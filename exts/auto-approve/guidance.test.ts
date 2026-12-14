@@ -361,7 +361,7 @@ try {
 		onApprovalRequest: (ctx, title, choices) => requestApprovalDialog(rpcRoot.pi as any, ctx, title, choices),
 	});
 	try {
-		const running = manager.start([{ task: "guidance dialog", agent: "general", cwd: process.cwd(), systemPrompt: "test" }], process.cwd(), rpcRoot.ctx as any);
+		const running = manager.start([{ task: "guidance dialog", cwd: process.cwd(), systemPrompt: "test" }], process.cwd(), rpcRoot.ctx as any);
 		await editorOpened.promise;
 		const readTimeout = setTimeout(() => firstPolicyRead.resolve(), 2000);
 		await firstPolicyRead.promise;
