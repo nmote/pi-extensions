@@ -27,7 +27,7 @@ Configuration lives in `<agent-dir>/extensions/auto-approve.json`. First startup
 
 Imports concatenate permission lists; empty local lists do not clear imported entries. Local `defaultMode` overrides imports, evaluator fields merge individually, and deny rules always win. To customize bundled permissions, copy [defaults.json](defaults.json) into your own configuration and import that instead. The bundled policy allows most extension tools and a few other operations.
 
-Session-local tools and file access within cwd or configured roots are permitted by the base policy, excluding direct writes/edits to Git/Hg metadata; in-scope metadata reads are permitted; global skill reads and the running Pi installation's bundled documentation and examples (README, docs, examples, CHANGELOG) are also permitted, read-only. Unmatched calls prompt in `manual`, use the selected small model in `auto`, and proceed in `yolo`.
+Session-local tools and file access within cwd or configured roots are permitted by the base policy, excluding direct writes/edits to Git/Hg metadata; in-scope metadata reads are permitted; global skill reads and the Pi install dir (`~/.pi/agent/install` by default) plus the running installation's bundled documentation and examples (README, docs, examples, CHANGELOG) are also permitted, read-only. Unmatched calls prompt in `manual`, use the selected small model in `auto`, and proceed in `yolo`.
 
 The default `chat` backend uses the shared small model: choose an authenticated one with [`/small-model`](../small-model/README.md). There is no default, and calls may incur costs.
 

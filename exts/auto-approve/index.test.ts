@@ -168,6 +168,7 @@ async function main(): Promise<void> {
 			["../configured-write"],
 			[
 				join(temp, "skills"),
+				join(temp, "install"),
 				getReadmePath(),
 				getDocsPath(),
 				getExamplesPath(),
@@ -247,6 +248,7 @@ async function main(): Promise<void> {
 				evaluatorRequests.length === 0,
 		);
 		const installDocReads = [
+			join(temp, "install", "releases", "1.0.0", "node_modules", "pi", "package.json"),
 			join(getDocsPath(), "extensions.md"),
 			join(getExamplesPath(), "extensions/main.ts"),
 			getReadmePath(),
@@ -256,11 +258,11 @@ async function main(): Promise<void> {
 			installDocReads.map((path) => gate({ toolName: "read", input: { path } }, ctx)),
 		);
 		check(
-			"reads of the running installation's docs/examples are approved without evaluation",
+			"reads of the Pi install dir and the running installation's docs/examples are approved without evaluation",
 			installDocResults.every((result) => result === undefined) && evaluatorRequests.length === 0,
 		);
 		check(
-			"@-prefixed absolute install-doc read is approved without evaluation",
+			"@-prefixed absolute install-dir read is approved without evaluation",
 			(await gate({ toolName: "read", input: { path: `@${installDocReads[0]}` } }, ctx)) === undefined &&
 				evaluatorRequests.length === 0,
 		);
@@ -280,7 +282,7 @@ async function main(): Promise<void> {
 			"write within readRoots is evaluated with the path scope",
 			evaluatorRequests.length === 2 &&
 				!!evaluatorRequests[1]?.systemPrompt.includes(
-					`Read-only roots: ${join(temp, "skills")}, ${getReadmePath()}, ${getDocsPath()}, ${getExamplesPath()}, ${join(getPackageDir(), "CHANGELOG.md")}, /configured-read, /shared.`,
+					`Read-only roots: ${join(temp, "skills")}, ${join(temp, "install")}, ${getReadmePath()}, ${getDocsPath()}, ${getExamplesPath()}, ${join(getPackageDir(), "CHANGELOG.md")}, /configured-read, /shared.`,
 				),
 		);
 		await gate({ toolName: "write", input: { path: join(getExamplesPath(), "new/x.ts"), content: "" } }, ctx);
@@ -732,7 +734,7 @@ async function main(): Promise<void> {
 				loggedRecords[0].guidance === null,
 		);
 
-		const installRoots = [join(temp, "skills"), getReadmePath(), getDocsPath(), getExamplesPath(), join(getPackageDir(), "CHANGELOG.md")];
+		const installRoots = [join(temp, "skills"), join(temp, "install"), getReadmePath(), getDocsPath(), getExamplesPath(), join(getPackageDir(), "CHANGELOG.md")];
 		check(
 			"no-preset logs omit install roots without adding preset permissions",
 			JSON.stringify(loggedRecords[0].structuredContext) === JSON.stringify({

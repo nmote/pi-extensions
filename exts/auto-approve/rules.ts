@@ -362,7 +362,7 @@ export function symlinkNote(
 export interface EvaluatorInstructionScope {
 	/** Raw configured write roots; relative and `~` forms resolve against cwd. */
 	writeRoots: string[];
-	/** Complete read-root list: skills dir, install-doc roots, then raw configured read roots. */
+	/** Complete read-root list: skills dir, Pi install roots, then raw configured read roots. */
 	readRoots: string[];
 	/** Instructions from context rules matched to this call, in config order. */
 	matchedInstructions: string[];

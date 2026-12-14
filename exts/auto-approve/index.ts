@@ -10,7 +10,7 @@
  *              "review" rejects the call and offers explicit human escalation
  *   - yolo   : auto-approve (the deny list still blocks)
  *
- * Precedence (all modes): deny list > global skill read / installed-doc read /
+ * Precedence (all modes): deny list > global skill read / Pi install read /
  * in-scope file access > allow list > mode. Matching context rules only
  * supplement model evaluation; they never override allow or deny decisions.
  * Session guidance supersedes conflicting evaluator policy within its scope
@@ -141,8 +141,10 @@ function modeLabel(mode: Mode): string {
 export default function autoApprove(pi: ExtensionAPI): void {
 	const agentDir = getAgentDir();
 	const skillsDir = resolve(agentDir, "skills");
-	// Resolved from the running installation, so release updates apply on restart.
-	const installDocRoots = [
+	// Resolved from the running installation and agent dir, so release updates
+	// apply on restart. The install dir is ~/.pi/agent/install by default.
+	const installReadRoots = [
+		resolve(getAgentDir(), "install"),
 		getReadmePath(),
 		getDocsPath(),
 		getExamplesPath(),
@@ -432,10 +434,10 @@ export default function autoApprove(pi: ExtensionAPI): void {
 
 	/** Trusted evaluator context: the path scope, matching context rules, then any symlink note. */
 	function evaluatorContext(input: MatchInput, cwd: string): EvalLogRecord["structuredContext"] {
-		// The skills and installed-doc roots are read-only here so bash can inspect
+		// The skills and install roots are read-only here so bash can inspect
 		// what the read tool may.
 		const writeRoots = [...config.writeRoots];
-		const readRoots = [skillsDir, ...installDocRoots, ...config.readRoots];
+		const readRoots = [skillsDir, ...installReadRoots, ...config.readRoots];
 		const instructions = evaluatorInstructions(input, cwd, {
 			writeRoots,
 			readRoots,
@@ -443,7 +445,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 			homeDir,
 			realPath: realPathOf,
 		});
-		return { ...supplementalRoots({ writeRoots, readRoots }, [skillsDir, ...installDocRoots], builtinRoots), instructions };
+		return { ...supplementalRoots({ writeRoots, readRoots }, [skillsDir, ...installReadRoots], builtinRoots), instructions };
 	}
 
 	const evalWriter = new EvalLogWriter(agentDir);
@@ -683,15 +685,15 @@ export default function autoApprove(pi: ExtensionAPI): void {
 			// Relative configured roots resolve against the tool event's cwd.
 			const inWriteScope = isPathWithinRoots(path, ctx.cwd, config.writeRoots, ctx.cwd, homeDir, realPathOf);
 
-			// Reads within cwd, the write scope, readRoots, or the running
-			// installation's docs/examples are auto-approved.
+			// Reads within cwd, the write scope, readRoots, or the Pi install
+			// dir / installation docs/examples are auto-approved.
 			if (
 				toolName === "read" &&
 				(inWriteScope ||
 					isPathWithinRoots(
 						path,
 						ctx.cwd,
-						[...config.readRoots, ...installDocRoots],
+						[...config.readRoots, ...installReadRoots],
 						ctx.cwd,
 						homeDir,
 						realPathOf,
@@ -804,7 +806,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 						? `${small.provider}/${small.model}`
 						: "(not set — pick one with /small-model)";
 				ctx.ui.notify(
-					`Auto-approve\n  mode: ${modeLabel(mode)}\n  evaluator: ${config.evaluator.backend === "jev" ? evaluatorLabel() : `chat (${evalModel})`}\n  evaluator effort: ${config.evaluator.reasoningEffort}\n  allow: ${config.allow.length} rule(s), deny: ${config.deny.length} rule(s), context: ${config.context.length} rule(s)\n  writeRoots: ${["<cwd>", ...config.writeRoots].join(", ")}\n  readRoots: ${["<cwd>", "<writeRoots>", skillsDir, ...installDocRoots, ...config.readRoots].join(", ")}`,
+					`Auto-approve\n  mode: ${modeLabel(mode)}\n  evaluator: ${config.evaluator.backend === "jev" ? evaluatorLabel() : `chat (${evalModel})`}\n  evaluator effort: ${config.evaluator.reasoningEffort}\n  allow: ${config.allow.length} rule(s), deny: ${config.deny.length} rule(s), context: ${config.context.length} rule(s)\n  writeRoots: ${["<cwd>", ...config.writeRoots].join(", ")}\n  readRoots: ${["<cwd>", "<writeRoots>", skillsDir, ...installReadRoots, ...config.readRoots].join(", ")}`,
 					"info",
 				);
 				return;
