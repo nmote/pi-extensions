@@ -24,6 +24,10 @@ export function configPath(): string {
 }
 
 export function loadSmallModel(path = configPath()): SmallModelConfig {
+	return loadModelSelection(path);
+}
+
+export function loadModelSelection(path: string): SmallModelConfig {
 	if (!existsSync(path)) return {};
 
 	try {
@@ -33,12 +37,16 @@ export function loadSmallModel(path = configPath()): SmallModelConfig {
 			model: typeof raw.model === "string" ? raw.model : undefined,
 		};
 	} catch (error) {
-		console.error(`small-model: could not parse ${path}: ${error}`);
+		console.error(`Could not parse ${path}: ${error}`);
 		return {};
 	}
 }
 
 export function saveSmallModel(provider: string, model: string, path = configPath()): void {
+	saveModelSelection(path, provider, model);
+}
+
+export function saveModelSelection(path: string, provider: string, model: string): void {
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, `${JSON.stringify({ provider, model }, null, 2)}\n`);
 }
