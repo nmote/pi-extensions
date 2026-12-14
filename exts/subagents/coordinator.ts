@@ -319,7 +319,7 @@ export class SubagentCoordinator {
 	beforeShutdown(): void {
 		if (isHeadless(this.ctx) && !this.paused && !this.waiter) {
 			this.reconcile();
-			if (this.hasActiveWork() || this.hasPendingOutcomes()) this.failOneShot();
+			if (this.hasOutstandingWork()) this.failOneShot();
 		}
 		this.fenced = true;
 		this.clearWakeup();
@@ -358,13 +358,13 @@ export class SubagentCoordinator {
 		this.reconcile({ completedDispatch: "all" });
 		if (this.fenced || this.paused || ctx.signal?.aborted) return;
 		if (event.outcome !== "completed") {
-			if (isHeadless(ctx) && (this.hasActiveWork() || this.hasPendingOutcomes())) this.failOneShot();
+			if (isHeadless(ctx) && this.hasOutstandingWork()) this.failOneShot();
 			return;
 		}
 		this.reconcileInFlight(event);
 		const result = this.propose(event);
 		if (!result && isHeadless(ctx) && !event.continue && !event.context.pendingMessages.length
-			&& (this.hasActiveWork() || this.hasPendingOutcomes())) this.failOneShot();
+			&& this.hasOutstandingWork()) this.failOneShot();
 		return result;
 	}
 
@@ -393,6 +393,10 @@ export class SubagentCoordinator {
 			if (job.status !== "running") jobs.push(job);
 		}
 		return { runs, jobs };
+	}
+
+	hasOutstandingWork(): boolean {
+		return this.hasActiveWork() || this.hasPendingOutcomes();
 	}
 
 	private hasActiveWork(): boolean {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,11 +12,15 @@ import {
 	type AgentSession, type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import autonomous from "../autonomous/index.ts";
+import { formatItem } from "../backlog/store.ts";
 import { registerSubagents } from "./index.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-rpc-child.mjs", import.meta.url));
 const root = await mkdtemp(join(tmpdir(), "pi-subagent-async-"));
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const originalBacklog = process.env.PI_BACKLOG_DIR;
+process.env.PI_BACKLOG_DIR = root;
 process.env.PI_CODING_AGENT_DIR = root;
 
 type Request = TranscriptContext["messages"];
@@ -130,6 +134,41 @@ const subagentUsage = (session: AgentSession) => session.sessionManager.getEntri
 	entry.type === "usage" && entry.kind === "subagent" ? [entry.usage.totalTokens] : []);
 
 try {
+	const objective = (status: "approved" | "done") => writeFile(join(root, "abc123.md"), formatItem({
+		id: "abc123", title: "Test", status, repos: [root], created: "today", updated: "today", body: "",
+	}));
+	await objective("approved");
+	let completing = false;
+	await inSession("rpc", (_, number) => {
+		if (number === 2) return [call("dispatch", "subagent", { task: "hang" })];
+		if (number === 4) return [call("escape", "autonomy_escape", { reason: "Need a decision" })];
+		return text("Progress summary");
+	}, async (session, requests) => {
+		await session.prompt("/autonomous abc123");
+		await until(() => requests.length >= 3 && session.isIdle, "autonomy waiting on a child");
+		assert.equal(requests.length, 3, "one nudge after a summary, none while waiting");
+		const nudge = requests[1]!.at(-1);
+		assert.ok(nudge?.role === "user");
+		assert.match(contentText(nudge.content), /abc123.*autonomy_escape/);
+		assert.ok(session.getActiveToolNames().includes("autonomy_escape"));
+		await session.prompt("/pause");
+		await session.reload();
+		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+		await session.prompt("/autonomous abc123");
+		await until(() => requests.length >= 5 && session.isIdle, "escape and final explanation");
+		assert.equal(requests.length, 5);
+		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+		completing = true;
+		await session.prompt("/autonomous abc123");
+		await until(() => requests.length >= 6 && session.isIdle, "completed objective");
+		assert.equal(requests.length, 6);
+		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+	}, (pi) => {
+		autonomous(pi);
+		pi.on("turn_end", async () => { if (completing) await objective("done"); });
+	});
+	console.log("  ok  autonomy nudges once, yields to a child, and stops on pause, escape or completion");
+
 	// The hanging sibling must not delay either result. Only real results may wake a one-shot wait.
 	const question = "Blocked: Which option, one or two?";
 	const followUpOutput = "done";
@@ -236,6 +275,8 @@ try {
 	}), () => new Promise((resolve) => dialogs.push(resolve)));
 	console.log("  ok  RPC wakes idle and delivers to busy supervisors at the next safe boundary");
 } finally {
+	if (originalBacklog === undefined) delete process.env.PI_BACKLOG_DIR;
+	else process.env.PI_BACKLOG_DIR = originalBacklog;
 	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
 	await rm(root, { force: true, recursive: true });

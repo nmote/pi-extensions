@@ -19,6 +19,7 @@
     "extensions": [
       "./exts/agent-config/index.ts",
       "./exts/auto-approve/index.ts",
+      "./exts/autonomous/index.ts",
       "./exts/backlog/index.ts",
       "./exts/cloud-agents/index.ts",
       "./exts/conversation-only/index.ts",

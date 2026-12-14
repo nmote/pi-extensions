@@ -362,6 +362,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.on("session_start", (_event, ctx) => {
 		closing = false;
 		openHistory(ctx);
+		pi.events.emit("subagents:work-probe", () => history?.coordinator.hasOutstandingWork() ?? false);
 		if (vibeProbeInvocation === null) return;
 		void probeVibeAliases(ctx.cwd, vibeProbeInvocation, probe.signal).then((values) => {
 			if (closing || !values.length) return;

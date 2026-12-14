@@ -1,6 +1,7 @@
 {
   "defaultMode": "auto",
   "allow": [
+    { "tool": "autonomy_escape", "description": "Stop autonomous mode" },
     { "tool": "backlog", "description": "Persistent backlog; writes only its own store" },
     { "tool": "bash_status", "description": "Inspect background Bash jobs" },
     { "tool": "bash_cancel", "description": "Cancel background Bash jobs" },
