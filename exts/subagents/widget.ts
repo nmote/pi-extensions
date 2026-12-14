@@ -50,9 +50,9 @@ function compact(run: SubagentSnapshot, width: number, cwd: string, theme: Theme
 	const model = `task ${run.taskNumber} · ${formatModel(run)}`;
 	const directory = run.cwd === cwd ? "" : `cwd: ${run.cwd}`;
 	if (summary) {
-		return [line(`${icon} ${run.id} · ${details} · ${run.phase} · ${context} · ${run.agent} · ${model} — ${task}${directory ? ` · ${directory}` : ""}`)];
+		return [line(`${icon} ${run.id} · ${details} · ${run.phase} · ${context} · ${model} — ${task}${directory ? ` · ${directory}` : ""}`)];
 	}
-	return [line(`${icon} ${run.agent} ${run.id} · ${model} — ${task}`), line(`  ${details} · ${context} · ${run.phase}`),
+	return [line(`${icon} ${run.id} · ${model} — ${task}`), line(`  ${details} · ${context} · ${run.phase}`),
 		...(directory ? [theme.fg("dim", truncateToWidth(`  ${plain(directory)}`, width, "…"))] : [])];
 }
 

@@ -67,7 +67,7 @@ export function formatModel(result: SubagentSnapshot): string {
 
 export function formatResultHeading(result: SubagentSnapshot): string {
 	const status = result.status === "failed" && result.failureKind ? `failed (${result.failureKind}${result.recoverable ? "; recoverable" : ""})` : result.status;
-	return `### ${result.agent} (${result.id}) — task ${result.taskNumber ?? 1} · ${status} · ${formatCost(result)}`;
+	return `### ${result.id} — task ${result.taskNumber ?? 1} · ${status} · ${formatCost(result)}`;
 }
 
 export function formatExpandedMetadata(result: SubagentSnapshot): string {
@@ -104,7 +104,7 @@ export function formatStatusList(results: SubagentSnapshot[]): string {
 }
 
 export function formatRunStatus(result: SubagentSnapshot, now = Date.now()): string {
-	return `${statusIcon(result.status)} ${result.agent} ${result.id} · task ${result.taskNumber ?? 1} · ${formatModel(result)} · ${formatElapsedTime(result, now)} · ${formatCost(result)} · ${formatContextUsage(result)} · ${result.phase}${result.recoverable ? " · recoverable via subagent_continue" : ""}`;
+	return `${statusIcon(result.status)} ${result.id} · task ${result.taskNumber ?? 1} · ${formatModel(result)} · ${formatElapsedTime(result, now)} · ${formatCost(result)} · ${formatContextUsage(result)} · ${result.phase}${result.recoverable ? " · recoverable via subagent_continue" : ""}`;
 }
 
 export function formatActivity(result: SubagentSnapshot): string {

@@ -14,7 +14,7 @@ function snapshot(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
 	totalUsage.totalTokens = 456;
 	totalUsage.cost.total = 0.034;
 	return {
-		id: "abc123", agent: "helper", task: "Review tests", taskNumber: 2, cwd: process.cwd(),
+		id: "abc123", agent: "general", task: "Review tests", taskNumber: 2, cwd: process.cwd(),
 		model: "provider/model", thinkingLevel: "high", phase: "model thinking", status: "running",
 		startedAt: Date.now(), updatedAt: Date.now(), activity: [], usage, totalUsage,
 		contextUsage: { tokens: 2_000, percent: 2, contextWindow: 100_000 }, ...overrides,
@@ -80,7 +80,7 @@ await test("active widget batches streamed updates, ticks elapsed time, and stop
 		assert.deepEqual(h.counts(), { installs: 1, clears: 0, renders: 0, reads: 1, disposals: 0 });
 		assert.deepEqual(h.render(160), [
 			"─ Background tasks ".padEnd(160, "─"),
-			"◐ helper abc123 · task 2 · provider/model (high) — Review tests",
+			"◐ abc123 · task 2 · provider/model (high) — Review tests",
 			"  0s · $0.012 · 2.0%/100k · model thinking",
 		]);
 		t.mock.timers.tick(1000);
@@ -133,7 +133,7 @@ await test("widget condenses whole runs before hiding them and prioritizes appro
 		h.setRuns(snapshot(), waiting);
 		await Promise.resolve();
 		const wide = h.render(160).join("\n");
-		assert.match(wide, /\n\x1b\[33m! helper waiting .* — 🧪 検証 fix results/);
+		assert.match(wide, /\n\x1b\[33m! waiting .* — 🧪 検証 fix results/);
 		assert.match(wide, /cwd: \/elsewhere/);
 		assert.doesNotMatch(wide, /\x1b\[31m/);
 		h.terminal.rows = 16;
@@ -183,7 +183,7 @@ await test("inspection hides the widget, pages through live details, and restore
 		assert.match(text, /Background tasks · 2 running/);
 		assert.match(text, /Saved session: \/tmp\/saved-session/);
 		assert.match(text, /Read final file/);
-		assert.match(text, /helper \(second\)/);
+		assert.match(text, /second — task 2/);
 
 		h.setRuns(snapshot({ task: "New task" }));
 		h.widget.update();
@@ -210,7 +210,7 @@ await test("bash jobs share chronological rows, expansion, and the live budget w
 		assert.deepEqual(h.render(100).slice(1, 4), [
 			"◐ bash build — make check",
 			"  9s / 30s timeout · 編集中",
-			"◐ helper abc123 · task 2 · provider/model (high) — Review tests",
+			"◐ abc123 · task 2 · provider/model (high) — Review tests",
 		]);
 		assert.equal(h.render(100).length, 5);
 
