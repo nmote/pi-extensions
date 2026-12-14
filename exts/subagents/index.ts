@@ -34,9 +34,7 @@ import { VIBE_MODELS_CHANNEL } from "../shared/vibe-models.ts";
 import { probeVibeAliases, type VibeInvocation } from "./vibe.ts";
 import { evaluateVibeCall } from "./vibe-policy.ts";
 import {
-	discoverNamedAgents,
 	type DispatchDefaults,
-	formatNamedAgentCatalog,
 	resolveSubagentTask,
 	type SubagentTaskInput,
 } from "./agents.ts";
@@ -85,7 +83,6 @@ const MAX_PARALLEL_TASKS = 8;
 
 const TaskFields = {
 	task: Type.String({ minLength: 1, description: "Specific task to delegate" }),
-	agent: Type.Optional(Type.String({ description: "Named agent to use; omit for a general subagent" })),
 	slot: Type.Optional(Type.Union([Type.Literal("routine"), Type.Literal("complex")], { description: "Use saved preferences for this slot" })),
 	cwd: Type.Optional(Type.String({ description: "Working directory; relative paths resolve from the parent cwd; paths outside its directory tree require user approval" })),
 	model: Type.Optional(Type.String({ description: "Model as provider/id or an unambiguous model pattern" })),
@@ -94,12 +91,8 @@ const TaskFields = {
 
 const TaskItem = Type.Object(TaskFields);
 const SpawnParams = Type.Object({
+	...TaskFields,
 	task: Type.Optional(TaskFields.task),
-	agent: TaskFields.agent,
-	slot: TaskFields.slot,
-	cwd: TaskFields.cwd,
-	model: TaskFields.model,
-	thinkingLevel: TaskFields.thinkingLevel,
 	tasks: Type.Optional(
 		Type.Array(TaskItem, {
 			minItems: 1,
@@ -275,10 +268,6 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 
 	registerOutcomeRenderer(pi);
 	const invocation = resolvePiInvocation();
-	const discovery = discoverNamedAgents();
-	const namedAgents = discovery.agents;
-	let catalogListed = false;
-	let catalogAvailable = false;
 	let history: SubagentHistory | undefined;
 	let closing = false;
 	let parkedWake: ReturnType<typeof setImmediate> | undefined;
@@ -371,7 +360,6 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	const probe = new AbortController();
 	pi.on("session_start", (_event, ctx) => {
 		closing = false;
-		catalogListed = catalogAvailable = false;
 		openHistory(ctx);
 		if (vibeProbeInvocation === null) return;
 		void probeVibeAliases(ctx.cwd, vibeProbeInvocation, probe.signal).then((values) => {
@@ -388,10 +376,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.on("session_tree", (_event, ctx) => {
 		if (parkedWake) clearImmediate(parkedWake);
 		parkedWake = undefined;
-		if (!closing && !history) {
-			catalogListed = catalogAvailable = false;
-			openHistory(ctx);
-		}
+		if (!closing && !history) openHistory(ctx);
 	});
 	pi.on("session_shutdown", async () => {
 		closing = true;
@@ -399,8 +384,6 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		await stopHistory();
 	});
 	pi.on("turn_start", (_event, ctx) => {
-		// The catalog must be read before dispatching named tasks, not in the same tool batch.
-		catalogAvailable = catalogListed;
 		if (!closing && !history) openHistory(ctx);
 	});
 	pi.on("turn_end", (event, ctx) => history?.coordinator.turnEnd(event, ctx));
@@ -417,29 +400,17 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 
 	registerBashTools(pi, (ctx) => requireHistory(ctx).coordinator.jobs);
 
-	pi.registerTool({
-		name: "list_subagents",
-		label: "List Subagents",
-		description: "List every discovered named subagent with its full frontmatter description and any discovery errors. Read-only; no model call.",
-		promptSnippet: "List named subagents and their selection guidance on demand",
-		parameters: Type.Object({}),
-		async execute() {
-			catalogListed = true;
-			return { content: [{ type: "text", text: formatNamedAgentCatalog(discovery) }], details: {} };
-		},
-	});
-
 	function registerSubagentTool(config: SubagentModelsConfig): void {
 		const policy = describeSubagentModelPolicy(config);
 		pi.registerTool({
 			name: "subagent",
 			label: "Subagent",
-			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution; final results and failures arrive automatically. Call list_subagents before selecting a named agent; general delegation needs no lookup. Each task may select its cwd, model, thinking level, and routine or complex slot. Use vibe/<alias> for Mistral Vibe. Successful children remain idle with their context. ${policy.text}`,
+			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution; final results and failures arrive automatically. Each task may select its cwd, model, thinking level, and routine or complex slot. Use vibe/<alias> for Mistral Vibe. Successful children remain idle with their context. ${policy.text}`,
 			promptSnippet: "Delegate substantial, focused work to isolated supervised agents",
 			promptGuidelines: [
 				"Use subagent only when independent investigation has clear value over startup and context-transfer cost. Work directly on trivial, mechanical, narrowly scoped, or directly verifiable tasks.",
-				"Before using subagent for review, inspect the change, identify a concrete risk, and select only specialties that match it. Treat delegation as one checkpoint per logical change.",
-				"Call list_subagents before setting subagent.agent or any subagent.tasks[].agent; use the returned descriptions to choose a named agent. General subagents do not need this lookup.",
+				"Before using subagent for review, inspect the change, identify a concrete risk, and select only skills that match it. Treat delegation as one checkpoint per logical change.",
+				"When a skill applies, explicitly instruct the subagent to use it by name in the task.",
 				"Do not use subagent to repeat a review unless later work materially changes the behavior or risk reviewed. Scope each task to the concrete question and relevant files or functions.",
 				"Reuse an idle, failed, or cancelled subagent with a usable saved session via subagent_continue so it retains context; consider the interruption before retrying. Use subagent_cancel to end it when finished.",
 				"Acceptance is not success. Results, failures and blocking questions arrive automatically; do not poll or wait with a tool.",
@@ -462,23 +433,9 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 					thinkingLevel: ctx.thinkingLevel,
 					autoApproveMode: getAutoApproveMode(pi),
 				};
-				const inputs: SubagentTaskInput[] = hasBatch
-					? params.tasks!
-					: [
-							{
-								task: params.task!,
-								agent: params.agent,
-								slot: params.slot,
-								cwd: params.cwd,
-								model: params.model,
-								thinkingLevel: params.thinkingLevel,
-							},
-						];
-				if (!catalogAvailable && inputs.some((input) => input.agent)) {
-					throw new Error("Call list_subagents and read its result before delegating to a named subagent");
-				}
+				const inputs: SubagentTaskInput[] = hasBatch ? params.tasks! : [{ ...params, task: params.task! }];
 				const config = loadSubagentModels();
-				const tasks = inputs.map((input) => resolveSubagentTask(input, defaults, namedAgents, config));
+				const tasks = inputs.map((input) => resolveSubagentTask(input, defaults, config));
 				return subagentResult("spawn", await requireHistory(ctx).manager.dispatch(tasks, ctx.cwd, ctx, signal, toolCallId));
 			},
 			renderCall(args, theme) {
@@ -500,7 +457,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.registerTool({
 		name: "subagent_continue",
 		label: "Continue Subagent",
-		description: "Give an idle, failed, or cancelled subagent with a usable saved session a related task or an answer to a blocking question. Returns acceptance immediately; the outcome arrives automatically. Keeps its agent, model, cwd and context, with the parent's current approval mode. Pi retains its thinking level and tools with current guidance and Fast preference; Vibe rereads slot effort. Loading a Vibe session may resume unfinished work; check for side effects before retrying. Protocol/approval-policy failures and missing sessions cannot be recovered.",
+		description: "Give an idle, failed, or cancelled subagent with a usable saved session a related task or an answer to a blocking question. Returns acceptance immediately; the outcome arrives automatically. Keeps its model, cwd and context, with the parent's current approval mode. Pi retains its thinking level and tools with current guidance and Fast preference; Vibe rereads slot effort. Loading a Vibe session may resume unfinished work; check for side effects before retrying. Protocol/approval-policy failures and missing sessions cannot be recovered.",
 		parameters: Type.Object({
 			id: Type.String({ minLength: 1, description: "Idle, failed, or cancelled subagent ID with a usable saved session" }),
 			task: Type.String({ minLength: 1, description: "Follow-up task or answer and next step" }),
@@ -549,8 +506,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 				ctx.ui.notify(formatStatusResults(results), "info");
 				return;
 			}
-			const diagnostics = discovery.errors.length ? `\n\nNamed agent errors:\n${discovery.errors.join("\n")}` : "";
-			ctx.ui.notify(`${formatStatusResults(manager.status())}${diagnostics}`, discovery.errors.length ? "warning" : "info");
+			ctx.ui.notify(formatStatusResults(manager.status()), "info");
 		},
 	});
 

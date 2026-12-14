@@ -12,7 +12,6 @@ import {
 	loadAgentConfig,
 } from "./index.ts";
 import { resolveImports } from "./imports.ts";
-import { discoverAgents } from "./agents.ts";
 import { agentConfigPaths } from "./config.ts";
 
 let failures = 0;
@@ -113,54 +112,13 @@ try {
 	check("absent optional instructions permit an unchanged prompt", absent.ok && absent.files.length === 0 && appendAgentConfig("base", absent) === "base");
 	check("absent root diagnostics are explicit", formatDiagnostics(paths, absent).includes("status: absent (optional)"));
 
-	mkdirSync(paths.defaultAgents, { recursive: true });
+	mkdirSync(agentDir, { recursive: true });
 	mkdirSync(join(repository, "agent-config"), { recursive: true });
 	mkdirSync(join(home, ".config/agent-config"), { recursive: true });
 	writeFileSync(join(home, ".config/agent-config/local.md"), "local\n");
 	writeFileSync(join(repository, "agent-config/CONTEXT.md"), "@./shared.md\n@~/.config/agent-config/local.md\n");
 	writeFileSync(join(repository, "agent-config/shared.md"), "shared\n");
 	writeFileSync(paths.root, `@${join(repository, "agent-config/CONTEXT.md")}\n`);
-	writeFileSync(join(paths.defaultAgents, "valid.md"), "---\nname: valid\ndescription: Valid agent\nmodel: inherit\ntools: \"Read, Bash, Grep, Glob\" # inspection only\n---\nBody\n");
-	writeFileSync(join(paths.defaultAgents, "editable.md"), "---\nname: editable\ndescription: Editing agent\ntools:\n  - Read # inspect\n  - Edit\n  - Write\n---\nEdit files\n");
-	writeFileSync(join(paths.defaultAgents, "commented.md"), "---\nname: \"commented\" # shared\ndescription: Commented agent # purpose\ntools: [Read, Grep, WebFetch] # inspect\n---\nInspect\n");
-	writeFileSync(join(paths.defaultAgents, "empty.md"), "---\nname: empty\ndescription: No tools\ntools: []\n---\nAsk\n");
-	writeFileSync(join(paths.defaultAgents, "unrestricted.md"), "---\nname: unrestricted\ndescription: Unrestricted agent\n---\nWork\n");
-	writeFileSync(join(paths.defaultAgents, "invalid.md"), "Body only\n");
-	writeFileSync(join(paths.defaultAgents, "malformed.md"), "---\nname: \"malformed\ndescription: Bad YAML\n---\nBody\n");
-	writeFileSync(join(paths.defaultAgents, "unsupported.md"), "---\nname: unsupported\ndescription: Bad tools\ntools: Read, WebSearch\n---\nBody\n");
-	writeFileSync(join(paths.defaultAgents, "ignored.txt"), "not an agent\n");
-
-	const agents = discoverAgents(paths.defaultAgents);
-	check("agent discovery lists valid Markdown definitions", agents.names.join(",") === "commented,editable,empty,unrestricted,valid");
-	const validAgent = agents.definitions.find((definition) => definition.name === "valid");
-	check(
-		"agent discovery returns executable definitions",
-		validAgent?.model === "inherit" && validAgent.systemPrompt === "Body",
-	);
-	check(
-		"agent discovery maps Claude tool names to Pi tools",
-		validAgent?.tools?.join(",") === "read,bash,grep,find,ls",
-	);
-	check(
-		"agent discovery parses tool lists and YAML comments",
-		agents.definitions.find((definition) => definition.name === "editable")?.tools?.join(",") === "read,edit,write" &&
-			agents.definitions.find((definition) => definition.name === "commented")?.tools?.join(",") === "read,grep,web_fetch",
-	);
-	check(
-		"agents without a tool list inherit normal tools",
-		agents.definitions.find((definition) => definition.name === "unrestricted")?.tools === undefined,
-	);
-	check(
-		"an empty tool list remains an explicit restriction",
-		agents.definitions.find((definition) => definition.name === "empty")?.tools?.length === 0,
-	);
-	check(
-		"agent discovery isolates invalid definitions",
-		agents.errors.length === 3 &&
-			agents.errors.some((error) => error.includes("invalid.md")) &&
-			agents.errors.some((error) => error.includes("malformed.md")) &&
-			agents.errors.some((error) => error.includes("unsupported tool")),
-	);
 
 	const state = loadAgentConfig(paths, home);
 	check("configuration loads", state.ok && state.content === "shared\nlocal\n");

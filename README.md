@@ -11,7 +11,7 @@ extension's README lists its commands, agent tools, and usage requirements.
 
 | Extension | Purpose |
 |---|---|
-| [agent-config](exts/agent-config/README.md) | Shared instructions and named-agent configuration |
+| [agent-config](exts/agent-config/README.md) | Shared instructions with recursive imports |
 | [auto-approve](exts/auto-approve/README.md) | Tool permissions and model-assisted approval |
 | [backlog](exts/backlog/README.md) | Persistent repository-labeled work and dependency graphs |
 | [cloud-agents](exts/cloud-agents/README.md) | Cursor and Codex Cloud dispatch, status, and local handoff |

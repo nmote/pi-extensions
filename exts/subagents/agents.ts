@@ -1,11 +1,8 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { discoverConfiguredAgents } from "../agent-config/config.ts";
-import type { NamedAgentDefinition } from "../agent-config/agents.ts";
 import type { SubagentModelsConfig, SubagentModelSlot } from "./model-config.ts";
 
 export interface SubagentTaskInput {
 	task: string;
-	agent?: string;
 	slot?: SubagentModelSlot;
 	cwd?: string;
 	model?: string;
@@ -34,12 +31,6 @@ export interface ResolvedSubagentTask {
 	vibeThinkingOverride?: ThinkingLevel;
 }
 
-export interface NamedAgentDiscovery {
-	directory: string | undefined;
-	agents: NamedAgentDefinition[];
-	errors: string[];
-}
-
 export const VIBE_APPROVAL_SENTENCE = "If a tool call is rejected and no safer alternative exists, escalate it with request_human_review, explaining in the justification why the call is needed. If that escalation call itself times out, end your turn without retrying; after continuation, retry the exact call to be asked again.";
 const SUPERVISION_INTRO = "You are a subagent supervised by a parent coding agent. Complete only the delegated task and report a concise, concrete result.";
 const SUPERVISION_OUTRO = "You cannot spawn subagents. Follow all global and repository instructions loaded by Pi.";
@@ -65,22 +56,6 @@ export function upgradeSubagentTask(task: ResolvedSubagentTask): ResolvedSubagen
 	};
 }
 
-export function discoverNamedAgents(): NamedAgentDiscovery {
-	const discovery = discoverConfiguredAgents();
-	return { directory: discovery.directory, agents: discovery.definitions, errors: discovery.errors };
-}
-
-export function formatNamedAgentCatalog(discovery: NamedAgentDiscovery): string {
-	const entries = [...discovery.agents]
-		.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-		.map((agent) => `${agent.name}: ${agent.description}`)
-		.join("\n\n") || "none";
-	const errors = discovery.errors.length
-		? `\n\nDiscovery errors:\n${[...discovery.errors].sort().join("\n")}`
-		: "";
-	return `Agent directory: ${discovery.directory ?? "invalid configuration"}\n\nNamed subagents:\n${entries}${errors}`;
-}
-
 export function resolveVibeThinkingLevel(
 	task: Pick<ResolvedSubagentTask, "slot" | "vibeThinkingOverride">,
 	config: SubagentModelsConfig | undefined,
@@ -92,50 +67,32 @@ export function resolveVibeThinkingLevel(
 export function resolveSubagentTask(
 	input: SubagentTaskInput,
 	defaults: DispatchDefaults,
-	namedAgents: NamedAgentDefinition[],
 	config?: SubagentModelsConfig,
 ): ResolvedSubagentTask {
 	const task = input.task.trim();
 	if (!task) throw new Error("Subagent task cannot be empty");
 
-	let definition: NamedAgentDefinition | undefined;
-	if (input.agent) {
-		definition = namedAgents.find((candidate) => candidate.name === input.agent);
-		if (!definition) {
-			const available = namedAgents.map((candidate) => candidate.name).join(", ") || "none";
-			throw new Error(`Unknown subagent "${input.agent}". Named agents: ${available}`);
-		}
-	}
-
 	const ref = input.slot && input.model === undefined ? config?.[input.slot] : undefined;
 	const slot = ref ? input.slot : undefined;
-	const configuredModel = ref ? `${ref.provider}/${ref.model}` : input.model ?? definition?.model;
+	const configuredModel = ref ? `${ref.provider}/${ref.model}` : input.model;
 	const model = !configuredModel || configuredModel === "inherit" ? defaults.model : configuredModel;
 	const vibeModel = model?.startsWith("vibe/") ? model.slice("vibe/".length) : undefined;
 	const backend = vibeModel !== undefined ? "vibe" : "pi";
 	if (vibeModel !== undefined && !vibeModel.trim()) throw new Error('Vibe needs a model alias: use "vibe/<alias>"');
-	if (backend === "vibe" && definition?.tools !== undefined) {
-		throw new Error(`named agent "${definition.name}" restricts its tools; the Vibe backend cannot enforce a tool list — select a Pi model`);
-	}
-	const supervision = supervisionPrompt(backend);
-	const systemPrompt = definition?.systemPrompt.trim()
-		? `${supervision}\n\n${definition.systemPrompt.trim()}`
-		: supervision;
 
 	return {
 		task,
-		agent: definition?.name ?? "general",
+		agent: "general",
 		cwd: input.cwd ?? defaults.cwd,
 		backend, slot, model,
 		autoApproveMode: defaults.autoApproveMode,
-		systemPrompt,
+		systemPrompt: supervisionPrompt(backend),
 		...(backend === "vibe" ? {
 			vibeModel,
 			thinkingLevel: resolveVibeThinkingLevel({ slot, vibeThinkingOverride: input.thinkingLevel }, config),
 			vibeThinkingOverride: input.thinkingLevel,
 		} : {
 			thinkingLevel: input.thinkingLevel ?? ref?.thinkingLevel ?? defaults.thinkingLevel,
-			tools: definition?.tools,
 		}),
 	};
 }

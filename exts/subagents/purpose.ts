@@ -2,7 +2,6 @@ const MAX_PURPOSE_LENGTH = 100;
 
 interface SpawnTask {
 	task?: string;
-	agent?: string;
 }
 
 interface SpawnCall extends SpawnTask {
@@ -23,22 +22,16 @@ export function summarizePurpose(task?: string): string {
 	return `${characters.slice(0, MAX_PURPOSE_LENGTH - 1).join("").trimEnd()}…`;
 }
 
-function taskPurpose(task: SpawnTask): string {
-	const purpose = summarizePurpose(task.task);
-	return `${task.agent || "general"}${purpose ? ` · ${purpose}` : ""}`;
-}
-
 export function formatSpawnCall(args: SpawnCall, styles: SpawnCallStyles): string {
 	const title = styles.title("subagent ");
 	if (args.tasks?.length) {
-		const purposes = args.tasks.map((task) => styles.muted(`  ${taskPurpose(task)}`));
+		const purposes = args.tasks.map((task) => styles.muted(`  ${summarizePurpose(task.task) || "…"}`));
 		return `${title}${styles.accent(`${args.tasks.length} parallel tasks`)}\n${purposes.join("\n")}`;
 	}
 	const purpose = summarizePurpose(args.task);
 	return (
 		title +
-		styles.accent(args.agent || "general") +
-		(purpose ? styles.muted(` · ${purpose}`) : "") +
+		styles.accent(purpose || "…") +
 		(args.cwd ? styles.muted(` in ${args.cwd}`) : "")
 	);
 }

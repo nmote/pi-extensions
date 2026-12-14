@@ -1,17 +1,12 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { initTheme, type ExtensionAPI, type ExtensionContext, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { type AutoApproveStat, FAST_MODE_STATE_CHANNEL, SUBAGENT_RUN_ID_ENV, SUBAGENT_TOKEN_ENV, SUBAGENT_PROTOCOL_ENV, SUBAGENT_PROTOCOL_VERSION, SUBAGENT_HANDSHAKE_COMMAND, protocolAck } from "../shared/subagent-protocol.ts";
-import {
-	discoverNamedAgents,
-	formatNamedAgentCatalog,
-	resolveSubagentTask,
-	type ResolvedSubagentTask,
-} from "./agents.ts";
+import { resolveSubagentTask, type ResolvedSubagentTask } from "./agents.ts";
 import { formatSpawnCall, summarizePurpose } from "./purpose.ts";
 import { BASH_STATUS_KEY } from "../shared/footer-status.ts";
 import subagents, { registerSubagents } from "./index.ts";
@@ -149,31 +144,6 @@ const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
 try {
-	await mkdir(join(agentDir, "extensions"));
-	const definitions = join(agentDir, "test-agents");
-	await mkdir(definitions);
-	await writeFile(join(definitions, "correctness-reviewer.md"), "---\nname: correctness-reviewer\ndescription: Inspect correctness\ntools: Read, Bash, Grep, Glob\n---\nReview the given code.\n");
-	await writeFile(join(definitions, "mcp-reader.md"), "---\nname: mcp-reader\ndescription: Inspect MCP data\ntools: Read, MCP\n---\nInspect data.\n");
-	await writeFile(join(agentDir, "extensions/agent-config.json"), JSON.stringify({ agents: "../test-agents" }));
-	const discovery = discoverNamedAgents();
-	const namedAgents = ["correctness-reviewer"];
-	check("named agents are discoverable", namedAgents.every((name) => discovery.agents.some((agent) => agent.name === name)));
-	check("named agents have valid frontmatter", discovery.errors.length === 0);
-	const catalogFixture = {
-		directory: "/agents",
-		agents: [
-			{ name: "zeta", description: "Full zeta description\nwith examples", systemPrompt: "", filePath: "zeta.md" },
-			{ name: "alpha", description: "Full alpha description", systemPrompt: "", filePath: "alpha.md" },
-		],
-		errors: ["zeta.md: invalid frontmatter", "alpha.md: missing description"],
-	};
-	check(
-		"catalog includes full descriptions and errors in stable order",
-		formatNamedAgentCatalog(catalogFixture) ===
-			"Agent directory: /agents\n\nNamed subagents:\nalpha: Full alpha description\n\nzeta: Full zeta description\nwith examples\n\nDiscovery errors:\nalpha.md: missing description\nzeta.md: invalid frontmatter",
-	);
-	check("empty catalog is explicit", formatNamedAgentCatalog({ directory: "/agents", agents: [], errors: [] }) === "Agent directory: /agents\n\nNamed subagents:\nnone");
-
 	const shutdowns: Array<() => Promise<void>> = [];
 	const register = (entries: any[] = []) => {
 		const usageEntries: UsageRecord[] = [];
@@ -279,17 +249,14 @@ try {
 		const rootRuntime = register();
 		const { tools, usageEntries, beginTurn, setMode, accept, complete, runTask } = rootRuntime;
 		const spawn = tools.get("subagent");
-		const list = tools.get("list_subagents");
 		const footer: Array<{ key: string; value: string | undefined }> = [];
 		const ctx = { ...context({ setStatus: (key, value) => footer.push({ key, value }) }), cwd: process.cwd(), mode: "rpc", model: { provider: "fake", id: "fake-model" }, thinkingLevel: "off" } as ExtensionContext;
 		await rootRuntime.beginSession(ctx);
 		beginTurn();
 		check("empty session omits the subagent footer", footer.at(-1)?.key === "000-pi-04-subagents" && footer.at(-1)?.value === undefined);
-		check("catalog is a read-only tool with no parameters", !!list && Object.keys(list.parameters.properties).length === 0);
-		check("spawn prompt omits named agent names", !spawn.description.includes("correctness-reviewer"));
 		const generalAccepted = await accept("subagent", "general", { task: "done general" });
 		const [generalAck] = generalAccepted.snapshots;
-		check("general delegation is acknowledged before executing without catalog lookup", generalAck.agent === "general" && generalAck.taskNumber === 1 && generalAck.status === "starting" && generalAck.output === undefined);
+		check("general delegation is acknowledged before executing", generalAck.agent === "general" && generalAck.taskNumber === 1 && generalAck.status === "starting" && generalAck.output === undefined);
 		check("the footer counts a dispatched child as active", footer.at(-1)?.value === "[subagents: 1 active · 0 idle]");
 		const general = await complete(generalAccepted);
 		check("general delegation reports a final outcome and model usage separately from acceptance", general.snapshots[0]?.output === "done"
@@ -309,70 +276,41 @@ try {
 			&& continued.ack.usage === undefined && continued.snapshots[0].totalUsage.totalTokens === 36);
 		check("idle outcome identifies the task and explains reuse", continued.notification.includes(`Subagent ${generalAck.id} · task 2`)
 			&& continued.notification.includes("subagent_continue"));
-		const namedError = await errorMessage(spawn.execute("named", { task: "done named", agent: "correctness-reviewer" }, undefined, undefined, ctx));
-		const batchError = await errorMessage(spawn.execute("batch", { tasks: [
-			{ task: "done general" }, { task: "done named", agent: "correctness-reviewer" },
-		] }, undefined, undefined, ctx));
-		const before = await rootRuntime.status();
-		check("named delegation requires catalog lookup", namedError.includes("Call list_subagents"));
-		check("mixed batches fail before starting any children", batchError.includes("Call list_subagents") && before.length === 1);
-		const catalog = await list.execute("catalog", {}, undefined, undefined, ctx);
-		check("catalog returns the discovered definitions", catalog.content[0]?.text === formatNamedAgentCatalog(discovery));
-		const sameTurnError = await errorMessage(spawn.execute("same-turn", { task: "done named", agent: "correctness-reviewer" }, undefined, undefined, ctx));
-		check("named delegation waits until the parent has seen the catalog", sameTurnError.includes("read its result"));
-		beginTurn();
-		const named = await runTask("subagent", "named", { task: "done named", agent: "correctness-reviewer" });
-		check("named delegation succeeds after catalog lookup", named.snapshots[0]?.agent === "correctness-reviewer" && named.snapshots[0]?.output === "done");
-		const mixedAccepted = await accept("subagent", "mixed", { tasks: [
-			{ task: "done plain" }, { task: "done named", agent: "correctness-reviewer" },
+		const parallelAccepted = await accept("subagent", "parallel", { tasks: [
+			{ task: "done plain" }, { task: "done second" },
 		] });
-		check("parallel children and retained idle children are counted separately", footer.at(-1)?.value === "[subagents: 2 active · 2 idle]");
-		const mixedFinished = await complete(mixedAccepted);
-		const mixed = mixedAccepted.ack;
-		check("mixed batches succeed after catalog lookup", mixedFinished.snapshots.map(({ agent, output }) => `${agent}:${output}`).join(",") === "general:done,correctness-reviewer:done");
+		check("parallel children and retained idle children are counted separately", footer.at(-1)?.value === "[subagents: 2 active · 1 idle]");
+		const parallelFinished = await complete(parallelAccepted);
+		const parallelAck = parallelAccepted.ack;
+		check("parallel batches dispatch each task as a general subagent", parallelFinished.snapshots.map(({ agent, output }) => `${agent}:${output}`).join(",") === "general:done,general:done");
 		await rootRuntime.cancel(generalAck.id);
-		check("ending an idle child decrements the footer", footer.at(-1)?.value === "[subagents: 0 active · 3 idle]");
+		check("ending an idle child decrements the footer", footer.at(-1)?.value === "[subagents: 0 active · 2 idle]");
 		await rootRuntime.cancel();
 		check("ending all children omits the footer", footer.at(-1)?.value === undefined);
-		const anotherRuntime = register();
-		await anotherRuntime.beginSession(ctx);
-		anotherRuntime.beginTurn();
-		const resetError = await errorMessage(anotherRuntime.tools.get("subagent").execute("reset", { task: "done named", agent: "correctness-reviewer" }, undefined, undefined, ctx));
-		check("lookup gate resets in a new parent runtime", resetError.includes("Call list_subagents"));
-
-		await rm(join(agentDir, "extensions/agent-config.json"));
-		const unchangedCatalog = await list.execute("cached", {}, undefined, undefined, ctx);
-		check("catalog changes require reload", unchangedCatalog.content[0]?.text === formatNamedAgentCatalog(discovery));
-		const emptyRuntime = register();
-		await emptyRuntime.beginSession(ctx);
-		const emptyCatalog = await emptyRuntime.tools.get("list_subagents").execute("empty", {}, undefined, undefined, ctx);
-		check("a new runtime discovers an absent default directory", emptyCatalog.content[0]?.text === formatNamedAgentCatalog({ directory: join(agentDir, "agents"), agents: [], errors: [] }));
-		const emptyGeneral = await emptyRuntime.runTask("subagent", "general", { task: "done general" });
-		check("general delegation needs no named definitions", emptyGeneral.snapshots[0]?.agent === "general" && emptyGeneral.snapshots[0]?.output === "done");
 
 		initTheme("dark", false);
 		const displayTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 		const renderDisplay = (tool: any, result: any, cwd = ctx.cwd, expanded = false) =>
 			tool.renderResult(result, { expanded }, displayTheme, { cwd }).render(240).join("\n");
-		const receipt = renderDisplay(spawn, mixed);
+		const receipt = renderDisplay(spawn, parallelAck);
 		const followUp = renderDisplay(tools.get("subagent_continue"), continuationAccepted.ack, ctx.cwd, true);
 		check("dispatch receipts identify accepted tasks without frozen progress", receipt.includes("Dispatched 2 tasks")
-			&& receipt.includes("correctness-reviewer") && followUp.includes("Dispatched follow-up")
+			&& receipt.includes("general") && followUp.includes("Dispatched follow-up")
 			&& followUp.includes(generalAck.id) && followUp.includes("recall") && !/[◐$]|Elapsed:/.test(receipt + followUp));
-		const historical = { ...mixed, details: { ...mixed.details, results: mixedFinished.snapshots } };
+		const historical = { ...parallelAck, details: { ...parallelAck.details, results: parallelFinished.snapshots } };
 		check("historical dispatch cards retain final results", renderDisplay(spawn, historical, ctx.cwd, true).includes("Output"));
 		const differentCwd = join(testDir, "fixtures");
-		const mixedCwdDisplay = { ...mixed, details: { ...mixed.details, results: [
-			mixed.details.results[0], { ...mixed.details.results[1], cwd: differentCwd },
+		const parallelCwdDisplay = { ...parallelAck, details: { ...parallelAck.details, results: [
+			parallelAck.details.results[0], { ...parallelAck.details.results[1], cwd: differentCwd },
 		] } };
 		check("spawn and continuation displays identify only a different cwd", [spawn, tools.get("subagent_continue")].every((tool) => {
-			const text = renderDisplay(tool, mixedCwdDisplay);
-			return text.includes(`\n  cwd: ${differentCwd}`) && text.split("cwd:").length === 2 && !renderDisplay(tool, mixed).includes("cwd:");
+			const text = renderDisplay(tool, parallelCwdDisplay);
+			return text.includes(`\n  cwd: ${differentCwd}`) && text.split("cwd:").length === 2 && !renderDisplay(tool, parallelAck).includes("cwd:");
 		}));
 		const parentCwdAlias = join(agentDir, "display-cwd");
 		await symlink(ctx.cwd, parentCwdAlias);
-		check("parent cwd aliases do not add directory labels", !renderDisplay(spawn, mixed, parentCwdAlias).includes("cwd:"));
-		check("unavailable parent cwd preserves the result display", renderDisplay(spawn, mixedCwdDisplay, join(agentDir, "missing-cwd")).includes(`cwd: ${differentCwd}`));
+		check("parent cwd aliases do not add directory labels", !renderDisplay(spawn, parallelAck, parentCwdAlias).includes("cwd:"));
+		check("unavailable parent cwd preserves the result display", renderDisplay(spawn, parallelCwdDisplay, join(agentDir, "missing-cwd")).includes(`cwd: ${differentCwd}`));
 
 		const blockers = await accept("subagent", "blockers", { tasks: [{ task: "ask" }, { task: "hang" }] });
 		const [{ id: blockedId }, { id: hangingId }] = blockers.snapshots;
@@ -553,32 +491,15 @@ try {
 	} finally {
 		await Promise.all(shutdowns.map((shutdown) => shutdown()));
 	}
-	const reviewer = resolveSubagentTask(
-		{ task: "review", agent: "correctness-reviewer" },
+	const resolved = resolveSubagentTask(
+		{ task: "work" },
 		{ cwd: process.cwd(), model: "parent/model", thinkingLevel: "high", autoApproveMode: "auto" },
-		discovery.agents,
 	);
-	check("reviewer inherits parent model", reviewer.model === "parent/model" && reviewer.thinkingLevel === "high");
-	check(
-		"inspection agent tools exclude file-mutating built-ins",
-		reviewer.tools?.join(",") === "read,bash,grep,find,ls",
-	);
-	const unrestricted = resolveSubagentTask(
-		{ task: "implement", agent: "implementer" },
-		{ cwd: process.cwd(), model: "parent/model", thinkingLevel: "high" },
-		[{ name: "implementer", description: "Implement changes", systemPrompt: "Work", filePath: "/agents/implementer.md" }],
-	);
-	check("named agents without explicit tools inherit normal tools", unrestricted.tools === undefined);
-	const editable = resolveSubagentTask(
-		{ task: "implement", agent: "implementer" },
-		{ cwd: process.cwd(), model: "parent/model", thinkingLevel: "high" },
-		[{ name: "implementer", description: "Implement changes", systemPrompt: "Work", tools: ["read", "edit", "write"], filePath: "/agents/implementer.md" }],
-	);
-	check("named agents can opt into file-mutating tools", editable.tools?.join(",") === "read,edit,write");
+	check("tasks resolve to the general agent with inherited parent settings", resolved.agent === "general"
+		&& resolved.model === "parent/model" && resolved.thinkingLevel === "high" && resolved.cwd === process.cwd());
 	const override = resolveSubagentTask(
 		{ task: "work", model: "other/model", thinkingLevel: "low" },
 		{ cwd: process.cwd(), model: "parent/model", thinkingLevel: "high" },
-		discovery.agents,
 	);
 	check("task can override model", override.model === "other/model" && override.thinkingLevel === "low");
 	check(
@@ -597,32 +518,23 @@ try {
 	check(
 		"single spawn log includes its purpose",
 		formatSpawnCall(
-			{ agent: "correctness-reviewer", task: "  Review   parser\nDetails", cwd: "/repo" },
+			{ task: "  Review   parser\nDetails", cwd: "/repo" },
 			identityStyles,
-		) === "subagent correctness-reviewer · Review parser in /repo",
+		) === "subagent Review parser in /repo",
 	);
 	check(
 		"batch spawn log lists each purpose and tolerates partial arguments",
 		formatSpawnCall(
-			{ tasks: [{ agent: "simplicity-reviewer", task: "Simplify code\nDetails" }, {}] },
+			{ tasks: [{ task: "Simplify code\nDetails" }, {}] },
 			identityStyles,
-		) === "subagent 2 parallel tasks\n  simplicity-reviewer · Simplify code\n  general",
+		) === "subagent 2 parallel tasks\n  Simplify code\n  …",
 	);
 
-	const mcpReader = resolveSubagentTask(
-		{ task: "recall mcp", agent: "mcp-reader" },
-		{ cwd: process.cwd() },
-		discovery.agents,
-	);
-	check("MCP grant maps to tool_search", mcpReader.tools?.join(",") === "read,tool_search");
-	for (const launchTask of [task("recall general"), { ...reviewer, task: "recall reviewer" }, { ...unrestricted, task: "recall unrestricted" }, mcpReader]) {
-		const manager = makeManager();
-		const [result] = await manager.start([launchTask], process.cwd(), context());
-		const { args } = JSON.parse(result.output!);
-		const enabled = launchTask === mcpReader;
-		check(`MCP launch policy for ${launchTask.agent}`, args.includes("--no-mcp") === !enabled && (!enabled || args[args.indexOf("--tools") + 1] === "read,tool_search"));
-		await manager.cancel();
-	}
+	const noMcp = makeManager();
+	const [noMcpResult] = await noMcp.start([task("recall general")], process.cwd(), context());
+	const { args: noMcpArgs } = JSON.parse(noMcpResult.output!);
+	check("MCP is disabled by default", noMcpArgs.includes("--no-mcp"));
+	await noMcp.cancel();
 
 	const simple = makeManager();
 	let sameDirectoryApprovalCalls = 0;

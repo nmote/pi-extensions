@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { SessionManager, type ExtensionAPI, type ExtensionContext, type ModelRegistry, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { VIBE_MODELS_CHANNEL } from "../shared/vibe-models.ts";
 import { AcpClient } from "./acp.ts";
-import { discoverNamedAgents, resolveSubagentTask, VIBE_APPROVAL_SENTENCE, type SubagentTaskInput } from "./agents.ts";
+import { resolveSubagentTask, VIBE_APPROVAL_SENTENCE, type SubagentTaskInput } from "./agents.ts";
 import { registerSubagents } from "./index.ts";
 import { SubagentManager, type SubagentManagerOptions, type SubagentSnapshot, type UsageTotals } from "./manager.ts";
 import type { SubagentModelsConfig } from "./model-config.ts";
@@ -19,9 +19,6 @@ let failures = 0;
 function check(name: string, condition: boolean): void {
 	if (condition) console.log(`  ok  ${name}`);
 	else { failures++; console.error(`FAIL  ${name}`); }
-}
-function throws(fn: () => unknown, message: RegExp): boolean {
-	try { fn(); return false; } catch (error) { return error instanceof Error && message.test(error.message); }
 }
 
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "pi-vibe-test-")));
@@ -49,10 +46,9 @@ function manager(onApprovalRequest?: SubagentManagerOptions["onApprovalRequest"]
 	managers.push(result);
 	return result;
 }
-const agents = discoverNamedAgents().agents;
 const task = (input?: Partial<SubagentTaskInput>, mode = "manual") => resolveSubagentTask({
 	task: "/literal task", slot: "routine", ...input,
-}, { cwd, autoApproveMode: mode }, agents, preferences);
+}, { cwd, autoApproveMode: mode }, preferences);
 const opts = [
 	{ optionId: "allow_once", name: "Allow once", kind: "allow_once" },
 	{ optionId: "allow_always", name: "Allow session", kind: "allow_always" },
@@ -122,17 +118,12 @@ const timeout = setTimeout(() => {
 	process.exit(1);
 }, 20_000);
 try {
-	const direct = resolveSubagentTask({ task: "test", model }, { cwd }, agents);
+	const direct = resolveSubagentTask({ task: "test", model }, { cwd });
 	check("an explicit Vibe model needs no saved configuration",
 		direct.backend === "vibe" && direct.model === model && direct.vibeModel === alias);
 	const slotted = task();
 	check("a Vibe slot supplies the backend, alias and effort",
 		slotted.backend === "vibe" && slotted.model === model && slotted.vibeModel === alias && slotted.thinkingLevel === "minimal");
-	const named = { name: "reviewer", model, description: "Test agent", systemPrompt: "", filePath: "(test)" };
-	const namedInput = { task: "test", agent: named.name };
-	check("a named agent can select Vibe by model", resolveSubagentTask(namedInput, { cwd }, [named]).backend === "vibe");
-	check("Vibe rejects named agents with tool restrictions, including an empty allowlist", [["read"], []].every((tools) =>
-		throws(() => resolveSubagentTask(namedInput, { cwd }, [{ ...named, tools }]), /cannot enforce a tool list/)));
 	const original = { file_path: "private.txt" };
 	const normalized = normalizeVibeCall("file_system.read_file", original);
 	check("Vibe normalization maps file tools, preserves path precedence and leaves wire arguments intact", normalized.tool === "read"
@@ -173,7 +164,7 @@ try {
 	const promptText = rows().map((row) => row.promptText ?? "").join("\n");
 	check("vibe subagent prompt includes the global agent config block", withConfig?.status === "idle"
 		&& promptText.includes("<global_user_instructions>") && promptText.includes("Shared global test instructions."));
-	const pi = resolveSubagentTask({ task: "test", slot: "complex" }, { cwd }, [], { complex: { provider: "test", model: "pi", thinkingLevel: "high" } });
+	const pi = resolveSubagentTask({ task: "test", slot: "complex" }, { cwd }, { complex: { provider: "test", model: "pi", thinkingLevel: "high" } });
 	check("Pi may select a saved Pi slot", pi.model === "test/pi" && pi.thinkingLevel === "high");
 
 	const select = (id: string, category: string, values: string[]) => ({ id, category, type: "select", currentValue: values[0],
@@ -431,7 +422,7 @@ try {
 		&& outcomes().join() === "reject_once,reject_once");
 	await timed.shutdown();
 
-	const piPrompt = resolveSubagentTask({ task: "t" }, { cwd }, agents).systemPrompt;
+	const piPrompt = resolveSubagentTask({ task: "t" }, { cwd }).systemPrompt;
 	const vibePrompt = task().systemPrompt;
 	check("both prompts ask for text blockers and keep backend-specific approval instructions",
 		vibePrompt.includes("**Blocked:**") && vibePrompt.includes("Do not call ask_user_question")
@@ -561,7 +552,7 @@ try {
 	});
 	managers.push(cancelled);
 	const toolSignal = new AbortController();
-	const piTask = resolveSubagentTask({ task: "done" }, { cwd, autoApproveMode: "manual" }, agents);
+	const piTask = resolveSubagentTask({ task: "done" }, { cwd, autoApproveMode: "manual" });
 	const [accepted, piChild] = await cancelled.dispatch([task(), piTask], cwd, ctx, toolSignal.signal, "accept-cancel");
 	toolSignal.abort();
 	const dialogSignalAfterDispatch = await approvalReady;
