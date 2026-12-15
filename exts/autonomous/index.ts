@@ -79,23 +79,26 @@ export default function autonomous(pi: ExtensionAPI) {
 	pi.on("session_tree", (_, ctx) => restore(ctx, false));
 
 	pi.registerCommand("autonomous", {
-		description: "Arm autonomous work for your next prompt: /autonomous <id>",
+		description: "Enable autonomy for the current run or your next prompt: /autonomous <id>",
 		async handler(args, ctx) {
 			const id = args.trim();
 			if (!isItemId(id)) {
 				const status = state ? `${state.id}: ${state.stopped ?? (state.armed ? "armed" : "active")}` : "inactive";
 				return ctx.ui.notify(`Autonomy ${status}. Usage: /autonomous <id>`, "info");
 			}
-			if (!ctx.isIdle()) return ctx.ui.notify("Start autonomy when Pi is idle.", "warning");
+			const idle = ctx.isIdle();
 			const request = ++startRequest;
 			const reason = await stopReason(id);
 			if (request !== startRequest) return;
 			if (reason) return ctx.ui.notify(`Cannot start autonomy for ${id}: ${reason}`, "warning");
-			if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
-			state = { id, armed: true };
+			if (ctx.hasPendingMessages()) return ctx.ui.notify("Wait for queued messages before enabling autonomy.", "warning");
+			if (idle !== ctx.isIdle() || (!idle && (!ctx.signal || ctx.signal.aborted))) {
+				return ctx.ui.notify("Cannot enable autonomy during a run transition. Try again.", "warning");
+			}
+			state = idle ? { id, armed: true } : { id };
 			pi.appendEntry(STATE, state);
 			refresh(ctx);
-			ctx.ui.notify(`Autonomy armed for ${id}. Send your prompt to start.`, "info");
+			ctx.ui.notify(idle ? `Autonomy armed for ${id}. Send your prompt to start.` : `Autonomy active for ${id}.`, "info");
 		},
 	});
 	pi.registerCommand("pause", {

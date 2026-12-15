@@ -1,6 +1,8 @@
 # Autonomous mode
 
-Run `/autonomous <backlog-id>` while idle to arm autonomy. Your next prompt starts work with the autonomy guidance alongside it. This grants no approvals. The footer shows whether the objective is armed or active. `/autonomous` shows the last stop reason.
+Run `/autonomous <backlog-id>` during a run to activate autonomy without steering the agent. The first nudge delivers the guidance. While idle, the command arms autonomy and sends the guidance alongside your next prompt. Wait for queued messages to clear before enabling autonomy.
+
+Autonomy grants no approvals. The footer shows whether the objective is armed or active. `/autonomous` shows the last stop reason.
 
 After a final response, Pi nudges the agent to continue unless the item is done, dropped or unreadable. Outstanding subagents and background Bash jobs deliver their own results instead. There is no retry, time or cost limit on nudges.
 
