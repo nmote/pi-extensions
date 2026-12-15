@@ -15,14 +15,14 @@ Bash jobs share subagent delivery and shutdown rules. Aborting stops running job
 - `/jobs` — Inspect active Bash jobs and subagents. `/jobs cancel <id|all>` stops running work and leaves idle children available.
 
 - `/subagents` — Show child status. `/subagents live` opens the full live view in the TUI. `/subagents cancel <id|all>` ends children.
-- `/subagent-models [execution|judgment [clear|effort <level|clear>]]` — Show preferences, pick a model for a slot, or clear that slot. Use `effort <level>` to set its thinking-level recommendation and `effort clear` to remove only that recommendation. Levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Set a model before setting effort; changing the model preserves effort. Unset slots inherit the session model.
+- `/subagent-models [execution|judgment [clear|effort <level|clear>]]` — Show preferences, pick a model for a slot, or clear that slot. Use `effort <level>` to set its thinking-level recommendation and `effort clear` to remove only that recommendation. Levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Set a model before setting effort; changing the model preserves effort.
 - `/_subagent-task` — Internal child-only approval-policy update; not for manual use.
 - `/_subagent-handshake` — Internal child-only protocol check; not for manual use.
 - `/_subagent-fast` — Internal child-only Fast preference update provided by [fast-mode](../fast-mode/README.md); not for manual use.
 
 ## Agent tools
 
-- `subagent` — Dispatch one task or up to eight concurrent tasks. Choose a slot, model, thinking level, and cwd. For specialized work, name the skill in the task, e.g. `Use the correctness-reviewer skill to check cancellation races in manager.ts. Report findings only.` Paths outside the parent's directory tree require your direct approval after resolving symlinks, before dispatch.
+- `subagent` — Dispatch one task or up to eight concurrent tasks. Each task requires exactly one configured `slot` or explicit `model`. Use `model: "inherit"` for the session model. Thinking level and cwd are optional. For specialized work, name the skill in the task, e.g. `Use the correctness-reviewer skill to check cancellation races in manager.ts. Report findings only.` Paths outside the parent's directory tree require your direct approval after resolving symlinks, before dispatch.
 - `subagent_continue` — Dispatch a related task or answer a blocking question for an eligible child with a usable saved session.
 - `subagent_status` — List children in one line each, active first, then resumable. Pass an ID for progress, latest outcome, and usage.
 - `subagent_cancel` — Stop a child and wait for cleanup, or omit the ID to stop all live children. Cancellation dismisses pending dialogs in the TUI and does not send a second failure notification. Pi's RPC protocol cannot close a client's dialog; cancellation releases the server queue and ignores late replies.
@@ -31,7 +31,7 @@ Dispatch tools validate the request and return accepted child IDs, task numbers,
 
 Choose by what the child must decide, not task size. Use `execution` for well-specified work you can verify, such as applying a refactor across many files. Use `judgment` to identify risks, weigh tradeoffs, or resolve ambiguity, even in a one-line change.
 
-Model and effort preferences are saved in `<agent-dir>/extensions/subagent-models.json`. Model precedence: explicit `model`, selected `slot`, session model. An explicit model bypasses slot effort. `thinkingLevel` overrides any saved effort.
+Model and effort preferences are saved in `<agent-dir>/extensions/subagent-models.json`. `thinkingLevel` overrides any saved effort.
 
 ## Outcome delivery
 

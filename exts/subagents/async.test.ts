@@ -171,7 +171,7 @@ try {
 
 	let completing = false;
 	await inSession("rpc", (_, number) => {
-		if (number === 2) return [call("dispatch", "subagent", { task: "hang" })];
+		if (number === 2) return [call("dispatch", "subagent", { task: "hang", model: "inherit" })];
 		if (number === 4) return [call("escape", "autonomy_escape", { reason: "Need a decision" })];
 		return text("Progress summary");
 	}, async (session, requests) => {
@@ -215,7 +215,7 @@ try {
 	let continued = false;
 	await inSession("json", (request, number) => {
 		if (number === 1) return [
-			call("dispatch", "subagent", { tasks: [{ task: "hang" }, { task: "ask" }] }),
+			call("dispatch", "subagent", { tasks: [{ task: "hang", model: "inherit" }, { task: "ask", model: "inherit" }] }),
 			call("shell", "bash", { command: `echo '${bashOutput}'`, run_in_background: true }),
 		];
 		if (!continued && sees(request, question)) {
@@ -252,7 +252,7 @@ try {
 	console.log("  ok  JSON waits without polling, continues a finished sibling, and aborts");
 
 	await inSession("rpc", (_, number) => number === 1 ? [
-		call("dispatch", "subagent", { task: "hang" }),
+		call("dispatch", "subagent", { task: "hang", model: "inherit" }),
 		call("shell", "bash", { command: "sleep 30", run_in_background: true }),
 	] : text("waiting"), async (session, requests) => {
 		session.setActiveToolsByName([...session.getActiveToolNames(), "bash"]);
@@ -275,7 +275,7 @@ try {
 	const hold = new Promise<void>((resolve) => { releaseHold = resolve; });
 	let holding = false;
 	await inSession("rpc", (request, number) => {
-		if (number === 1) return [call("dispatch", "subagent", { task: "permission" })];
+		if (number === 1) return [call("dispatch", "subagent", { task: "permission", model: "inherit" })];
 		if (number === 3) return [call("again", "subagent_continue", { id: acknowledgedChild(request, 0), task: "permission" })];
 		if (number === 5) return [call("unrelated", "hold", {})];
 		return text("ready");

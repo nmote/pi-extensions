@@ -128,7 +128,7 @@ async function main(): Promise<void> {
 		const command = commands.get("subagent-models");
 		const picker = pickerCtx("test/tiny");
 		await command.handler("", picker.ctx);
-		check("command shows an unset judgment slot", picker.notifications.at(-1)?.message.includes("Judgment subagent model: not set (session model)") === true);
+		check("command shows an unset judgment slot", picker.notifications.at(-1)?.message.includes("Judgment subagent model: not set") === true);
 		await command.handler("judgment effort medium", picker.ctx);
 		check("effort requires a model", picker.notifications.at(-1)?.level === "error" && loadSubagentModels().judgment === undefined);
 		await command.handler("judgment", picker.ctx);
@@ -154,7 +154,7 @@ async function main(): Promise<void> {
 		await command.handler("judgment effort high", picker.ctx);
 		await command.handler("judgment clear", picker.ctx);
 		check("command clearing judgment keeps other slots", loadSubagentModels().judgment === undefined && loadSubagentModels().execution?.model === "small");
-		check("clearing restores the session-model guidance", tools.get("subagent")?.description.includes("judgment -> the session model"));
+		check("clearing marks the slot unset", tools.get("subagent")?.description.includes("judgment -> not set"));
 
 		check("the picker lists no Vibe entries without discovered aliases", first.options().every((id) => !id.startsWith("vibe/")));
 		saveSubagentEffort("execution", "high");

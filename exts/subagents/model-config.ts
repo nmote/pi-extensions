@@ -117,9 +117,9 @@ export interface SubagentModelPolicy {
 
 /** Build advisory model guidance from the saved preferences. */
 export function describeSubagentModelPolicy(config: SubagentModelsConfig): SubagentModelPolicy {
-	const execution = config.execution ? formatModelRef(config.execution) : "the session model";
-	const judgment = config.judgment ? formatModelRef(config.judgment) : "the session model";
-	const text = `Preferred subagent models: execution -> ${execution}; judgment -> ${judgment}. Pass the slot to use its saved model and effort. Honor an explicit user request for a model or thinking level first.`;
+	const execution = config.execution ? formatModelRef(config.execution) : "not set";
+	const judgment = config.judgment ? formatModelRef(config.judgment) : "not set";
+	const text = `Each task requires exactly one of slot or model. Use model: "inherit" for the session model. Slots select saved model and effort: execution -> ${execution}; judgment -> ${judgment}. Honor an explicit user request for a model or thinking level first.`;
 	return { text, guidelines: [text, SLOT_GUIDANCE] };
 }
 

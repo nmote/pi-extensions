@@ -52,7 +52,7 @@ function manager(onApprovalRequest?: SubagentManagerOptions["onApprovalRequest"]
 	return result;
 }
 const task = (input?: Partial<SubagentTaskInput>, mode = "manual") => resolveSubagentTask({
-	task: "/literal task", slot: "execution", ...input,
+	task: "/literal task", slot: input?.model === undefined ? "execution" : undefined, ...input,
 }, { cwd, autoApproveMode: mode }, preferences);
 const opts = [
 	{ optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -305,7 +305,7 @@ try {
 		chunk(undefined, " final"), chunk("answer", " answer"),
 		{ stopReason: "end_turn", usage: { inputTokens: 5, outputTokens: 3, cachedReadTokens: 2, totalTokens: 10 } }]);
 	const [streamed] = await manager().start([task({ model: `vibe/${otherAlias}` })], cwd, ctx);
-	check("an explicit alias overrides the execution slot in ACP and usage snapshots", streamed?.model === `vibe/${otherAlias}`
+	check("an explicit alias is used in ACP and usage snapshots", streamed?.model === `vibe/${otherAlias}`
 		&& rows().some((row) => row.configId === "model" && row.value === otherAlias));
 	check("chunks accumulate by message ID, ignoring thoughts and appending chunks without IDs", streamed?.output === "new final answer");
 	check("camelCase prompt response usage is counted", streamed?.usage.input === 5 && streamed.usage.output === 3
@@ -329,7 +329,7 @@ try {
 		!!mcpEnv && mcpEnv[0]?.name === "pi-supervisor" && mcpEnv[0]?.tool_timeout_sec >= 365 * 24 * 3600);
 
 	const invalid = manager();
-	const [unknown] = await invalid.start([task({ model: "vibe/nope", slot: undefined })], cwd, ctx);
+	const [unknown] = await invalid.start([task({ model: "vibe/nope" })], cwd, ctx);
 	check("unknown aliases fail with advertised aliases", unknown?.status === "failed" && !!unknown.error?.includes(`Advertised by vibe-acp: ${alias}`));
 
 	scenario([...done]);
@@ -430,7 +430,7 @@ try {
 		&& outcomes().join() === "reject_once,reject_once");
 	await timed.shutdown();
 
-	const piPrompt = resolveSubagentTask({ task: "t" }, { cwd }).systemPrompt;
+	const piPrompt = resolveSubagentTask({ task: "t", model: "fake/fake-model" }, { cwd }).systemPrompt;
 	const vibePrompt = task().systemPrompt;
 	check("both prompts ask for text blockers and keep backend-specific approval instructions",
 		vibePrompt.includes("**Blocked:**") && vibePrompt.includes("Do not call ask_user_question")
@@ -560,7 +560,7 @@ try {
 	});
 	managers.push(cancelled);
 	const toolSignal = new AbortController();
-	const piTask = resolveSubagentTask({ task: "done" }, { cwd, autoApproveMode: "manual" });
+	const piTask = resolveSubagentTask({ task: "done", model: "fake/fake-model" }, { cwd, autoApproveMode: "manual" });
 	const [accepted, piChild] = await cancelled.dispatch([task(), piTask], cwd, ctx, toolSignal.signal, "accept-cancel");
 	toolSignal.abort();
 	const dialogSignalAfterDispatch = await approvalReady;

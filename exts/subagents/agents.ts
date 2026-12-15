@@ -75,10 +75,16 @@ export function resolveSubagentTask(
 	const task = input.task.trim();
 	if (!task) throw new Error("Subagent task cannot be empty");
 
-	const ref = input.slot && input.model === undefined ? config?.[input.slot] : undefined;
-	const slot = ref ? input.slot : undefined;
-	const configuredModel = ref ? `${ref.provider}/${ref.model}` : input.model;
-	const model = !configuredModel || configuredModel === "inherit" ? defaults.model : configuredModel;
+	const { slot } = input;
+	if ((slot === undefined) === (input.model === undefined)) {
+		throw new Error('Provide exactly one of slot or model per task; use model: "inherit" for the session model');
+	}
+	const ref = slot ? config?.[slot] : undefined;
+	if (slot && !ref) throw new Error(`No model configured for slot ${slot}`);
+	const selected = ref ? `${ref.provider}/${ref.model}` : input.model?.trim();
+	if (!selected) throw new Error("Subagent model cannot be empty");
+	const model = selected === "inherit" ? defaults.model : selected;
+	if (!model) throw new Error("No session model to inherit");
 	const vibeModel = model?.startsWith("vibe/") ? model.slice("vibe/".length) : undefined;
 	const backend = vibeModel !== undefined ? "vibe" : "pi";
 	if (vibeModel !== undefined && !vibeModel.trim()) throw new Error('Vibe needs a model alias: use "vibe/<alias>"');

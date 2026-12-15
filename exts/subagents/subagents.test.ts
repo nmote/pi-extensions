@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -253,7 +254,10 @@ try {
 		await rootRuntime.beginSession(ctx);
 		beginTurn();
 		check("empty session omits the subagent footer", footer.at(-1)?.key === "000-pi-04-subagents" && footer.at(-1)?.value === undefined);
-		const generalAccepted = await accept("subagent", "general", { task: "done general" });
+		const inherit = (task: string) => ({ task, model: "inherit" });
+		const invalidBatch = await errorMessage(rootRuntime.execute("subagent", "invalid", { tasks: [inherit("done"), { task: "missing" }] }));
+		check("a missing model choice rejects the whole batch", invalidBatch.includes("exactly one of slot or model") && !(await rootRuntime.status()).length);
+		const generalAccepted = await accept("subagent", "general", inherit("done general"));
 		const [generalAck] = generalAccepted.snapshots;
 		check("general delegation is acknowledged before executing", generalAck.taskNumber === 1 && generalAck.status === "starting" && generalAck.output === undefined);
 		check("the footer counts a dispatched child as active", footer.at(-1)?.value === "[subagents: 1 active · 0 idle]");
@@ -276,7 +280,7 @@ try {
 		check("idle outcome identifies the task and explains reuse", continued.notification.includes(`Subagent ${generalAck.id} · task 2`)
 			&& continued.notification.includes("subagent_continue"));
 		const parallelAccepted = await accept("subagent", "parallel", { tasks: [
-			{ task: "done plain" }, { task: "done second" },
+			inherit("done plain"), inherit("done second"),
 		] });
 		check("parallel children and retained idle children are counted separately", footer.at(-1)?.value === "[subagents: 2 active · 1 idle]");
 		const parallelFinished = await complete(parallelAccepted);
@@ -311,7 +315,7 @@ try {
 		check("parent cwd aliases do not add directory labels", !renderDisplay(spawn, parallelAck, parentCwdAlias).includes("cwd:"));
 		check("unavailable parent cwd preserves the result display", renderDisplay(spawn, parallelCwdDisplay, join(agentDir, "missing-cwd")).includes(`cwd: ${differentCwd}`));
 
-		const blockers = await accept("subagent", "blockers", { tasks: [{ task: "ask" }, { task: "hang" }] });
+		const blockers = await accept("subagent", "blockers", { tasks: [inherit("ask"), inherit("hang")] });
 		const [{ id: blockedId }, { id: hangingId }] = blockers.snapshots;
 		const question = "Blocked: Which option, one or two?";
 		const blocker = await complete(blockers, [blockedId]);
@@ -340,7 +344,7 @@ try {
 		const fastRuntime = register();
 		await fastRuntime.beginSession(fastCtx);
 		fastRuntime.setFastMode(true);
-		const fastLaunch = await fastRuntime.runTask("subagent", "fast-launch", { task: "recall Fast launch" });
+		const fastLaunch = await fastRuntime.runTask("subagent", "fast-launch", inherit("recall Fast launch"));
 		const fastId = fastLaunch.snapshots[0].id;
 		const fastLaunchInfo = JSON.parse(fastLaunch.snapshots[0].output!);
 		fastRuntime.setFastMode(false);
@@ -382,7 +386,7 @@ try {
 		check("cancelled children recover with retained history and default-off Fast", resumedCancellation.snapshots[0].status === "idle"
 			&& resumedInfo.fastEnabled === false && resumedInfo.history[0].text === "Task: recall persistent");
 
-		const stale = await runtime.runTask("subagent", "stale", { task: "done" });
+		const stale = await runtime.runTask("subagent", "stale", inherit("done"));
 		const staleId = stale.snapshots[0].id;
 		await runtime.shutdown();
 		const state = restoreSubagents(entries).find((run) => run.snapshot.id === staleId)!;
@@ -415,7 +419,7 @@ try {
 		const shutdownEntries: any[] = [];
 		const shuttingDown = register(shutdownEntries);
 		await shuttingDown.beginSession(ctx);
-		const late = await shuttingDown.accept("subagent", "late", { task: "fail slow cleanup" });
+		const late = await shuttingDown.accept("subagent", "late", inherit("fail slow cleanup"));
 		const lateId = late.snapshots[0].id;
 		await shuttingDown.waitForStatus(lateId, ({ status }) => status === "failed");
 		await shuttingDown.shutdown();
@@ -427,8 +431,8 @@ try {
 		const active = register(reloadEntries);
 		await active.beginSession(ctx);
 		const batch = await active.accept("subagent", "background", { tasks: [
-			{ task: "hang retained" }, { task: "hang missing" }, { task: "hang cancelled" },
-			{ task: `recall\n  ${"x".repeat(500)}` }, { task: "fail" },
+			inherit("hang retained"), inherit("hang missing"), inherit("hang cancelled"),
+			inherit(`recall\n  ${"x".repeat(500)}`), inherit("fail"),
 		] });
 		const [retained, lost, cancelled, done, failed] = batch.snapshots;
 		await active.cancel(cancelled.id);
@@ -448,7 +452,7 @@ try {
 		check("returning to a branch reports only interrupted children together", notices().length === 1
 			&& notice.content.includes(`${retained.id} · task 1 (idle; subagent_continue available): hang retained`)
 			&& notice.content.includes(`${lost.id} · task 1 (idle; cannot continue`) && !notice.content.includes(cancelled.id) && !notice.content.includes(done.id));
-		const [running] = (await active.accept("subagent", "live", { task: "hang live" })).snapshots;
+		const [running] = (await active.accept("subagent", "live", inherit("hang live"))).snapshots;
 		await active.waitForStatus(running.id, (s) => s.status === "running");
 		const listing = await active.execute("subagent_status", "list", {});
 		const rows: string[] = listing.content[0].text.split("\n");
@@ -469,7 +473,7 @@ try {
 		const branchEntries: any[] = [];
 		const tree = register(branchEntries);
 		await tree.beginSession(ctx);
-		await tree.runTask("subagent", "tree", { task: "done" });
+		await tree.runTask("subagent", "tree", inherit("done"));
 		await tree.treeEvent("session_before_tree");
 		// Veto: no session_tree event before the next turn.
 		tree.beginTurn();
@@ -483,15 +487,19 @@ try {
 		const failingRuntime = register();
 		await failingRuntime.beginSession({ ...ctx, ui: { ...ctx.ui, notify: (message) => saveErrors.push(message) } });
 		failingRuntime.failPersistence();
-		const unsaved = await failingRuntime.runTask("subagent", "unsaved", { task: "recall unsaved" });
+		const unsaved = await failingRuntime.runTask("subagent", "unsaved", inherit("recall unsaved"));
 		const unsavedInfo = JSON.parse(unsaved.snapshots[0].output!);
 		await failingRuntime.cancel(unsaved.snapshots[0].id);
 		check("persistence failures warn without blocking checkpoints or cleanup", saveErrors.some((message) => message.includes("disk full")) && childStopped(unsavedInfo.pid) && !existsSync(unsavedInfo.args[unsavedInfo.args.indexOf("--append-system-prompt") + 1]));
 	} finally {
 		await Promise.all(shutdowns.map((shutdown) => shutdown()));
 	}
+	const parent = { cwd: process.cwd(), model: "parent/model" };
+	assert.throws(() => resolveSubagentTask({ task: "work", slot: "execution", model: "inherit" }, parent), /exactly one/);
+	assert.throws(() => resolveSubagentTask({ task: "work", slot: "execution" }, parent), /No model configured/);
+	assert.throws(() => resolveSubagentTask({ task: "work", model: " " }, parent), /cannot be empty/);
 	const resolved = resolveSubagentTask(
-		{ task: "work" },
+		{ task: "work", model: "inherit" },
 		{ cwd: process.cwd(), model: "parent/model", thinkingLevel: "high", autoApproveMode: "auto" },
 	);
 	check("tasks inherit parent settings", resolved.model === "parent/model" && resolved.thinkingLevel === "high" && resolved.cwd === process.cwd());

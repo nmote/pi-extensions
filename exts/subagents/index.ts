@@ -87,7 +87,7 @@ const TaskFields = {
 	task: Type.String({ minLength: 1, description: "Specific task to delegate" }),
 	slot: Type.Optional(Type.Union([Type.Literal("execution"), Type.Literal("judgment")], { description: "Execution for verifiable work with clear criteria; judgment for ambiguity, risks, or tradeoffs" })),
 	cwd: Type.Optional(Type.String({ description: "Working directory; relative paths resolve from the parent cwd; paths outside its directory tree require user approval" })),
-	model: Type.Optional(Type.String({ description: "Model as provider/id or an unambiguous model pattern" })),
+	model: Type.Optional(Type.String({ description: "Provider/id, unambiguous model pattern, or 'inherit' for the session model" })),
 	thinkingLevel: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string", description: "Subagent thinking level" })),
 };
 
@@ -408,7 +408,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		pi.registerTool({
 			name: "subagent",
 			label: "Subagent",
-			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution. ${BACKGROUND_GUIDANCE} Each task may select its cwd, model, thinking level, and model slot. Use vibe/<alias> for Mistral Vibe. Successful children remain idle with their context. ${policy.text}`,
+			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution. ${BACKGROUND_GUIDANCE} Use vibe/<alias> for Mistral Vibe. Successful children remain idle with their context. ${policy.text}`,
 			promptSnippet: "Delegate substantial, focused work to isolated supervised agents",
 			promptGuidelines: [
 				"Use subagent only when independent investigation has clear value over startup and context-transfer cost. Work directly on trivial, mechanical, narrowly scoped, or directly verifiable tasks.",
@@ -428,6 +428,10 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 				const hasBatch = Array.isArray(params.tasks) && params.tasks.length > 0;
 				if (Number(hasSingle) + Number(hasBatch) !== 1) {
 					throw new Error("Provide exactly one task or one non-empty tasks array");
+				}
+
+				if (hasBatch && (params.slot !== undefined || params.model !== undefined)) {
+					throw new Error("Specify slot or model on each task, not on the batch");
 				}
 
 				const defaults: DispatchDefaults = {
@@ -542,8 +546,8 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			const usage = "usage: /subagent-models [execution|judgment [clear|effort <level|clear>]]";
 			if (!slotRaw) {
 				const config = loadSubagentModels();
-				const execution = config.execution ? formatModelRef(config.execution) : "not set (session model)";
-				const judgment = config.judgment ? formatModelRef(config.judgment) : "not set (session model)";
+				const execution = config.execution ? formatModelRef(config.execution) : "not set";
+				const judgment = config.judgment ? formatModelRef(config.judgment) : "not set";
 				ctx.ui.notify(
 					[
 						`Execution subagent model: ${execution}`,
