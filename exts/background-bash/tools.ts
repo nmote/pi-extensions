@@ -11,10 +11,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE } from "../shared/background-delivery.ts";
 import type { BashJobs } from "./jobs.ts";
 import { bashOutcomeType, commandPreview, jobSummary, renderBashOutcome, safeDisplay } from "./render.ts";
 
-const NO_POLLING = "Wait for the automatic outcome rather than polling bash_status.";
 const jobId = Type.String({ description: "Job ID from the Bash receipt (e.g. b1)" });
 type BashDetails = BashToolDetails | (BashToolDetails & { jobId: string; command: string; timeout?: number });
 const textResult = (text: string, isError = false) => ({
@@ -39,7 +39,7 @@ export function registerBashTools(pi: ExtensionAPI, getJobs: (ctx: ExtensionCont
 	pi.registerTool<typeof parameters, BashDetails | undefined>({
 		...native,
 		defaultActive: false,
-		description: `${native.description} Set run_in_background to true for independent long-running work. Returns a job ID immediately and delivers the outcome automatically. ${NO_POLLING}`,
+		description: `${native.description} Set run_in_background to true for independent long-running work. Returns a job ID immediately. ${BACKGROUND_GUIDANCE}`,
 		parameters,
 		outputSchema: Type.Union([native.outputSchema!, Type.Object({ job_id: jobId, status: Type.Literal("running") })]),
 		async execute(id, input, signal, onUpdate, ctx) {
@@ -51,7 +51,7 @@ export function registerBashTools(pi: ExtensionAPI, getJobs: (ctx: ExtensionCont
 			signal?.throwIfAborted();
 			const job = getJobs(ctx).start(input, id, ctx, settings);
 			return {
-				...textResult(`Started background Bash job ${job.id}. ${NO_POLLING}`),
+				...textResult(`Started background Bash job ${job.id}. ${BACKGROUND_GUIDANCE}`),
 				details: { jobId: job.id, command: job.command, timeout: job.timeout },
 				structuredContent: { job_id: job.id, status: "running" },
 			};
@@ -85,7 +85,7 @@ export function registerBashTools(pi: ExtensionAPI, getJobs: (ctx: ExtensionCont
 	pi.registerTool({
 		name: "bash_status",
 		label: "Bash status",
-		description: `List running and recent background Bash jobs, or inspect one job with up to 40 lines or 4 KiB of recent output. ${NO_POLLING}`,
+		description: `List running and recent background Bash jobs, or inspect one job with up to 40 lines or 4 KiB of recent output. ${STATUS_GUIDANCE}`,
 		parameters: Type.Object({ id: Type.Optional(jobId) }),
 		annotations: { readOnlyHint: true },
 		async execute(_id, { id }, _signal, _onUpdate, ctx) {

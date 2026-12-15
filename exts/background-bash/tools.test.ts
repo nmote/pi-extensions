@@ -94,7 +94,7 @@ test("foreground delegates native execution; background has the same settings an
 	assert.doesNotMatch(render(true), /\u001b/);
 	assert.equal(jobs.activeCount(), 1);
 	assert.equal(starts[0]?.callId, "call-1");
-	assert.match(resultText(receipt), /rather than polling/);
+	assert.match(resultText(receipt), /end your turn; you will be resumed automatically.*Do not poll, sleep/);
 	controller.abort();
 	const completed = await outcome("b3");
 	assert.equal(completed.status, "completed");

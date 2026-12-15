@@ -1,5 +1,10 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
+const WAIT_GUIDANCE = "Continue independent work if available. Otherwise, end your turn; you will be resumed automatically when a result arrives. Do not poll, sleep, or use any other tool to wait. Doing so can delay result delivery.";
+export const BACKGROUND_GUIDANCE = `Results arrive automatically, even after you end your turn. ${WAIT_GUIDANCE}`;
+export const SUBAGENT_GUIDANCE = `Subagent acceptance is not success. Results, failures, and blocking questions arrive automatically, even after you end your turn. ${WAIT_GUIDANCE}`;
+export const STATUS_GUIDANCE = "For inspection only. To wait for a result, end your turn. You will be resumed automatically. Do not poll or sleep.";
+
 export interface BackgroundDispatch {
 	taskId: string;
 	dispatchEntryId: string;

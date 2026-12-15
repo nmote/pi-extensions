@@ -1,3 +1,4 @@
+import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE, SUBAGENT_GUIDANCE } from "../shared/background-delivery.ts";
 import { BASH_STATUS_KEY, SUBAGENTS_STATUS_KEY } from "../shared/footer-status.ts";
 import { registerBashTools } from "../background-bash/tools.ts";
 import { realpathSync, writeSync } from "node:fs";
@@ -193,7 +194,7 @@ function formatStatusResults(results: SubagentSnapshot[]): string {
 
 function subagentResult(operation: SubagentDetails["operation"], results: SubagentSnapshot[], format = formatResults) {
 	const text = operation === "spawn" || operation === "continue"
-		? `Accepted for background execution; outcomes arrive automatically.\n${results.map(({ id, taskNumber, status }) => `- ${id} · task ${taskNumber} (${status})`).join("\n")}`
+		? `Accepted for background execution. ${BACKGROUND_GUIDANCE}\n${results.map(({ id, taskNumber, status }) => `- ${id} · task ${taskNumber} (${status})`).join("\n")}`
 		: format(results);
 	return { content: [{ type: "text" as const, text }], details: { operation, results } satisfies SubagentDetails };
 }
@@ -407,7 +408,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		pi.registerTool({
 			name: "subagent",
 			label: "Subagent",
-			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution; final results and failures arrive automatically. Each task may select its cwd, model, thinking level, and model slot. Use vibe/<alias> for Mistral Vibe. Successful children remain idle with their context. ${policy.text}`,
+			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution. ${BACKGROUND_GUIDANCE} Each task may select its cwd, model, thinking level, and model slot. Use vibe/<alias> for Mistral Vibe. Successful children remain idle with their context. ${policy.text}`,
 			promptSnippet: "Delegate substantial, focused work to isolated supervised agents",
 			promptGuidelines: [
 				"Use subagent only when independent investigation has clear value over startup and context-transfer cost. Work directly on trivial, mechanical, narrowly scoped, or directly verifiable tasks.",
@@ -415,7 +416,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 				"When a skill applies, explicitly instruct the subagent to use it by name in the task.",
 				"Do not use subagent to repeat a review unless later work materially changes the behavior or risk reviewed. Scope each task to the concrete question and relevant files or functions.",
 				"Reuse an idle, failed, or cancelled subagent with a usable saved session via subagent_continue so it retains context; consider the interruption before retrying. Use subagent_cancel to end it when finished.",
-				"Acceptance is not success. Results, failures and blocking questions arrive automatically; do not poll or wait with a tool.",
+				SUBAGENT_GUIDANCE,
 				"When a subagent reports a blocking question, answer from context if possible; otherwise ask the user. Pass the answer and next step via subagent_continue.",
 				"Subagent runs outside the parent's working directory tree require direct user approval.",
 				"Keep delegated files reserved until the task finishes or is cancelled. Only parallelize writes in the same worktree if ownership is partitioned.",
@@ -459,7 +460,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.registerTool({
 		name: "subagent_continue",
 		label: "Continue Subagent",
-		description: "Give an idle, failed, or cancelled subagent with a usable saved session a related task or an answer to a blocking question. Returns acceptance immediately; the outcome arrives automatically. Keeps its model, cwd and context, with the parent's current approval mode. Pi retains its thinking level and tools with current guidance and Fast preference; Vibe rereads slot effort. Loading a Vibe session may resume unfinished work; check for side effects before retrying. Protocol/approval-policy failures and missing sessions cannot be recovered.",
+		description: `Give an idle, failed, or cancelled subagent with a usable saved session a related task or an answer to a blocking question. Returns acceptance immediately. ${BACKGROUND_GUIDANCE} Keeps its model, cwd and context, with the parent's current approval mode. Pi retains its thinking level and tools with current guidance and Fast preference; Vibe rereads slot effort. Loading a Vibe session may resume unfinished work; check for side effects before retrying. Protocol/approval-policy failures and missing sessions cannot be recovered.`,
 		parameters: Type.Object({
 			id: Type.String({ minLength: 1, description: "Idle, failed, or cancelled subagent ID with a usable saved session" }),
 			task: Type.String({ minLength: 1, description: "Follow-up task or answer and next step" }),
@@ -475,7 +476,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.registerTool({
 		name: "subagent_status",
 		label: "Subagent Status",
-		description: "List subagents briefly, or pass an ID for progress, latest outcome, and task and lifetime usage. Outcomes arrive automatically; do not poll.",
+		description: `List subagents briefly, or pass an ID for progress, latest outcome, and task and lifetime usage. ${STATUS_GUIDANCE}`,
 		parameters: Type.Object({ id: Type.Optional(Type.String({ description: "Run ID; omit to list all" })) }),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			return subagentResult("status", requireHistory(ctx).manager.status(params.id), params.id ? formatResults : formatStatusList);
