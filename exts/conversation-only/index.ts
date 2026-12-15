@@ -1,16 +1,39 @@
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Key, Markdown, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
+import { Box, Container, Key, Markdown, matchesKey, sliceByColumn, Spacer, Text, visibleWidth, type Component } from "@earendil-works/pi-tui";
 
 const shortcut = Key.ctrlAlt("o");
 
 const labels = { user: "You", assistant: "Assistant", nudge: "Autonomy nudge" };
 
+// Text pads its lines to the full render width, which defeats HStack's intrinsic
+// measurement, so the header right-aligns the timestamp itself at render time.
+class MessageHeader implements Component {
+	constructor(
+		private readonly label: string,
+		private readonly timestamp: string,
+	) {}
+	render(width: number): readonly string[] {
+		const gap = Math.max(1, width - visibleWidth(this.label) - visibleWidth(this.timestamp));
+		const line = `${this.label}${" ".repeat(gap)}${this.timestamp}`;
+		// truncateToWidth would insert a full reset that cancels the Box background; slice by column instead
+		return [visibleWidth(line) > width ? sliceByColumn(line, 0, Math.max(0, width - 1)) + "…" : line];
+	}
+	invalidate(): void {}
+}
+
+function formatTimestamp(iso: string): string {
+	const date = new Date(iso);
+	if (Number.isNaN(date.getTime())) return iso;
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 export function conversationSnapshot(entries: SessionEntry[]) {
-	const messages: Array<{ role: keyof typeof labels; text: string }> = [];
+	const messages: Array<{ role: keyof typeof labels; text: string; timestamp: string }> = [];
 	for (const entry of entries) {
 		if (entry.type === "custom_message" && entry.customType === "autonomy-nudge" && entry.display && typeof entry.content === "string") {
-			messages.push({ role: "nudge", text: entry.content });
+			messages.push({ role: "nudge", text: entry.content, timestamp: entry.timestamp });
 			continue;
 		}
 		if (entry.type !== "message") continue;
@@ -21,7 +44,7 @@ export function conversationSnapshot(entries: SessionEntry[]) {
 			if (message.role === "user" && block.type === "image") return ["[Image attachment]"];
 			return [];
 		}).join("\n\n");
-		if (text.trim()) messages.push({ role: message.role, text });
+		if (text.trim()) messages.push({ role: message.role, text, timestamp: entry.timestamp });
 	}
 	return messages;
 }
@@ -54,7 +77,7 @@ export default function (pi: ExtensionAPI) {
 				for (const message of messages) {
 					content.addChild(new Spacer(1));
 					const box = new Box(1, 1, (text) => theme.bg(message.role === "user" ? "userMessageBg" : "customMessageBg", text));
-					box.addChild(new Text(theme.bold(labels[message.role]), 0, 0));
+					box.addChild(new MessageHeader(theme.bold(labels[message.role]), theme.fg("dim", formatTimestamp(message.timestamp))));
 					box.addChild(new Markdown(message.text, 0, 0, getMarkdownTheme()));
 					content.addChild(box);
 				}

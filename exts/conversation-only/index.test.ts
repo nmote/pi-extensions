@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { initTheme, SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Container, Key, Text, TuiMainScreen, visibleWidth, type Component, type Terminal } from "@earendil-works/pi-tui";
+import { Container, Key, Text, TuiMainScreen, stripTerminalSequences, visibleWidth, type Component, type Terminal } from "@earendil-works/pi-tui";
 import conversationOnly, { conversationSnapshot } from "./index.ts";
 
 initTheme("dark", false);
@@ -24,13 +24,18 @@ session.appendMessage({ role: "user", content: [
 ], timestamp: 0 });
 session.appendMessage({ role: "assistant", content: [{ type: "text", text: "Final answer" }] } as any);
 const before = JSON.stringify(session.getEntries());
-assert.deepEqual(conversationSnapshot(session.getBranch()), [
+const snapshot = conversationSnapshot(session.getBranch());
+assert.deepEqual(snapshot.map(({ role, text }) => ({ role, text })), [
 	{ role: "user", text: "Original question" },
 	{ role: "nudge", text: "Continue authorized work" },
 	{ role: "assistant", text: "Progress commentary" },
 	{ role: "user", text: "Image question\n\n[Image attachment]" },
 	{ role: "assistant", text: "Final answer" },
 ]);
+const branch = session.getBranch();
+assert.equal(snapshot[0].timestamp, branch[0].timestamp);
+assert.equal(snapshot[1].timestamp, branch.find((e) => e.type === "custom_message" && e.customType === "autonomy-nudge" && e.display)!.timestamp);
+assert(snapshot.every((m) => !Number.isNaN(Date.parse(m.timestamp))));
 assert.equal(JSON.stringify(session.getEntries()), before);
 
 // Exercise the inline reader with Pi's regular renderer, not a bounded viewport.
@@ -66,8 +71,8 @@ const ctx = {
 			await new Promise<void>((resolve, reject) => {
 				try {
 					reader = factory({ mode, requestRender: (force: boolean) => tui.requestRender(force) }, {
-						fg: (_color: string, text: string) => text,
-						bold: (text: string) => text,
+						fg: (_color: string, text: string) => `\x1b[2m${text}\x1b[22m`,
+						bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
 						bg: (color: string, text: string) => `\x1b[${color === "userMessageBg" ? 44 : 45}m${text}\x1b[49m`,
 					}, {}, () => {
 						editor.clear();
@@ -103,6 +108,14 @@ try {
 	assert(!writes.includes("\x1b[?1049h"), "reader must not enter the alternate screen");
 	assert.match(writes, /Autonomy nudge/);
 	assert.match(writes, /Progress commentary/);
+	assert.match(writes, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, "each message header shows a local date and time");
+	const headerLine = reader!.render(70).map(stripTerminalSequences).find((line) => line.includes("You"));
+	assert(headerLine, "user message header is rendered");
+	// Width 70 -> box inner width 68 -> "You" + 46 spaces + 19-char timestamp, plus the box's 1-col padding each side
+	assert.match(headerLine!, /^ You {46}\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} $/, "timestamp is right-aligned in the header");
+	const narrowHeader = reader!.render(20).find((line) => stripTerminalSequences(line).includes("You"));
+	assert(narrowHeader, "user message header renders at narrow width");
+	assert(!narrowHeader!.includes("\x1b[0m"), "truncated header must not emit a full reset inside the box background");
 	assert(writes.includes("\x1b[44m"), "user messages have a background");
 	assert(writes.includes("\x1b[45m"), "assistant messages have a distinct background");
 	assert(!writes.includes("Hidden"));
