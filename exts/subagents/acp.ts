@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { buildLaunchCommand, SandboxLaunchRefused, type Launch, type SandboxAccess } from "./vibe-sandbox.ts";
 
 export const ACP_PROTOCOL_VERSION = 1;
 
@@ -57,6 +58,8 @@ export interface AcpClientOptions {
 	/** Overrides every request deadline, including session/prompt. */
 	requestTimeoutMs?: number;
 	maxStderrBytes?: number;
+	/** Optional sandbox access; wraps prepare/authorize/spawn/release around every start. */
+	access?: SandboxAccess;
 }
 export interface AcpConfigOption { id: string; name?: string; category?: string; type: string; currentValue: unknown; options?: unknown }
 export interface AcpInitializeResult {
@@ -124,18 +127,62 @@ export class AcpClient {
 	private queue = Promise.resolve();
 	private stderr = Buffer.alloc(0);
 	private finished = false;
+	private stopRequested = false;
 	private stopPromise?: Promise<void>;
 	private closed?: Promise<void>;
 	private capabilities?: Record<string, any>;
+	private launch?: Launch;
 
 	constructor(private readonly options: AcpClientOptions) {}
 
+	/** Roots for the sandbox wrapper; set before start(). */
+	launchRoots?: { readRoots?: string[]; writeRoots?: string[] };
+
+	/** Policy generation of the live launch, if sandboxed through access. */
+	get launchGeneration(): string | undefined { return this.launch?.generation; }
+
+	private releaseLaunch(): void {
+		this.launch?.release();
+		this.launch = undefined;
+	}
+
 	async start(): Promise<AcpInitializeResult> {
 		if (this.child) throw new Error("ACP process already started");
+		const access = this.options.access;
+		if (access) {
+			try {
+				const launch = await access.prepare(this.options.cwd, buildLaunchCommand(this.options.command, this.options.args ?? []), {
+					readRoots: this.launchRoots?.readRoots,
+					writeRoots: this.launchRoots?.writeRoots,
+				});
+				this.launch = launch;
+				// Authorize immediately before spawn, including when disabled.
+				await launch.authorize();
+				if (!launch.sandboxed && !access.nativePreview()) {
+					throw new SandboxLaunchRefused("sandbox enforcement is unavailable and native preview is not permitted");
+				}
+			} catch (error) {
+				this.releaseLaunch();
+				throw error instanceof SandboxLaunchRefused ? error
+					: new SandboxLaunchRefused(error instanceof Error ? error.message : String(error), { cause: error });
+			}
+		}
+		// stop() may have been called while prepare/authorize was in flight; it
+		// returns early without a child, so latch here: never spawn, release the
+		// wrapper that arrived after the cancellation.
+		if (this.stopRequested) {
+			this.releaseLaunch();
+			throw new Error("ACP client was stopped before the process spawned");
+		}
+		const launch = this.launch;
 		try {
-			const child = spawn(this.options.command, this.options.args ?? [], {
-				cwd: this.options.cwd, env: this.options.env, shell: false, stdio: ["pipe", "pipe", "pipe"],
-			});
+			const child = launch?.sandboxed
+				? spawn("/bin/sh", ["-c", launch.command], {
+					cwd: this.options.cwd, env: this.options.env, shell: false, stdio: ["pipe", "pipe", "pipe"],
+				})
+				: spawn(this.options.command, this.options.args ?? [], {
+					cwd: this.options.cwd, env: this.options.env, shell: false, stdio: ["pipe", "pipe", "pipe"],
+				});
 			this.child = child;
 			this.closed = new Promise((resolve) => child.once("close", () => resolve()));
 			const parser = createAcpLineParser((message) => this.receive(message));
@@ -151,16 +198,20 @@ export class AcpClient {
 				if (this.child?.pid && !this.stopPromise) this.fail(new Error(this.diagnostic("Could not write to vibe-acp")));
 			});
 			child.on("error", (error: NodeJS.ErrnoException) => {
+				// A failed spawn never exits; the close handler covers real exits.
+				if (child.pid === undefined) this.releaseLaunch();
 				this.fail(new Error(this.diagnostic(error.code === "ENOENT"
 					? "Could not start vibe-acp. Install Mistral Vibe and ensure vibe-acp is on PATH."
 					: "Could not run vibe-acp")));
 			});
 			child.once("close", (code, signal) => {
+				this.releaseLaunch();
 				this.finish(this.stopPromise || code === 0 ? undefined : new Error(this.diagnostic(
 					`vibe-acp exited (code=${code ?? "null"}, signal=${signal ?? "none"})`,
 				)));
 			});
 		} catch {
+			this.releaseLaunch();
 			const error = new Error("Could not start vibe-acp");
 			this.finish(error);
 			throw error;
@@ -246,6 +297,7 @@ export class AcpClient {
 	}
 
 	async stop(): Promise<void> {
+		this.stopRequested = true;
 		if (this.stopPromise) return this.stopPromise;
 		const child = this.child;
 		if (!child || !this.closed) return;

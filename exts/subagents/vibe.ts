@@ -22,6 +22,7 @@ import { loadSubagentModels, type SubagentModelsConfig } from "./model-config.ts
 import { isInterrupted, needsRecovery } from "./status.ts";
 import type { PersistedSubagentRun } from "./state.ts";
 import { SUPERVISOR_SERVER_NAME, SUPERVISOR_REVIEW_TOOL, SupervisorMcpHost } from "./supervisor-mcp.ts";
+import { SandboxLaunchRefused, supervisorHelperPath, vibeLaunchRoots, type SandboxAccess } from "./vibe-sandbox.ts";
 
 export interface VibeInvocation { command: string; args?: string[] }
 
@@ -69,17 +70,20 @@ function isSharedSkillRoot(dir: string): boolean {
 	}
 }
 
+/** Global skill roots safe to forward via VIBE_SKILL_PATHS: project settings never promoted, Pi exclusions never dropped. */
+function sharedSkillRoots(cwd: string): string[] {
+	const dir = getAgentDir();
+	const { skills } = SettingsManager.create(cwd, dir, { projectTrusted: false }).getGlobalSettings();
+	if (!skills?.length || !skills.every((path) => path && !/^[!+-]|[*?]/.test(path))) return [];
+	const roots = skills.map((path) => path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : resolve(dir, path));
+	return roots.filter(isSharedSkillRoot);
+}
+
 function vibeEnvironment(id: string, token: string, cwd: string): NodeJS.ProcessEnv {
 	const env = createChildEnvironment(id, token, cwd);
-	// Vibe treats extra roots as global. Never promote project settings or drop Pi exclusions.
 	if (env.VIBE_SKILL_PATHS === undefined) {
-		const dir = getAgentDir();
-		const { skills } = SettingsManager.create(cwd, dir, { projectTrusted: false }).getGlobalSettings();
-		if (skills?.length && skills.every((path) => path && !/^[!+-]|[*?]/.test(path))) {
-			const roots = skills.map((path) => path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : resolve(dir, path));
-			const shared = roots.filter(isSharedSkillRoot);
-			if (shared.length) env.VIBE_SKILL_PATHS = JSON.stringify(shared);
-		}
+		const shared = sharedSkillRoots(cwd);
+		if (shared.length) env.VIBE_SKILL_PATHS = JSON.stringify(shared);
 	}
 	for (const key of Object.keys(env)) if (key.startsWith("VIBE_ACP_LOG")) delete env[key];
 	env.VIBE_ACP_LOGGING_ENABLED = "0";
@@ -127,10 +131,17 @@ export function notionalCost(alias: string, registry: ModelRegistry | undefined,
 	return (uncachedInput * prices.input + outputDelta * prices.output + cacheReadDelta * prices.cacheRead) / 1_000_000;
 }
 
-export async function probeVibeAliases(cwd: string, invocation?: VibeInvocation, signal?: AbortSignal): Promise<string[]> {
+export async function probeVibeAliases(cwd: string, invocation?: VibeInvocation, signal?: AbortSignal, access?: SandboxAccess): Promise<string[]> {
 	const { command, args } = invocation ?? { command: findVibeAcpCommand() };
 	if (!command) return [];
-	const client = new AcpClient({ command, args, cwd, env: vibeEnvironment(randomUUID(), randomUUID(), cwd), handlers: {}, maxStderrBytes: 0 });
+	const client = new AcpClient({
+		command, args, cwd, env: vibeEnvironment(randomUUID(), randomUUID(), cwd), handlers: {}, maxStderrBytes: 0, access,
+	});
+	if (access) {
+		client.launchRoots = vibeLaunchRoots({
+			command, sharedSkillRoots: sharedSkillRoots(cwd), mcpHelperPath: supervisorHelperPath(),
+		});
+	}
 	const stop = () => void client.stop();
 	signal?.addEventListener("abort", stop, { once: true });
 	try {
@@ -139,6 +150,7 @@ export async function probeVibeAliases(cwd: string, invocation?: VibeInvocation,
 		if (!values.length) throw new Error("No model aliases advertised");
 		return values;
 	} catch (error) {
+		if (error instanceof SandboxLaunchRefused) throw new Error(`Vibe discovery is blocked by the sandbox policy: ${error.message}`);
 		throw new Error(isAuthError(error) ? authHint : "Could not read model aliases from vibe-acp. Check `vibe --setup`.");
 	} finally {
 		signal?.removeEventListener("abort", stop);
@@ -168,6 +180,8 @@ interface VibeDependencies {
 	onGuidanceRequest?: (request: GuidanceRequest, ctx: ExtensionContext) => Promise<ApprovalGuidance>;
 	/** Overrides the mirrored vibe program budget (tests); defaults to VIBE_PROGRAM_BUDGET_MS. */
 	programBudgetMs?: number;
+	/** Sandbox access; wraps model probing and task launches. */
+	access?: SandboxAccess;
 	onStateChange: () => void;
 	onLiveCountChange: () => void;
 }
@@ -366,9 +380,15 @@ export class VibeRun {
 				this.state.thinkingLevel = this.task.thinkingLevel;
 			}
 			if (!conn) conn = await this.connect();
-			else await verifyCanonicalDirectories([this.parentCwd, this.task.cwd], this.parentCwd);
+			else {
+				await verifyCanonicalDirectories([this.parentCwd, this.task.cwd], this.parentCwd);
+				await this.verifyLaunchPolicy(conn);
+			}
 			if (!this.active(conn)) return;
 			await this.applyConfig(conn);
+			if (!this.active(conn)) return;
+			// ACP configuration awaited above; recheck the policy immediately before prompting.
+			await this.verifyLaunchPolicy(conn);
 			if (!this.active(conn)) return;
 			const prompt = `Task: ${this.state.task}${suffix}`;
 			const supervision = this.sendSupervision ? `\n\nSupervisor instructions:\n${this.effectiveSystemPrompt()}` : "";
@@ -409,6 +429,17 @@ export class VibeRun {
 
 	private active(conn: Connection): boolean { return this.connection === conn && !this.stopping && !conn.lifetime.signal.aborted; }
 
+	/** A live Vibe process keeps its launch-time policy; refuse continuation when the generation moved on. */
+	private async verifyLaunchPolicy(conn: Connection): Promise<void> {
+		const access = this.deps.access;
+		if (!access) return;
+		const launched = conn.client.launchGeneration;
+		const current = await access.generation();
+		if (launched === undefined || launched !== current) {
+			throw new VibeFailure("Sandbox policy changed since this Vibe process launched; stale continuation is refused. Cancel and respawn the subagent under the current policy.", "policy");
+		}
+	}
+
 	private async connect(): Promise<Connection> {
 		let invocation: VibeInvocation;
 		try { invocation = this.deps.resolveInvocation(); }
@@ -420,7 +451,7 @@ export class VibeRun {
 		});
 		const childEnv = vibeEnvironment(this.id, this.token, cwd);
 		const client = new AcpClient({
-			...invocation, cwd, env: childEnv, maxStderrBytes: 0,
+			...invocation, cwd, env: childEnv, maxStderrBytes: 0, access: this.deps.access,
 			handlers: {
 				onUpdate: ({ sessionId, update }) => {
 					if (this.connection === conn && (!this.vibeSessionId || this.vibeSessionId === sessionId)) this.onUpdate(conn, update);
@@ -446,11 +477,22 @@ export class VibeRun {
 		// env layer per name and would reset tool_timeout_sec to the 60s default.
 		// childEnv is read by spawn() when client.start() runs below.
 		Object.assign(childEnv, host.mcpServerConfigEnv(socketPath, token));
+		if (this.deps.access) {
+			client.launchRoots = vibeLaunchRoots({
+				command: invocation.command,
+				sharedSkillRoots: sharedSkillRoots(cwd),
+				socketPath,
+				mcpHelperPath: supervisorHelperPath(),
+			});
+		}
 		let caps;
 		try { caps = (await client.start()).agentCapabilities; }
 		catch (error) {
 			if (error instanceof Error && error.message.startsWith("Incompatible ACP protocol version")) {
 				throw new VibeFailure("vibe-acp does not support ACP v1; update vibe-acp.", "protocol");
+			}
+			if (error instanceof SandboxLaunchRefused) {
+				throw new VibeFailure(`Vibe launch refused by the sandbox policy: ${error.message}`, "policy");
 			}
 			throw error;
 		}
