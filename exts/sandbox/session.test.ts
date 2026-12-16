@@ -43,6 +43,8 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 	const cwd = join(root, "project");
 	mkdirSync(cwd);
 	writeFileSync(join(cwd, "example"), "fixture");
+	mkdirSync(join(root, "extensions"));
+	writeFileSync(join(root, "extensions/auto-approve.json"), JSON.stringify({ writeRoots: [] }));
 	initTheme("dark");
 	const settingsManager = SettingsManager.inMemory();
 	const modelRuntime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null, refreshOnCreate: false });
@@ -64,7 +66,6 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 	assert.deepEqual(errors, []);
 	assert.deepEqual(session.getActiveToolNames().filter(name => ["ls", "find", "grep"].includes(name)), []);
 	assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
-	mkdirSync(join(root, "extensions"), { recursive: true });
 	mkdirSync(join(root, "bin"), { recursive: true });
 	writeFileSync(join(root, "bin", "tool"), "trusted");
 	writeFileSync(join(root, "private"), "denied");
