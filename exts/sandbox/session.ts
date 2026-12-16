@@ -19,7 +19,7 @@ const owner = fileURLToPath(new URL("../subagents/index.ts", import.meta.url));
 
 function trustedReads(pi: ExtensionAPI, cwd: string): string[] {
 	const dir = getAgentDir();
-	const paths = new Set([join(dir, "install"), getPackageDir(), join(dir, "skills"), join(homedir(), ".agents/skills")]);
+	const paths = new Set([join(dir, "bin"), join(dir, "install"), getPackageDir(), join(dir, "skills"), join(homedir(), ".agents/skills")]);
 	const settings = SettingsManager.create(cwd, dir, { projectTrusted: false }).getGlobalSettings();
 	for (const path of settings.skills ?? []) {
 		if (!path || /^[!+-]|[*?]/.test(path)) continue;

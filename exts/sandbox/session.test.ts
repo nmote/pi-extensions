@@ -65,12 +65,15 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 	assert.deepEqual(session.getActiveToolNames().filter(name => ["ls", "find", "grep"].includes(name)), []);
 	assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
 	mkdirSync(join(root, "extensions"), { recursive: true });
+	mkdirSync(join(root, "bin"), { recursive: true });
+	writeFileSync(join(root, "bin", "tool"), "trusted");
 	writeFileSync(join(root, "private"), "denied");
 	writeFileSync(join(root, "extensions/sandbox.json"), JSON.stringify({ enabled: true, denyReadRoots: [root] }));
 	await session.reload();
 	assert.deepEqual(errors, []);
 	if (process.platform === "darwin") {
 		assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
+		assert.deepEqual((await read("../bin/tool")).content, [{ type: "text", text: "trusted" }]);
 		await assert.rejects(read("../private"), /EPERM|EACCES|not permitted|denied/);
 	} else {
 		await assert.rejects(read(), /only available on macOS/);

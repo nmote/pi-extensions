@@ -23,7 +23,7 @@ Editing replaces grants, including when disabled (no inference). Toggling alone 
 ```
 
 - Reads are allowed except home directories, common user mounts and `denyReadRoots`. Nonstandard mounts may need explicit denials.
-- The session cwd is writable, as is a child's approved cwd for that child. Auto-approve's configured read/write roots (including `/tmp` from `builtin:defaults`) also apply here. Pi installation resources and global skills are readable.
+- The session cwd is writable, as is a child's approved cwd for that child. Auto-approve's configured read/write roots (including `/tmp` from `builtin:defaults`) also apply here. Pi installation resources, `<agent-dir>/bin` and global skills are readable.
 - Roots are literal files or directories, not globs. Write includes read. A grant reopens its scope inside a denied tree; a narrower denial protects that subtree. Unsupported combinations fail closed.
 - Sandbox grants don't authorize tool calls. Approval, including `/auto yolo`, doesn't bypass the sandbox. A configuration or startup error blocks covered calls. Fix and reload, or explicitly disable sandboxing.
 
