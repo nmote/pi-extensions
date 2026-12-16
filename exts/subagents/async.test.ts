@@ -172,7 +172,7 @@ try {
 	let completing = false;
 	await inSession("rpc", (_, number) => {
 		if (number === 2) return [call("dispatch", "subagent", { task: "hang", model: "inherit" })];
-		if (number === 4) return [call("escape", "autonomy_escape", { reason: "Need a decision" })];
+		if (number === 5) return [call("escape", "autonomy_escape", { reason: "Need a decision" })];
 		return text("Progress summary");
 	}, async (session, requests) => {
 		await session.prompt("/autonomous abc123");
@@ -188,18 +188,19 @@ try {
 		const nudge = requests[1]!.at(-1);
 		assert.ok(nudge?.role === "user");
 		assert.match(contentText(nudge.content), /abc123.*autonomy_escape/);
+		await settled(session.prompt("Also check the docs"), "new prompt while waiting on a child");
 		assert.ok(session.getActiveToolNames().includes("autonomy_escape"));
 		await session.prompt("/pause");
 		await session.reload();
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 		await session.prompt("/autonomous abc123");
 		await settled(session.prompt("Resume"), "escape and final explanation");
-		assert.equal(requests.length, 5);
+		assert.equal(requests.length, 6);
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 		completing = true;
 		await session.prompt("/autonomous abc123");
 		await settled(session.prompt("Finish"), "completed objective");
-		assert.equal(requests.length, 6);
+		assert.equal(requests.length, 7);
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 	}, (pi) => {
 		autonomous(pi);

@@ -117,9 +117,8 @@ export default function autonomous(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("input", (event, ctx) => {
+	pi.on("input", (event) => {
 		userPrompt = event.source !== "extension";
-		if (userPrompt && !state?.armed && event.streamingBehavior !== "steer") stop(ctx, "user input");
 	});
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (!state?.armed || !userPrompt || event.messageType !== "user") return;
