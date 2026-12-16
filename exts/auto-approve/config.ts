@@ -10,12 +10,12 @@
  * config can layer local rules over a shared, version-controlled one.
  */
 
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { canonicalImportFile, expandImportPath, ImportResolutionError } from "../shared/import-path.ts";
+import { ImportResolutionError, readRawConfig, resolveImportedConfig } from "../shared/import-path.ts";
 
 export type Mode = "manual" | "auto" | "yolo";
 export type EvaluatorBackend = "chat" | "jev";
@@ -100,7 +100,7 @@ export interface AutoApproveConfig {
 const BUNDLED_DEFAULTS_PATH = fileURLToPath(new URL("./defaults.json", import.meta.url));
 
 function engineDefaults(): Pick<AutoApproveConfig, "defaultMode" | "evaluator"> {
-	const raw = readRawConfig(BUNDLED_DEFAULTS_PATH);
+	const raw = readRawConfig(BUNDLED_DEFAULTS_PATH, "auto-approve") as RawConfig;
 	const evaluator = raw.evaluator as Partial<EvaluatorConfig> | undefined;
 	if (!isMode(raw.defaultMode) || !evaluator || !isEffort(evaluator.reasoningEffort) ||
 		typeof evaluator.timeoutMs !== "number" || !Number.isFinite(evaluator.timeoutMs) || evaluator.timeoutMs <= 0 ||
@@ -164,7 +164,7 @@ export function saveEvaluatorBackend(backend: EvaluatorBackend, path = configPat
 }
 
 function saveEvaluatorFields(fields: Record<string, unknown>, path: string): void {
-	const raw = existsSync(path) ? readRawConfig(path) : {};
+	const raw = existsSync(path) ? readRawConfig(path, "auto-approve") : {};
 	const evaluator = raw.evaluator && typeof raw.evaluator === "object" && !Array.isArray(raw.evaluator)
 		? raw.evaluator as Record<string, unknown>
 		: {};
@@ -216,44 +216,6 @@ export interface RawConfig {
 	logEvaluations?: unknown;
 }
 
-const MAX_IMPORT_DEPTH = 10;
-
-function readRawConfig(path: string): RawConfig {
-	let source: string;
-	try {
-		source = readFileSync(path, "utf-8");
-	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
-		throw new ImportResolutionError(`auto-approve: cannot read ${path}: ${detail}`);
-	}
-
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(source);
-	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
-		throw new ImportResolutionError(`auto-approve: could not parse ${path}: ${detail}`);
-	}
-
-	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-		throw new ImportResolutionError(`auto-approve: config must be a JSON object: ${path}`);
-	}
-	return parsed as RawConfig;
-}
-
-function importSpecifiers(raw: RawConfig): string[] {
-	const imports = raw.imports;
-	if (imports === undefined) return [];
-	if (!Array.isArray(imports)) {
-		throw new ImportResolutionError('auto-approve: "imports" must be an array of path strings');
-	}
-	const specifiers = imports.filter((entry): entry is string => typeof entry === "string");
-	if (specifiers.length !== imports.length) {
-		throw new ImportResolutionError('auto-approve: "imports" must be an array of path strings');
-	}
-	return specifiers;
-}
-
 /**
  * Merge `overlay` onto `base`. List fields concatenate (imports first, local
  * last), `defaultMode` is overridden, `evaluator` merges per field, and the
@@ -283,49 +245,18 @@ export function mergeRaw(base: RawConfig, overlay: RawConfig): RawConfig {
 }
 
 /**
- * Resolve one config file, merging its imports (depth-first, deduplicated,
- * cycle- and depth-checked) underneath its own values. Throws on any failure;
- * callers handle that by failing closed.
+ * Resolve a config file plus its import graph into a single merged raw config.
+ * The traversal (path expansion, depth-first deduplication, cycle/depth checks)
+ * lives in shared/import-path.ts; the merge, builtin and fallback semantics are
+ * auto-approve's own. Throws on any failure; callers handle that by failing
+ * closed.
  */
-function resolveRawConfig(
-	path: string,
-	homeDir: string,
-	depth: number,
-	ancestors: string[],
-	seen: Set<string>,
-): RawConfig {
-	if (depth > MAX_IMPORT_DEPTH) {
-		throw new ImportResolutionError(`auto-approve: import nesting exceeds the maximum depth of ${MAX_IMPORT_DEPTH}: ${path}`);
-	}
-
-	const file = canonicalImportFile(path);
-	const cycleStart = ancestors.indexOf(file);
-	if (cycleStart !== -1) {
-		const cycle = [...ancestors.slice(cycleStart), file].join(" -> ");
-		throw new ImportResolutionError(`auto-approve: import cycle detected: ${cycle}`);
-	}
-	if (seen.has(file)) return {};
-
-	seen.add(file);
-	const raw = readRawConfig(file);
-	const nextAncestors = [...ancestors, file];
-
-	let merged: RawConfig = {};
-	for (const specifier of importSpecifiers(raw)) {
-		let importedPath: string;
-		if (specifier === "builtin:defaults") importedPath = BUNDLED_DEFAULTS_PATH;
-		else if (specifier.startsWith("builtin:")) {
-			throw new ImportResolutionError(`auto-approve: unknown builtin import "${specifier}" in ${file}`);
-		} else importedPath = expandImportPath(specifier, file, homeDir);
-		const imported = resolveRawConfig(importedPath, homeDir, depth + 1, nextAncestors, seen);
-		merged = mergeRaw(merged, imported);
-	}
-	return mergeRaw(merged, raw);
-}
-
-/** Resolve a config file plus its import graph into a single merged raw config. */
 export function resolveConfig(rootPath: string, homeDir: string): RawConfig {
-	return resolveRawConfig(rootPath, homeDir, 0, [], new Set<string>());
+	return resolveImportedConfig<RawConfig>(rootPath, homeDir, {
+		label: "auto-approve",
+		merge: mergeRaw,
+		resolveBuiltin: (specifier) => (specifier === "builtin:defaults" ? BUNDLED_DEFAULTS_PATH : undefined),
+	});
 }
 
 export function loadConfig({ seed = false } = {}): AutoApproveConfig {
