@@ -9,7 +9,7 @@ import {
 	type AutoApproveStat,
 	parseApprovalTitle,
 	parseAutoApproveStat,
-	SUBAGENT_TASK_COMMAND,
+	SUBAGENT_TASK_COMMAND, sandboxTitle,
 	SUBAGENT_FAST_COMMAND,
 	fastModeAck,
 	SUBAGENT_HANDSHAKE_COMMAND,
@@ -29,6 +29,7 @@ import { type PiInvocation, resolvePiInvocation, RpcProcess } from "./rpc.ts";
 import { needsRecovery } from "./status.ts";
 import type { PersistedSubagentRun } from "./state.ts";
 import { VibeRun, type EvaluateVibeCall, type VibeInvocation } from "./vibe.ts";
+import type { Supervisor } from "../sandbox/access.ts";
 import { resolveVibeAcpCommand } from "./acp.ts";
 import type { SubagentModelsConfig } from "./model-config.ts";
 
@@ -765,7 +766,8 @@ class SubagentRun {
 	}
 
 	private isGuidanceEvent(event: Record<string, any>): boolean {
-		return event.type === "extension_ui_request" && event.method === "input" && isGuidanceTitle(event.title, this.token);
+		return event.type === "extension_ui_request" && event.method === "input" &&
+			(isGuidanceTitle(event.title, this.token) || event.title === sandboxTitle(this.token));
 	}
 
 	private async handleEvent(event: Record<string, any>): Promise<void> {
@@ -805,7 +807,7 @@ class SubagentRun {
 				return;
 			}
 
-			if (request.method === "input" && isGuidanceTitle(request.title, this.token)) {
+			if (this.isGuidanceEvent(event)) {
 				await this.routeUi(this, request);
 				return;
 			}
@@ -935,6 +937,7 @@ class SubagentRun {
 type ManagedRun = SubagentRun | VibeRun;
 
 export interface SubagentManagerOptions {
+	sandbox?: Supervisor;
 	invocation?: PiInvocation;
 	resolveVibeCommand?: () => VibeInvocation;
 	loadVibePreferences?: () => SubagentModelsConfig;
@@ -992,6 +995,7 @@ export class SubagentManager {
 		if (task.backend === "vibe") return new VibeRun(id, task, parentCwd, {
 			resolveInvocation: this.options.resolveVibeCommand ?? (() => ({ command: resolveVibeAcpCommand() })),
 			loadPreferences: this.options.loadVibePreferences,
+			access: this.options.sandbox,
 			onEvaluateCall: this.options.onEvaluateCall,
 			onStat: this.onStat ? (stat) => this.onStat!(stat, id) : undefined,
 			onGuidanceRequest: this.options.onGuidanceRequest,
@@ -1276,6 +1280,16 @@ export class SubagentManager {
 	private async enqueueUserUi(run: SubagentRun, request: RpcExtensionUIRequest): Promise<void> {
 		const respond = run.uiResponder();
 		const ctx = run.currentContext();
+		if (request.method === "input" && request.title === sandboxTitle(run.token)) {
+			const reply = (value: unknown) => respond({ type: "extension_ui_response", id: request.id, value: JSON.stringify(value) });
+			if (!ctx || ctx.signal?.aborted || !run.isActive() || !this.options.sandbox) return reply(null);
+			const { cwd, taskNumber } = run.snapshot(false);
+			try {
+				const policy = this.options.sandbox.snapshot(cwd);
+				reply({ ...policy, generation: `${run.id}:${taskNumber}:${policy.generation}` });
+			} catch { reply(null); }
+			return;
+		}
 		if (request.method === "input" && isGuidanceTitle(request.title, run.token)) {
 			const policyRequest = parseGuidanceRequest(request.placeholder);
 			try {

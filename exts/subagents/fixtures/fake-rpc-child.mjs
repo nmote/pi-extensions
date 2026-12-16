@@ -6,7 +6,7 @@ const sessionDir = args[args.indexOf("--session-dir") + 1];
 const sessionFile = args.includes("--session") ? args[args.indexOf("--session") + 1] : join(sessionDir, `fake_${args[args.indexOf("--session-id") + 1]}.jsonl`);
 const sessionId = args.includes("--session") ? JSON.parse(readFileSync(sessionFile, "utf8").split("\n")[0]).id : args[args.indexOf("--session-id") + 1];
 const token = process.env.PI_SUBAGENT_TOKEN;
-const protocolVersion = "2";
+const protocolVersion = "3";
 let fastBehavior = args.includes("--fake-fast") ? args[args.indexOf("--fake-fast") + 1] : "normal";
 // Exercise explicit off updates against an enabled child.
 let fastEnabled = true;

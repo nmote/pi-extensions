@@ -4,7 +4,10 @@ export const SUBAGENT_TASK_COMMAND = "_subagent-task";
 export const SUBAGENT_FAST_COMMAND = "_subagent-fast";
 export const FAST_MODE_STATE_CHANNEL = "fast-mode:get-state";
 // Bump for incompatible wire-format or approval-policy changes, not releases.
-export const SUBAGENT_PROTOCOL_VERSION = 2;
+export const SUBAGENT_PROTOCOL_VERSION = 3;
+export function sandboxTitle(token: string): string {
+	return marker("pi-subagent-sandbox", token);
+}
 export const SUBAGENT_PROTOCOL_ENV = "PI_SUBAGENT_PROTOCOL_VERSION";
 export const SUBAGENT_HANDSHAKE_COMMAND = "_subagent-handshake";
 
