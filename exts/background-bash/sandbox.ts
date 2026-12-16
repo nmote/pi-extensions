@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { access } from "node:fs/promises";
 import { constants } from "node:os";
 import { type BashOperations, type BashToolOptions, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
-import { DENIAL_NOTE, type SandboxAccess } from "../sandbox/access.ts";
+import { denialNote, type SandboxAccess } from "../sandbox/access.ts";
 
 export type ShellSettings = Pick<BashToolOptions, "shellPath" | "commandPrefix">;
 
@@ -84,7 +84,8 @@ export function createBashOperations(settings: ShellSettings, sandbox?: SandboxA
 				if (signal?.aborted) throw new Error("aborted");
 				if (timedOut) throw new Error(`timeout:${timeout}`);
 				const exitCode = child.exitCode ?? (child.signalCode ? 128 + constants.signals[child.signalCode] : 1);
-				if (launch.denied) onData(Buffer.from(`\n${DENIAL_NOTE}\n`));
+				const note = denialNote(launch);
+				if (note) onData(Buffer.from(`\n${note}\n`));
 				return { exitCode };
 			} finally {
 				launch.release();

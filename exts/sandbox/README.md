@@ -27,7 +27,7 @@ Editing replaces grants, including when disabled (no inference). Toggling alone 
 - Roots are literal files or directories, not globs. Write includes read. A grant reopens its scope inside a denied tree; a narrower denial protects that subtree. Unsupported combinations fail closed.
 - Sandbox grants don't authorize tool calls. Approval, including `/auto yolo`, doesn't bypass the sandbox. A configuration or startup error blocks covered calls. Fix and reload, or explicitly disable sandboxing.
 
-Pi shell and filesystem results include a note when macOS reports a filesystem denial for that invocation, even on success. Calls don't wait for logs: late or missing events can leave denials unreported. This does not affect enforcement.
+Pi shell and filesystem results include a note when macOS reports a filesystem denial for that invocation, even on success. The note lists up to 10 distinct paths when available. Calls don't wait for logs: late or missing events can leave denials unreported. This does not affect enforcement.
 
 ## Requirements and limits
 

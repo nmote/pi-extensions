@@ -202,7 +202,7 @@ export class SandboxSession implements Supervisor {
 		}
 		return {
 			command: wrapped?.command ?? command, generation, sandboxed: !!wrapped,
-			get denied() { return wrapped?.denied ?? false; },
+			get deniedPaths() { return wrapped?.deniedPaths; },
 			authorize: async () => {
 				if (compiled) {
 					validatePolicy(compiled);

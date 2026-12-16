@@ -10,6 +10,22 @@ const filesystem = { allowWrite: [{ path: "/project/[literal]", literal: true }]
 const runtimeModule = new URL("./fixtures/runtime-double.mjs", import.meta.url);
 type Event = { type: string; pid: number; [key: string]: unknown };
 
+test("denial reports are deduplicated and capped per launch", async () => {
+	const { recordDenial } = await import(new URL("./denials.mjs", import.meta.url).href);
+	const launches = new Map([["AAA", { id: 1 }], ["BBB", { id: 2 }]]);
+	const report = (path: string, tag = "AAA") => recordDenial(launches,
+		`Sandbox: bash(123) deny(1) file-read-metadata ${path}\nCMD64_${tag}_END_test_SBX`);
+	assert.deepEqual(report("<private>"), { type: "denied", id: 1 });
+	assert.equal(report("<private>"), undefined);
+	for (let i = 0; i < 10; i++) {
+		const path = `/home/a file ${i}`;
+		assert.deepEqual(report(path), { type: "denied", id: 1, path });
+		assert.equal(report(path), undefined);
+	}
+	assert.equal(report("/other"), undefined);
+	assert.deepEqual(report("/home/a file 0", "BBB"), { type: "denied", id: 2, path: "/home/a file 0" });
+});
+
 function events(cwd: string): Event[] {
 	try {
 		return readFileSync(join(cwd, "events"), "utf8").trim().split("\n").map((line) => JSON.parse(line));

@@ -14,7 +14,7 @@ type Pending = {
 
 export interface Wrapper {
 	command: string;
-	denied: boolean;
+	deniedPaths?: string[];
 	release(): void;
 }
 
@@ -60,7 +60,7 @@ class Manager {
 			this.child.once("disconnect", () => fail("connection lost"));
 			this.child.once("exit", (code, signal) => fail(`exited (${signal ?? code})`));
 			this.child.on("message", (message) => {
-				const reply = message as { type?: string; id?: number; command?: string; error?: string } | null;
+				const reply = message as { type?: string; id?: number; command?: string; error?: string; path?: string } | null;
 				if (reply?.type === "ready") {
 					clearTimeout(timer);
 					resolve();
@@ -73,7 +73,10 @@ class Manager {
 				} else if (typeof reply?.id === "number") {
 					if (reply.type === "denied") {
 						const wrapper = this.active.get(reply.id);
-						if (wrapper) wrapper.denied = true;
+						if (wrapper) {
+							wrapper.deniedPaths ??= [];
+							if (reply.path) wrapper.deniedPaths.push(reply.path);
+						}
 						return;
 					}
 					const request = this.pending.get(reply.id);
@@ -120,7 +123,7 @@ class Manager {
 			issued = true;
 			this.check();
 			if (!wrapped) throw new Error("Sandbox manager returned no wrapper");
-			const wrapper = { command: wrapped, denied: false, release };
+			const wrapper = { command: wrapped, release };
 			this.active.set(id, wrapper);
 			return wrapper;
 		} catch (error) {

@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
-import { DENIAL_NOTE, type Launch, type SandboxAccess } from "./access.ts";
+import { denialNote, type Launch, type SandboxAccess } from "./access.ts";
 
 const HELPER_PATH = fileURLToPath(new URL("./file-helper.mjs", import.meta.url));
 // Keep in sync with file-helper.mjs.
@@ -120,14 +120,15 @@ async function runHelper<TDetails>(launch: Launch, request: HelperRequest, signa
 		child.stdin?.end(`${JSON.stringify(request)}\n`);
 		const code = await closed;
 		if (signal?.aborted) throw new Error("Operation aborted");
+		const note = denialNote(launch);
 		const response = parseHelperResponse(stdout);
 		if (!response?.ok) {
 			const error = response?.error || `helper exited ${code}: ${stderr.slice(-OUTPUT_TAIL) || stdout.slice(-OUTPUT_TAIL)}`;
-			throw new Error(`Sandboxed ${request.tool} failed: ${error}${launch.denied ? `\n${DENIAL_NOTE}` : ""}`);
+			throw new Error(`Sandboxed ${request.tool} failed: ${error}${note ? `\n${note}` : ""}`);
 		}
 		const { result } = response;
 		return {
-			content: launch.denied ? [...result.content, { type: "text", text: DENIAL_NOTE }] : result.content,
+			content: note ? [...result.content, { type: "text", text: note }] : result.content,
 			details: (result.details ?? undefined) as TDetails,
 			...(result.structuredContent != null ? { structuredContent: result.structuredContent } : {}),
 			...(result.isError ? { isError: true } : {}),

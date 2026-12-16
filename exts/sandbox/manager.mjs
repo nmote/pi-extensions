@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { recordDenial } from "./denials.mjs";
 import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -49,14 +50,8 @@ function monitorDenials() {
 		let event;
 		try { event = JSON.parse(line); } catch { return; } // log prints a non-JSON preamble.
 		if (event?.processImagePath !== "/kernel" || event.senderImagePath !== "/System/Library/Extensions/Sandbox.kext/Contents/MacOS/Sandbox") return;
-		const text = event.eventMessage;
-		if (!/^Sandbox: [^\n]*?\(\d+\) deny\(\d+\) file-(?:read|write)\b/.test(text)) return;
-		const tag = /\nCMD64_([A-Za-z0-9+/=]+)_END_\w+_SBX$/.exec(text)?.[1];
-		const id = launches.get(tag);
-		if (id !== undefined) {
-			launches.delete(tag);
-			send({ type: "denied", id });
-		}
+		const denial = recordDenial(launches, event.eventMessage);
+		if (denial) send(denial);
 	});
 	return log;
 }
@@ -127,7 +122,7 @@ async function wrap({ id, filesystem, command, shell }) {
 			throw new Error("Sandbox runtime did not supply an enforced wrapper");
 		}
 		leases.add(id);
-		launches.set(commandTag(id), id);
+		launches.set(commandTag(id), { id });
 		checkCwd();
 		if (process.platform === "darwin") {
 			// SRT emits a simple command starting with env; don't resolve it on the launcher's PATH.

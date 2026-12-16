@@ -2,10 +2,15 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxConfig } from "./config.ts";
 import type { Roots } from "./policy.ts";
 
-export const DENIAL_NOTE = "Sandbox: a filesystem operation was denied during this call. If the path is needed, ask the user to review /auto guidance.";
+export function denialNote({ deniedPaths }: Launch): string {
+	if (!deniedPaths) return "";
+	const paths = deniedPaths.length ? ` Paths: ${JSON.stringify(deniedPaths)}.` : "";
+	return `Sandbox: a filesystem operation was denied during this call.${paths} If access is needed, ask the user to review /auto guidance.`;
+}
 
 export interface Launch {
-	readonly denied?: boolean;
+	/** Empty when the OS reported a denial without a path. */
+	readonly deniedPaths?: readonly string[];
 	command: string;
 	sandboxed: boolean;
 	generation: string;
