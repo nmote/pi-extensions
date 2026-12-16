@@ -1,10 +1,10 @@
 import {
-	createBashToolDefinition,
-	createLocalBashOperations,
 	type BashToolInput,
-	type BashToolOptions,
 	type ExtensionToolContext,
+	createBashToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { SandboxAccess } from "../sandbox/access.ts";
+import { createBashOperations, type ShellSettings } from "./sandbox.ts";
 
 export interface BashJob {
 	id: string;
@@ -24,7 +24,6 @@ type Callbacks = {
 };
 
 type ActiveJob = { job: BashJob; controller: AbortController; done: Promise<void> };
-type ShellSettings = Pick<BashToolOptions, "shellPath" | "commandPrefix">;
 const RECENT_JOBS = 32;
 
 export class BashJobs {
@@ -34,14 +33,14 @@ export class BashJobs {
 
 	constructor(readonly callbacks: Callbacks, private nextId = 1) {}
 
-	start(input: BashToolInput, toolCallId: string, ctx: ExtensionToolContext, settings: ShellSettings): BashJob {
+	start(input: BashToolInput, toolCallId: string, ctx: ExtensionToolContext, settings: ShellSettings, sandbox?: SandboxAccess): BashJob {
 		if (this.#closed) throw new Error("Background Bash is shutting down.");
 		const { command, timeout } = input;
 		const job: BashJob = { id: `b${this.nextId++}`, command, timeout, startedAt: Date.now(), status: "running", output: "" };
 		const controller = new AbortController();
 		const done = Promise.resolve().then(async () => {
 			if (!this.#active.has(job.id)) return;
-			await this.#run(job, toolCallId, ctx, settings, controller.signal);
+			await this.#run(job, toolCallId, ctx, settings, controller.signal, sandbox);
 			job.endedAt = Date.now();
 			this.#active.delete(job.id);
 			this.#recent.unshift(job);
@@ -93,15 +92,15 @@ export class BashJobs {
 		return this.#active.size;
 	}
 
-	async #run(job: BashJob, toolCallId: string, ctx: ExtensionToolContext, settings: ShellSettings, signal: AbortSignal) {
-		const local = createLocalBashOperations(settings);
+	async #run(job: BashJob, toolCallId: string, ctx: ExtensionToolContext, settings: ShellSettings, signal: AbortSignal, sandbox?: SandboxAccess) {
+		const operations = createBashOperations(settings, sandbox);
 		let errorStatus: BashJob["status"] = "failed";
 		const bash = createBashToolDefinition(ctx.cwd, {
 			...settings,
 			operations: {
 				async exec(...args) {
 					try {
-						const result = await local.exec(...args);
+						const result = await operations.exec(...args);
 						job.exitCode = result.exitCode ?? undefined;
 						return result;
 					} catch (error) {

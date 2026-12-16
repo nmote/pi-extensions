@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,17 +8,20 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
 	type ExtensionAPI,
 	type ExtensionToolContext,
+	getShellConfig,
 	type MessageRenderer,
 	type Theme,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { Launch, SandboxAccess } from "../sandbox/access.ts";
 import { BashJobs, type BashJob } from "./jobs.ts";
 import { bashOutcomeMessage, renderBashOutcome } from "./render.ts";
+import { createBashOperations } from "./sandbox.ts";
 import { registerBashTools } from "./tools.ts";
 
 const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text } as Theme;
 
-function setup(settings: ReturnType<ExtensionAPI["getSettings"]> = {}, cwd = process.cwd(), onEnd?: (job: BashJob) => void) {
+function setup(settings: ReturnType<ExtensionAPI["getSettings"]> = {}, cwd = process.cwd(), onEnd?: (job: BashJob) => void, sandbox?: SandboxAccess) {
 	const tools = new Map<string, ToolDefinition>();
 	const starts: Array<{ job: BashJob; callId: string }> = [];
 	const outcomes = new Map<string, Promise<BashJob>>();
@@ -47,7 +51,7 @@ function setup(settings: ReturnType<ExtensionAPI["getSettings"]> = {}, cwd = pro
 		model: { provider: "fixture", id: "fixture-model" },
 		thinkingLevel: "low",
 	} as ExtensionToolContext;
-	registerBashTools(pi, () => jobs);
+	registerBashTools(pi, () => jobs, sandbox);
 	return {
 		jobs, starts, tools, ctx,
 		outcome: (id: string) => outcomes.get(id)!,
@@ -58,6 +62,40 @@ function setup(settings: ReturnType<ExtensionAPI["getSettings"]> = {}, cwd = pro
 
 function resultText(result: { content: Array<{ type: string; text?: string }> }): string {
 	return result.content.map((block) => block.text ?? "").join("\n");
+}
+
+interface RecordedPrepare {
+	cwd: string;
+	command: string;
+	options?: { shell?: string; readRoots?: string[]; writeRoots?: string[] };
+}
+
+function fakeSandbox(config: {
+	sandboxed?: boolean;
+	nativePreview?: boolean;
+	events: string[];
+	prepares: RecordedPrepare[];
+	failPrepare?: (command: string) => unknown;
+}): SandboxAccess {
+	return {
+		nativePreview: () => config.nativePreview ?? false,
+		async generation() { return "gen-1"; },
+		async prepare(cwd, command, options) {
+			config.prepares.push({ cwd, command, options });
+			if (config.failPrepare) throw config.failPrepare(command);
+			const sandboxed = config.sandboxed ?? true;
+			// Stands in for the sandbox wrapper: ready for /bin/sh -c and still runs the original
+			// command, so tests can tell from $0 which shell executed it.
+			const launch: Launch = {
+				command: sandboxed ? `printf 'wrapped:%s\\n' "\${0##*/}"\n${command}` : command,
+				sandboxed,
+				generation: "gen-1",
+				async authorize() { config.events.push("authorize"); },
+				release() { config.events.push("release"); },
+			};
+			return launch;
+		},
+	};
 }
 
 test("foreground delegates native execution; background has the same settings and its own lifetime", { timeout: 5_000 }, async (t) => {
@@ -164,4 +202,162 @@ test("outcomes keep model output and sanitize compact and expanded transcript vi
 	assert.doesNotMatch(collapsed, /first|\u001b\[31m|\u0007|\u202e/);
 	assert.match(render(true), /first/);
 	assert.doesNotMatch(render(true), /\u0007|\u202e/);
+});
+
+test("sandbox routes foreground and background calls through prepare/authorize and /bin/sh", { timeout: 10_000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-background-bash-sandbox-"));
+	const events: string[] = [];
+	const prepares: RecordedPrepare[] = [];
+	const sandbox = fakeSandbox({ events, prepares });
+	const { jobs, outcome, execute } = setup({ shellCommandPrefix: "export PFX=1" }, root, undefined, sandbox);
+	t.after(async () => { await jobs.shutdown(); await rm(root, { recursive: true, force: true }); });
+
+	const command = "printf '%s' \"$PFX:${0##*/}\"";
+	const foreground = await execute("bash", { command });
+	assert.equal(resultText(foreground), "wrapped:sh\n1:sh");
+	assert.equal(prepares.length, 1);
+	assert.equal(prepares[0].cwd, root);
+	assert.equal(prepares[0].command, `export PFX=1\n${command}`);
+	assert.equal(prepares[0].options?.shell, getShellConfig(undefined).shell);
+
+	await execute("bash", { command, run_in_background: true });
+	const done = await outcome("b3");
+	assert.equal(done.status, "completed");
+	assert.equal(done.output, "wrapped:sh\n1:sh");
+	assert.equal(prepares.length, 2);
+	assert.deepEqual(events, ["authorize", "release", "authorize", "release"]);
+});
+
+test("a non-sandboxed launch still authorizes, then dispatches natively under the supplied shell", { timeout: 10_000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-background-bash-native-"));
+	const shellPath = join(root, "shell");
+	await writeFile(shellPath, "#!/bin/bash\nexport SHELL_FIXTURE=custom\nexec /bin/bash \"$@\"\n", { mode: 0o700 });
+	const events: string[] = [];
+	const prepares: RecordedPrepare[] = [];
+	const sandbox = fakeSandbox({ sandboxed: false, nativePreview: true, events, prepares });
+	const { jobs, outcome, execute } = setup({ shellPath }, root, undefined, sandbox);
+	t.after(async () => { await jobs.shutdown(); await rm(root, { recursive: true, force: true }); });
+
+	const command = "printf '%s/%s' \"$SHELL_FIXTURE\" \"${0##*/}\"";
+	assert.equal(resultText(await execute("bash", { command })), "custom/bash");
+	assert.equal(prepares[0].options?.shell, shellPath);
+	await execute("bash", { command, run_in_background: true });
+	assert.equal((await outcome("b3")).output, "custom/bash");
+	assert.deepEqual(events, ["authorize", "release", "authorize", "release"]);
+});
+
+test("a refused prepare fails closed and never runs the command", { timeout: 10_000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-background-bash-refused-"));
+	const events: string[] = [];
+	const prepares: RecordedPrepare[] = [];
+	const marker = join(root, "marker");
+	const refusal = new Error("Sandbox policy changed before launch. Retry the tool call.");
+	refusal.name = "SandboxLaunchRefused";
+	const sandbox = fakeSandbox({ events, prepares, failPrepare: () => refusal });
+	const { jobs, outcome, execute } = setup({}, root, undefined, sandbox);
+	t.after(async () => { await jobs.shutdown(); await rm(root, { recursive: true, force: true }); });
+
+	await execute("bash", { command: `touch ${JSON.stringify(marker)}`, run_in_background: true });
+	const done = await outcome("b3");
+	assert.equal(done.status, "failed");
+	assert.match(done.output, /Sandbox policy changed before launch/);
+	assert.equal(existsSync(marker), false);
+	assert.deepEqual(events, []);
+});
+
+test("sandboxed jobs keep exit codes, cancellation and timeout outcomes and always release", { timeout: 10_000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-background-bash-lifecycle-"));
+	const events: string[] = [];
+	const prepares: RecordedPrepare[] = [];
+	const sandbox = fakeSandbox({ events, prepares });
+	const { jobs, outcome, execute } = setup({}, root, undefined, sandbox);
+	t.after(async () => { await jobs.shutdown(); await rm(root, { recursive: true, force: true }); });
+
+	await execute("bash", { command: "exit 7", run_in_background: true });
+	const failed = await outcome("b3");
+	assert.equal(failed.status, "failed");
+	assert.equal(failed.exitCode, 7);
+	assert.doesNotMatch(failed.output, /ask the user to update the sandbox/);
+	assert.deepEqual(events, ["authorize", "release"]);
+
+	await execute("bash", { command: "sleep 30", run_in_background: true });
+	assert.match(resultText(await execute("bash_cancel", { id: "b4" })), /b4 cancelled/);
+	assert.equal((await outcome("b4")).status, "cancelled");
+
+	await execute("bash", { command: "sleep 30", run_in_background: true, timeout: 0.1 });
+	assert.equal((await outcome("b5")).status, "timeout");
+	assert.equal(jobs.activeCount(), 0);
+	assert.deepEqual(events, ["authorize", "release", "authorize", "release", "authorize", "release"]);
+});
+
+test("failed sandboxed commands retain permission diagnostics and explain the policy", async () => {
+	const { execute } = setup({}, process.cwd(), undefined, fakeSandbox({ events: [], prepares: [] }));
+	const result = await execute("bash", { command: "echo 'operation not permitted'; exit 1" });
+	assert.equal(result.isError, true);
+	assert.match(resultText(result), /operation not permitted[\s\S]*\/auto guidance/);
+});
+
+test("pre-spawn backend checks run before sandbox authorization", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-background-bash-prespawn-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const prepares: RecordedPrepare[] = [];
+	const ops = createBashOperations({}, fakeSandbox({ events: [], prepares }));
+	await assert.rejects(ops.exec("true", root, { onData() {}, timeout: 0 }), /Invalid timeout/);
+	await assert.rejects(ops.exec("true", join(root, "missing"), { onData() {} }), /Working directory does not exist/);
+	const controller = new AbortController();
+	controller.abort();
+	await assert.rejects(ops.exec("true", root, { onData() {}, signal: controller.signal }), (error: Error) => error.message === "aborted");
+	assert.equal(prepares.length, 0);
+});
+
+test("authorize gates the spawn: nothing runs until it resolves", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-background-bash-gate-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const marker = join(root, "ran");
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => { release = resolve; });
+	let entered!: () => void;
+	const authorizing = new Promise<void>(resolve => { entered = resolve; });
+	const prepares: RecordedPrepare[] = [];
+	const sandbox: SandboxAccess = {
+		nativePreview: () => false,
+		async generation() { return "gen-1"; },
+		async prepare(cwd, command, options) {
+			prepares.push({ cwd, command, options });
+			return { command, sandboxed: false, generation: "gen-1", authorize: () => { entered(); return gate; }, release() {} };
+		},
+	};
+	const ops = createBashOperations({}, sandbox);
+	const pending = ops.exec(`touch ${JSON.stringify(marker)}`, root, { onData() {} });
+	await authorizing;
+	assert.equal(existsSync(marker), false);
+	release();
+	await pending;
+	assert.equal(existsSync(marker), true);
+	assert.equal(prepares.length, 1);
+});
+
+test("sandboxed spawn inherits the supplied env and streams output", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-background-bash-env-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const ops = createBashOperations({}, fakeSandbox({ events: [], prepares: [] }));
+	let out = "";
+	const result = await ops.exec("printf '%s' \"$SMOKE:${0##*/}\"", root, {
+		onData: (data) => { out += data.toString(); },
+		env: { ...process.env, SMOKE: "inherited" },
+	});
+	assert.equal(result.exitCode, 0);
+	assert.equal(out, "wrapped:sh\ninherited:sh");
+});
+
+test("ops-level abort and timeout kill the spawned process tree", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-background-bash-ops-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const ops = createBashOperations({}, fakeSandbox({ events: [], prepares: [] }));
+	const controller = new AbortController();
+	const pending = ops.exec("sleep 30", root, { onData() {}, signal: controller.signal });
+	const timer = setTimeout(() => controller.abort(), 100);
+	t.after(() => clearTimeout(timer));
+	await assert.rejects(pending, (error: Error) => error.message === "aborted");
+	await assert.rejects(ops.exec("sleep 30", root, { onData() {}, timeout: 0.1 }), (error: Error) => error.message === "timeout:0.1");
 });

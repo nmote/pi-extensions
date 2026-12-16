@@ -12,8 +12,10 @@ import {
 import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE } from "../shared/background-delivery.ts";
+import type { SandboxAccess } from "../sandbox/access.ts";
 import type { BashJobs } from "./jobs.ts";
 import { bashOutcomeType, commandPreview, jobSummary, renderBashOutcome, safeDisplay } from "./render.ts";
+import { createBashOperations } from "./sandbox.ts";
 
 const jobId = Type.String({ description: "Job ID from the Bash receipt (e.g. b1)" });
 type BashDetails = BashToolDetails | (BashToolDetails & { jobId: string; command: string; timeout?: number });
@@ -30,7 +32,7 @@ function normalizeShellPath(path: string | undefined): string | undefined {
 	return path?.startsWith("file://") ? fileURLToPath(path) : path;
 }
 
-export function registerBashTools(pi: ExtensionAPI, getJobs: (ctx: ExtensionContext) => BashJobs): void {
+export function registerBashTools(pi: ExtensionAPI, getJobs: (ctx: ExtensionContext) => BashJobs, sandbox?: SandboxAccess): void {
 	const native = createBashToolDefinition(process.cwd());
 	const parameters = Type.Object({
 		...native.parameters.properties,
@@ -46,10 +48,11 @@ export function registerBashTools(pi: ExtensionAPI, getJobs: (ctx: ExtensionCont
 			const { shellPath, shellCommandPrefix: commandPrefix } = pi.getSettings();
 			const settings = { shellPath: normalizeShellPath(shellPath), commandPrefix };
 			if (input.run_in_background !== true) {
-				return createBashToolDefinition(ctx.cwd, settings).execute(id, input, signal, onUpdate, ctx);
+				const options = sandbox ? { ...settings, operations: createBashOperations(settings, sandbox) } : settings;
+				return createBashToolDefinition(ctx.cwd, options).execute(id, input, signal, onUpdate, ctx);
 			}
 			signal?.throwIfAborted();
-			const job = getJobs(ctx).start(input, id, ctx, settings);
+			const job = getJobs(ctx).start(input, id, ctx, settings, sandbox);
 			return {
 				...textResult(`Started background Bash job ${job.id}. ${BACKGROUND_GUIDANCE}`),
 				details: { jobId: job.id, command: job.command, timeout: job.timeout },
