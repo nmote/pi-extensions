@@ -1,6 +1,9 @@
 import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE, SUBAGENT_GUIDANCE } from "../shared/background-delivery.ts";
 import { BASH_STATUS_KEY, SUBAGENTS_STATUS_KEY } from "../shared/footer-status.ts";
 import { registerBashTools } from "../background-bash/tools.ts";
+import { supervisor, type Supervisor } from "../sandbox/access.ts";
+import { registerFileTools } from "../sandbox/files.ts";
+import { registerChildBash } from "../sandbox/child-bash.ts";
 import { realpathSync, writeSync } from "node:fs";
 import {
 	type AgentToolResult,
@@ -257,13 +260,22 @@ function registerChildLifecycle(pi: ExtensionAPI, token: string): void {
 }
 
 export default function subagents(pi: ExtensionAPI): void {
-	registerSubagents(pi);
+	// Resolve at invocation time, after all extension factories have loaded.
+	const sandbox: Supervisor = {
+		snapshot: cwd => supervisor(pi).snapshot(cwd),
+		nativePreview: () => supervisor(pi).nativePreview(),
+		generation: async () => supervisor(pi).generation(),
+		prepare: async (...args) => supervisor(pi).prepare(...args),
+	};
+	registerFileTools(pi, sandbox);
+	registerSubagents(pi, undefined, sandbox);
 }
 
-export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeInvocation | null): void {
+export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeInvocation | null, sandbox?: Supervisor): void {
 	const childRunId = process.env[SUBAGENT_RUN_ID_ENV];
 	const childToken = process.env[SUBAGENT_TOKEN_ENV];
 	if (childRunId && childToken) {
+		if (sandbox) registerChildBash(pi, sandbox);
 		registerChildLifecycle(pi, childToken);
 		return;
 	}
@@ -290,7 +302,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 
 	function openHistory(ctx: ExtensionContext): SubagentHistory {
 		const manager: SubagentManager = new SubagentManager({
-			invocation,
+			invocation, sandbox,
 			getFastMode: () => getFastMode(pi),
 			onAutoApproveStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),
 			onStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),
@@ -365,7 +377,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		openHistory(ctx);
 		pi.events.emit("subagents:work-probe", () => history?.coordinator.hasOutstandingWork() ?? false);
 		if (vibeProbeInvocation === null) return;
-		void probeVibeAliases(ctx.cwd, vibeProbeInvocation, probe.signal).then((values) => {
+		void probeVibeAliases(ctx.cwd, vibeProbeInvocation, probe.signal, sandbox).then((values) => {
 			if (closing || !values.length) return;
 			aliases = values;
 			pi.events.emit(VIBE_MODELS_CHANNEL, aliases);
@@ -401,7 +413,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	});
 	pi.on("message_end", (event, ctx) => history?.coordinator.messageEnd(event, ctx));
 
-	registerBashTools(pi, (ctx) => requireHistory(ctx).coordinator.jobs);
+	registerBashTools(pi, (ctx) => requireHistory(ctx).coordinator.jobs, sandbox);
 
 	function registerSubagentTool(config: SubagentModelsConfig): void {
 		const policy = describeSubagentModelPolicy(config);

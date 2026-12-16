@@ -125,6 +125,7 @@ async function main(): Promise<void> {
 			},
 			registerFlag() {},
 			registerShortcut() {},
+			registerToolRenderer() {},
 			registerTool(tool: any) { tools.set(tool.name, tool); },
 			registerCommand(name: string, command: any) { commands.set(name, command); },
 			on(name: string, handler: (event: any, ctx: any) => any) {
@@ -224,7 +225,12 @@ async function main(): Promise<void> {
 					return { result: async () => { onEvaluate?.(); return evaluatorResponse; } };
 				},
 			},
-			sessionManager: { getEntries: () => resumedEntries ?? [cachedReview, cachedMetadataReview] },
+			sessionManager: {
+				getSessionId: () => "test-session",
+				getEntries: () => resumedEntries ?? [cachedReview, cachedMetadataReview],
+				getBranch: () => resumedEntries ?? [cachedReview, cachedMetadataReview],
+				getLeafId: () => null,
+			},
 			ui: {
 				theme: { fg: (_color: string, text: string) => text },
 				setStatus(key: string, value: string | undefined) { statuses.push({ key, value }); },
@@ -697,6 +703,10 @@ async function main(): Promise<void> {
 				check(`${boundary} cancels active and queued approvals without stale grants`,
 					cancelled.every((result) => result.content[0].text.includes("cancelled")) && dialogs.opened.length === 1 &&
 					dialogs.opened[0].signal?.aborted === true && humans().length === beforeReset);
+				if (boundary === "session_shutdown") {
+					await handlers.get("session_start")?.[0]?.({}, ctx);
+					await commands.get("auto").handler("auto", ctx);
+				}
 				const fresh = escalate(await request(`${boundary}-fresh`));
 				await flushDialogs();
 				dialogs.opened[1].answer("Approve once");

@@ -99,7 +99,7 @@ try {
 		registerCommand: (name: string, command: any) => commands.set(name, command),
 		registerTool: (tool: { name: string }) => tools.push(tool.name),
 	} as unknown as ExtensionAPI);
-	check("managed children cannot dispatch background work", tools.length === 0 && !commands.has("jobs"));
+	check("managed children only override foreground tools", tools.slice().sort().join() === "bash,edit,find,grep,ls,read,write" && !commands.has("jobs"));
 	const notices: string[] = [];
 	const ctx = { ...context({ notify: (message) => notices.push(message) }), mode: "rpc" };
 	const legacyEnv = { ...process.env };

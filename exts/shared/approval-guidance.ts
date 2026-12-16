@@ -95,7 +95,10 @@ export function decodeGuidanceResponse(response: string | undefined): ApprovalGu
 	try { parsed = JSON.parse(response); } catch { /* Reject malformed protocol responses. */ }
 	if (parsed && typeof parsed === "object") {
 		const value = parsed as Record<string, unknown>;
-		if (value.ok === true && isApprovalGuidance(value.guidance)) return value.guidance;
+		if (value.ok === true && isApprovalGuidance(value.guidance)) {
+			const { text, revision } = value.guidance;
+			return { text, revision };
+		}
 		if (value.ok === false && isGuidanceError(value)) {
 			throw new GuidanceError(value.code, value.message);
 		}
@@ -108,7 +111,14 @@ export interface ApprovalGuidance {
 	revision: number;
 }
 
-export type GuidanceRequest = { action: "get" } | { action: "set"; text: string; expectedRevision: number };
+export type GuidanceRequest = { action: "get" } | GuidanceEdit;
+export interface GuidanceEdit {
+	action: "set";
+	text: string;
+	expectedRevision: number;
+	/** Lookup hint for forwarded preset edits, never authorization to apply grants. */
+	presetName?: string;
+}
 
 export function isApprovalGuidance(value: unknown): value is ApprovalGuidance {
 	if (!value || typeof value !== "object") return false;
@@ -116,14 +126,21 @@ export function isApprovalGuidance(value: unknown): value is ApprovalGuidance {
 	return typeof state.text === "string" && Number.isSafeInteger(state.revision) && state.revision! >= 0;
 }
 
+export function isGuidanceRequest(request: unknown): request is GuidanceRequest {
+	if (!request || typeof request !== "object") return false;
+	const value = request as Record<string, unknown>;
+	const keys = Object.keys(value);
+	if (value.action === "get") return keys.length === 1 && keys[0] === "action";
+	return value.action === "set" && typeof value.text === "string" &&
+		typeof value.expectedRevision === "number" && Number.isSafeInteger(value.expectedRevision) && value.expectedRevision >= 0 &&
+		(value.presetName === undefined || typeof value.presetName === "string") &&
+		keys.every((key) => ["action", "text", "expectedRevision", "presetName"].includes(key));
+}
+
 export function parseGuidanceRequest(text: string | undefined): GuidanceRequest | undefined {
 	try {
-		const value = JSON.parse(text ?? "") as Partial<GuidanceRequest>;
-		if (value?.action === "get") return { action: "get" };
-		if (value?.action === "set" && typeof value.text === "string" &&
-			Number.isSafeInteger(value.expectedRevision) && value.expectedRevision! >= 0) {
-			return { action: "set", text: value.text, expectedRevision: value.expectedRevision! };
-		}
+		const value: unknown = JSON.parse(text ?? "");
+		if (isGuidanceRequest(value)) return value;
 	} catch {
 		// Invalid requests cannot modify policy.
 	}

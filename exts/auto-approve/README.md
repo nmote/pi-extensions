@@ -1,6 +1,6 @@
 # Auto-approve
 
-Controls tool permissions using explicit rules, human approval, or a background-model evaluator. **This is not an OS sandbox.**
+Controls tool permissions using explicit rules, human approval, or a background-model evaluator. For independent OS enforcement, enable the [filesystem sandbox](../sandbox/README.md).
 
 ## Slash commands
 
@@ -77,7 +77,7 @@ Cloudflare AI Gateway (one-time manual setup): create a Custom Provider with slu
 {"providers": {"typesafe": {"baseUrl": "https://gateway.ai.cloudflare.com/v1/ACCOUNT/GATEWAY/custom-typesafe/v1/", "headers": {"cf-aig-authorization": "Bearer $CF_AIG_TOKEN"}}}}
 ```
 
-Presets live in `<agent-dir>/extensions/auto-approve-guidance/<name>.txt` (private: directory 0700, files 0600). Names are 1–64 letters, digits, underscores, or hyphens, starting with a letter or digit. Presets are available across repositories but never activate automatically. Loading copies the text into the session; session edits do not update the preset. Review repository-specific targets before applying. Presets may contain sensitive authorization or paths; delete them when unneeded.
+Presets live in `<agent-dir>/extensions/auto-approve-guidance/` as `<name>.txt` or versioned `<name>.json` for sandbox grants (private: directory 0700, files 0600). Names are 1–64 letters, digits, underscores, or hyphens, starting with a letter or digit. Presets are available across repositories but never activate automatically. Loading copies the text into the session; session edits do not update the preset. Review repository-specific targets before applying. Presets may contain sensitive authorization or paths; delete them when unneeded.
 
 Approval dialogs offer **Approve once + edit session guidance…** and **Approve once + load guidance preset…**. Like `/auto guidance`, this supplies session-scoped evaluator instructions. Name operations and targets explicitly: the evaluator cannot see your conversation. Guidance persists across resume/reload and applies to subagents; a footer indicator marks it active. It overrides conflicting evaluator defaults/context within its scope, but cannot override deny rules, explicit denials, or injection safeguards. It affects evaluated calls only, not allowlisted calls or manual/yolo behavior. Editing or clearing it invalidates cached and pending verdicts, but does not revoke calls already authorized by the final main-session policy check or separate exact-call approvals.
 

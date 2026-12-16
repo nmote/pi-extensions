@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SubagentManager } from "../subagents/manager.ts";
-import autoApprove from "./index.ts";
-import { requestApprovalDialog, requestGuidance, guidanceFailure, decodeGuidanceResponse, GuidanceError } from "../shared/approval-guidance.ts";
+import { registerAutoApprove } from "./index.ts";
+import type { GuidanceGrants } from "../sandbox/guidance.ts";
+import { requestApprovalDialog, requestGuidance, guidanceFailure, decodeGuidanceResponse, GuidanceError, parseGuidanceRequest } from "../shared/approval-guidance.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 
 let failures = 0;
@@ -21,7 +22,7 @@ const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 const verdict = (decision: "allow" | "review") => ({
 	stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ decision, reason: "test policy" }) }],
 });
-type Entry = { type: string; customType: string; data: any };
+type Entry = { type: string; id?: string; customType?: string; data?: any };
 
 function harness(entries: Entry[] = [], parent?: { pi: any; ctx: any }, token = "child") {
 	const handlers = new Map<string, any>();
@@ -33,11 +34,26 @@ function harness(entries: Entry[] = [], parent?: { pi: any; ctx: any }, token = 
 	const notices: string[] = [];
 	const selections: string[] = [];
 	const editors: string[] = [];
+	let branch = entries;
+	let enabled = false;
+	let generation = 0;
+	let grants: GuidanceGrants | undefined;
+	let onEnable: ((ctx: any) => Promise<void>) | undefined;
+	const sandbox = {
+		get enabled() { return enabled; },
+		get generationId() { return String(generation); },
+		registerCommand(callback: NonNullable<typeof onEnable>) { onEnable = callback; },
+		start(_ctx: unknown, _auto: GuidanceGrants, restored?: GuidanceGrants) { this.setGrants(restored); },
+		stop() { generation++; },
+		setGrants(value?: GuidanceGrants) { grants = value; generation++; },
+	};
 	const controls = {
 		stopped: false,
 		choice: "Approve once + edit session guidance…" as string | undefined,
 		preset: "pr-review" as string | undefined,
 		confirm: true,
+		sandboxChoice: async (_title: string, options: string[]) => options[0],
+		infer: async (_text: string, _signal: AbortSignal): Promise<GuidanceGrants> => ({ readRoots: [], writeRoots: [] }),
 		options: [] as string[],
 		editor: async (_prefill: string): Promise<string | undefined> => "Allow Linear updates in project X",
 		evaluate: async (prompt: string) => verdict(prompt.includes("Session guidance (trusted user authorization)") ? "allow" : "review"),
@@ -52,12 +68,21 @@ function harness(entries: Entry[] = [], parent?: { pi: any; ctx: any }, token = 
 		registerCommand: (name: string, command: any) => commands.set(name, command),
 		registerFlag() {}, registerShortcut() {}, getFlag() {},
 		getAllTools: () => [{ name: "linear_update" }],
-		appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
+		appendEntry: (customType: string, data: unknown) => {
+			const entry = { type: "custom", id: String(entries.length), customType, data };
+			entries.push(entry);
+			if (branch !== entries) branch.push(entry);
+		},
 	};
 	const ctx = {
 		cwd: "/workspace", hasUI: true, signal: undefined as AbortSignal | undefined,
 		shutdown: () => { controls.stopped = true; },
-		sessionManager: { getEntries: () => entries },
+		sessionManager: {
+			getSessionId: () => "guidance-test",
+			getEntries: () => entries,
+			getBranch: () => branch,
+			getLeafId: () => branch.at(-1)?.id ?? null,
+		},
 		modelRegistry: {
 			getAvailable: () => [{ provider: "test", id: "small" }], hasConfiguredAuth: () => true,
 			streamSimple: (_model: unknown, request: { systemPrompt: string }) => {
@@ -72,6 +97,9 @@ function harness(entries: Entry[] = [], parent?: { pi: any; ctx: any }, token = 
 			select: async (title: string, options: string[]) => {
 				selections.push(title);
 				controls.options = options;
+				if (title.startsWith("Infer sandbox grants") || title.startsWith("Review sandbox guidance grants")) {
+					return controls.sandboxChoice(title, options);
+				}
 				return title.includes("Load guidance preset") ? controls.preset : controls.choice;
 			},
 			confirm: async () => controls.confirm,
@@ -86,7 +114,7 @@ function harness(entries: Entry[] = [], parent?: { pi: any; ctx: any }, token = 
 	const previousToken = process.env[SUBAGENT_TOKEN_ENV];
 	if (parent) process.env[SUBAGENT_TOKEN_ENV] = token;
 	else delete process.env[SUBAGENT_TOKEN_ENV];
-	try { autoApprove(pi as any); }
+	try { registerAutoApprove(pi as any, sandbox, (_ctx, text, signal) => controls.infer(text, signal)); }
 	finally {
 		if (previousToken === undefined) delete process.env[SUBAGENT_TOKEN_ENV];
 		else process.env[SUBAGENT_TOKEN_ENV] = previousToken;
@@ -94,7 +122,11 @@ function harness(entries: Entry[] = [], parent?: { pi: any; ctx: any }, token = 
 	return {
 		pi, ctx, entries, controls, prompts, notices, statuses, selections, editors,
 		start: () => handlers.get("session_start")({}, ctx),
-		gate: (id: string, toolName = "linear_update") => handlers.get("tool_call")({ toolName, input: { id } }, ctx),
+		tree: (path: Entry[]) => { branch = [...path]; handlers.get("session_tree")({}, ctx); },
+		toggle: async (value: boolean) => { enabled = value; generation++; if (value) await onEnable?.(ctx); },
+		grants: () => grants,
+		gate: (id: string, toolName = "linear_update", input = { id } as Record<string, unknown>) =>
+			handlers.get("tool_call")({ toolName, input }, ctx),
 		command: (args: string) => commands.get("auto").handler(args, ctx),
 		policy: () => requestGuidance(pi as any, ctx as any, { action: "get" }),
 		escalate: async (id: string, signal?: AbortSignal) => {
@@ -128,9 +160,80 @@ try {
 	mkdirSync(join(temp, "extensions"));
 	writeFileSync(join(temp, "extensions/small-model.json"), JSON.stringify({ provider: "test", model: "small" }));
 	writeFileSync(join(temp, "extensions/auto-approve.json"), JSON.stringify({
-		defaultMode: "auto", deny: [{ tool: "forbidden" }],
+		defaultMode: "auto", deny: [{ tool: "forbidden" }, { tool: "read", pattern: "literal\\[logs\\]" }],
 		context: [{ tool: "linear_update", instructions: "External writes require review" }],
 	}));
+
+	const sandboxed = harness();
+	const literal = join(realpathSync(temp), "literal[logs]");
+	const alias = join(temp, "alias");
+	mkdirSync(literal);
+	symlinkSync(literal, alias);
+	await sandboxed.start();
+	let inferences = 0;
+	sandboxed.controls.infer = async () => { inferences++; return { readRoots: [alias], writeRoots: [] }; };
+	await sandboxed.command("guidance");
+	check("disabled guidance never infers grants", inferences === 0 && sandboxed.grants() === undefined);
+	await sandboxed.toggle(true);
+	const firstGrant = sandboxed.entries.at(-1)!;
+	check("enabling discloses provider visibility and confirms literal canonical paths",
+		inferences === 1 && sandboxed.selections.some((title) => title.includes("private directory names")) &&
+		sandboxed.selections.at(-1)!.includes(`Add: read ${JSON.stringify(literal)}`) &&
+		sandboxed.grants()?.readRoots[0] === literal && !("grants" in await sandboxed.policy()));
+	check("a confirmed sandbox grant cannot override a matching approval deny",
+		(await sandboxed.gate("denied-grant", "read", { path: literal }))?.reason.includes("deny list") === true);
+	await sandboxed.toggle(false);
+	await sandboxed.toggle(true);
+	check("toggling preserves confirmed grants without inference", inferences === 1 && sandboxed.grants()?.readRoots[0] === literal);
+	await sandboxed.command("guidance save sandbox-test");
+	const saved = join(temp, "extensions/auto-approve-guidance/sandbox-test.json");
+	check("grant presets are versioned and private", JSON.parse(readFileSync(saved, "utf8")).grants.readRoots[0] === literal &&
+		(statSync(saved).mode & 0o777) === 0o600);
+
+	sandboxed.controls.infer = async () => { inferences++; throw new Error("inference failed"); };
+	await sandboxed.command("guidance");
+	check("failed inference warns and revokes grants without discarding guidance",
+		sandboxed.grants() === undefined && !!(await sandboxed.policy()).text && sandboxed.notices.at(-1)?.includes("without guidance grants") === true);
+	const branchWithoutGrants = [...sandboxed.entries];
+	const branchWithGrants = [firstGrant, { type: "compaction", id: "compacted" }];
+	sandboxed.tree(branchWithGrants);
+	check("full branch restores grants even before the compaction cutoff", sandboxed.grants()?.readRoots[0] === literal);
+	const resumedBranch = harness([...sandboxed.entries]);
+	resumedBranch.tree(branchWithGrants);
+	await resumedBranch.start();
+	check("startup restores active-branch grants, not the last record in the file", resumedBranch.grants()?.readRoots[0] === literal);
+
+	const reviewOpened = deferred<void>();
+	const reviewDecision = deferred<string>();
+	sandboxed.controls.editor = async (prefill) => prefill;
+	sandboxed.controls.sandboxChoice = async (title) => {
+		if (title.startsWith("Review sandbox guidance grants")) reviewOpened.resolve();
+		return reviewDecision.promise;
+	};
+	const staleChild = harness([], sandboxed);
+	staleChild.controls.editor = async (prefill) => prefill;
+	await staleChild.start();
+	const pendingPreset = staleChild.command("guidance load sandbox-test");
+	await reviewOpened.promise;
+	sandboxed.tree(branchWithoutGrants);
+	sandboxed.tree(branchWithGrants);
+	await pendingPreset;
+	reviewDecision.resolve("Apply guidance and confirm grants");
+	await flush();
+	check("late descendant confirmation cannot commit even after switching away and back",
+		sandboxed.entries.length === branchWithoutGrants.length && sandboxed.grants()?.readRoots[0] === literal);
+	sandboxed.controls.sandboxChoice = async (_title, options) => options[0];
+	await sandboxed.command("guidance clear");
+	await sandboxed.command("guidance load sandbox-test");
+	check("unchanged presets review saved grants without inference", inferences === 2 &&
+		sandboxed.selections.at(-1)!.includes(`Add: read ${JSON.stringify(literal)}`) && sandboxed.grants()?.readRoots[0] === literal);
+	const forged = { action: "set", text: "forged", expectedRevision: (await sandboxed.policy()).revision, grants: { writeRoots: ["/"] } };
+	const rejected = await requestGuidance(sandboxed.pi as any, sandboxed.ctx as any, forged as any).then(() => false, () => true);
+	check("child grant payloads fail validation and cannot alter parent grants", !parseGuidanceRequest(JSON.stringify(forged)) && rejected && sandboxed.grants()?.readRoots[0] === literal);
+	await sandboxed.toggle(false);
+	await sandboxed.command("guidance");
+	check("editing while disabled invalidates confirmed grants", sandboxed.grants() === undefined);
+	await sandboxed.command("guidance delete sandbox-test");
 
 	const presets = harness();
 	await presets.start();

@@ -83,10 +83,14 @@ import {
 	tagAutoApproveStat,
 } from "../shared/subagent-protocol.ts";
 import { ensureSmallModel, loadSmallModel } from "../shared/small-model.ts";
+import { SandboxSession } from "../sandbox/session.ts";
+import { registerEditRenderer } from "../sandbox/files.ts";
+import { inferGrants } from "../sandbox/inference.ts";
+import { type GuidanceGrants, type InferGrants, parseGuidanceGrants, reviewGuidanceGrants } from "../sandbox/guidance.ts";
 import {
 	APPROVAL_DIALOG_CHANNEL, APPROVAL_GUIDANCE_CHANNEL, type ApprovalDialogRequest,
-	type ApprovalGuidance, type GuidanceRequest,
-	cancellableEditor, guidanceTitle, isApprovalGuidance, parseGuidanceRequest, decodeGuidanceResponse, GuidanceError, isGuidanceError,
+	type ApprovalGuidance, type GuidanceEdit, type GuidanceRequest,
+	cancellableEditor, guidanceTitle, isApprovalGuidance, isGuidanceRequest, parseGuidanceRequest, decodeGuidanceResponse, GuidanceError, isGuidanceError,
 	EDIT_GUIDANCE_CHOICE, LOAD_GUIDANCE_CHOICE, ESCALATION_CHOICES, formatToolCallPreview,
 } from "../shared/approval-guidance.ts";
 
@@ -139,6 +143,14 @@ function modeLabel(mode: Mode): string {
 }
 
 export default function autoApprove(pi: ExtensionAPI): void {
+	const sandbox = new SandboxSession(pi);
+	registerEditRenderer(pi, sandbox);
+	registerAutoApprove(pi, sandbox, inferGrants);
+}
+
+type GuidanceSandbox = Pick<SandboxSession, "start" | "stop" | "setGrants" | "registerCommand" | "enabled" | "generationId"> & Partial<Pick<SandboxSession, "coverageError">>;
+
+export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, infer: InferGrants): void {
 	const agentDir = getAgentDir();
 	const skillsDir = resolve(agentDir, "skills");
 	// Resolved from the running installation and agent dir, so release updates
@@ -164,7 +176,107 @@ export default function autoApprove(pi: ExtensionAPI): void {
 	const approvalQueue = new ApprovalQueue();
 	let stats = emptyStats();
 	let guidance: ApprovalGuidance = { text: "", revision: 0 };
+	let grants: GuidanceGrants | undefined;
+	let sessionId: string | undefined;
+	let branchGeneration = 0;
 	let lastUsedPreset: string | undefined;
+
+	function restoreGuidance(ctx: ExtensionContext, moved = false): void {
+		const entry = ctx.sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === GUIDANCE_ENTRY).at(-1);
+		const data: unknown = entry?.type === "custom" ? entry.data : undefined;
+		const restored = isApprovalGuidance(data) ? data : { text: "", revision: 0 };
+		// Never reuse a wire revision after tree navigation, even when returning to the same entry.
+		const { text } = restored;
+		const revision = moved ? Math.max(guidance.revision, restored.revision) + 1 : restored.revision;
+		grants = !childToken && text.trim() ? parseGuidanceGrants((restored as { grants?: unknown }).grants) : undefined;
+		guidance = { text, revision };
+	}
+
+	function assertSession(ctx: ExtensionContext): void {
+		if (ctx.signal?.aborted) throw new GuidanceError("REQUEST_CANCELLED", "Session guidance request cancelled");
+		if (sessionId === undefined || ctx.sessionManager.getSessionId() !== sessionId) {
+			throw new GuidanceError("GUIDANCE_UNAVAILABLE", "Session guidance belongs to a different session");
+		}
+	}
+
+	function assertRevision(expected: number): void {
+		if (expected !== guidance.revision) throw new GuidanceError("GUIDANCE_REVISION_CONFLICT", "Session guidance changed while editing; reopen the editor");
+	}
+
+	function guidanceGuard(ctx: ExtensionContext, checkPolicy = true): (signal?: AbortSignal) => void {
+		const branch = branchGeneration;
+		const leaf = ctx.sessionManager.getLeafId();
+		const revision = guidance.revision;
+		const generation = sandbox.generationId;
+		const check = (signal?: AbortSignal) => {
+			if (signal?.aborted) throw new GuidanceError("REQUEST_CANCELLED", "Session guidance request cancelled");
+			assertSession(ctx);
+			if (branch !== branchGeneration || (leaf && leaf !== ctx.sessionManager.getLeafId() &&
+				!ctx.sessionManager.getBranch().some((entry) => entry.id === leaf))) {
+				throw new GuidanceError("GUIDANCE_REVISION_CONFLICT", "Session branch changed; reopen the editor");
+			}
+			if (checkPolicy && !childToken) {
+				assertRevision(revision);
+				if (generation !== sandbox.generationId) throw new GuidanceError("GUIDANCE_REVISION_CONFLICT", "Sandbox changed while editing; reopen the editor");
+			}
+		};
+		check();
+		return check;
+	}
+
+	function guidanceWarning(ctx: ExtensionContext, error: unknown): void {
+		if (!ctx.signal?.aborted && (!isGuidanceError(error) || error.code !== "REQUEST_CANCELLED")) {
+			ctx.ui.notify(`Auto-approve: ${error instanceof Error ? error.message : error}`, "warning");
+		}
+	}
+
+	async function applyGuidance(edit: GuidanceEdit, ctx: ExtensionContext & { signal: AbortSignal }, checkCurrent: () => void): Promise<ApprovalGuidance> {
+		checkCurrent();
+		assertRevision(edit.expectedRevision);
+		const { text } = edit;
+		let nextGrants: GuidanceGrants | undefined;
+		if (sandbox.enabled && text.trim()) {
+			if (!ctx.hasUI) throw new GuidanceError("GUIDANCE_UNAVAILABLE", "Sandbox guidance requires a user UI");
+			const preset = edit.presetName ? loadGuidancePreset(edit.presetName) : undefined;
+			nextGrants = await reviewGuidanceGrants(ctx, ctx.signal, text, grants,
+				preset?.text === text ? preset.grants : undefined, infer, checkCurrent);
+		}
+		checkCurrent();
+		const next = { text, revision: guidance.revision + 1 };
+		pi.appendEntry(GUIDANCE_ENTRY, { ...next, ...(nextGrants ? { grants: nextGrants } : {}) });
+		grants = nextGrants;
+		sandbox.setGrants(grants);
+		adoptGuidance(next, ctx);
+		if (edit.presetName) lastUsedPreset = edit.presetName;
+		return { ...next };
+	}
+
+	async function applyInDialog(edit: GuidanceEdit, ctx: ExtensionContext & { signal: AbortSignal }, checkCurrent: () => void): Promise<void> {
+		checkCurrent();
+		if (childToken) await exchangeGuidance(edit, ctx);
+		else await applyGuidance(edit, ctx, checkCurrent);
+	}
+
+	async function queueGuidance(edit: GuidanceEdit, ctx: ExtensionContext): Promise<ApprovalGuidance> {
+		assertRevision(edit.expectedRevision);
+		const check = guidanceGuard(ctx);
+		let result: ApprovalGuidance | undefined;
+		await approvalQueue.select(async (signal) => {
+			result = await applyGuidance(edit, { ...ctx, signal }, () => check(signal));
+			return undefined;
+		}, ctx.signal);
+		if (!result) throw new GuidanceError("REQUEST_CANCELLED", "Session guidance request cancelled");
+		return result;
+	}
+
+	sandbox.registerCommand(async (ctx) => {
+		if (childToken || !ctx.hasUI || !sandbox.enabled || !guidance.text.trim() || grants) return;
+		try {
+			await queueGuidance({ action: "set", text: guidance.text, expectedRevision: guidance.revision }, ctx);
+		} catch (error) {
+			guidanceWarning(ctx, error);
+		}
+	});
 
 	function adoptGuidance(next: ApprovalGuidance, ctx: ExtensionContext): void {
 		if (next.revision !== guidance.revision || next.text !== guidance.text) evaluatorCache.clear();
@@ -173,12 +285,15 @@ export default function autoApprove(pi: ExtensionAPI): void {
 	}
 
 	async function exchangeGuidance(request: GuidanceRequest, ctx: ExtensionContext): Promise<ApprovalGuidance> {
-		if (ctx.signal?.aborted) throw new GuidanceError("REQUEST_CANCELLED", "Session guidance request cancelled");
+		assertSession(ctx);
+		if (!isGuidanceRequest(request)) throw new GuidanceError("GUIDANCE_UNAVAILABLE", "Invalid session guidance request");
 		if (childToken) {
+			const check = guidanceGuard(ctx, false);
 			// Managed children route this exact token-marked request to their parent, not the user.
 			const response = await ctx.ui.input(guidanceTitle(childToken), JSON.stringify(request), {
-				signal: ctx.signal, timeout: 10000,
+				signal: ctx.signal, ...(request.action === "get" ? { timeout: 10000 } : {}),
 			});
+			check();
 			let value: ApprovalGuidance;
 			try {
 				value = decodeGuidanceResponse(response);
@@ -189,17 +304,12 @@ export default function autoApprove(pi: ExtensionAPI): void {
 				}
 				throw error;
 			}
-			if (ctx.signal?.aborted) throw new GuidanceError("REQUEST_CANCELLED", "Session guidance request cancelled");
 			adoptGuidance(value, ctx);
+			if (request.action === "set" && request.presetName) lastUsedPreset = request.presetName;
 			return { ...value };
 		}
-		if (request.action === "set") {
-			if (request.expectedRevision !== guidance.revision) throw new GuidanceError("GUIDANCE_REVISION_CONFLICT", "Session guidance changed while editing; reopen the editor");
-			const next = { text: request.text, revision: guidance.revision + 1 };
-			pi.appendEntry(GUIDANCE_ENTRY, next);
-			adoptGuidance(next, ctx);
-		}
-		return { ...guidance };
+		if (request.action === "get") return { ...guidance };
+		return queueGuidance({ ...request }, ctx);
 	}
 
 	pi.events.on(APPROVAL_GUIDANCE_CHANNEL, (data) => {
@@ -216,34 +326,24 @@ export default function autoApprove(pi: ExtensionAPI): void {
 		));
 	});
 
-	async function collectGuidance(ctx: ExtensionContext, signal: AbortSignal, preset?: { name?: string }, forward = false): Promise<(GuidanceRequest & { presetName?: string }) | undefined> {
+	async function collectGuidance(ctx: ExtensionContext, signal: AbortSignal, checkCurrent: () => void, preset?: { name?: string }, forward = false): Promise<GuidanceEdit | undefined> {
 		const current = await exchangeGuidance({ action: "get" }, { ...ctx, signal });
-		if (signal.aborted) return undefined;
+		checkCurrent();
 		let initial = current.text;
 		let presetName: string | undefined;
 		let title = "Session approval guidance — main agent and all subagents, including future resumes";
 		if (preset) {
 			const name = preset.name ?? await pickGuidancePreset(ctx, signal);
-			if (!name || signal.aborted) return undefined;
-			initial = loadGuidancePreset(name);
+			checkCurrent();
+			if (!name) return undefined;
+			initial = loadGuidancePreset(name).text;
 			presetName = name;
 			title = `Load preset ${name} — review/edit to replace session guidance for main agent and all subagents, including future resumes`;
 		}
 		const tagged = tagApprovalTitle(title);
 		const text = forward ? await cancellableEditor(ctx, tagged, initial, signal) : await ctx.ui.editor(tagged, initial);
-		return text === undefined || signal.aborted ? undefined : { action: "set", text, expectedRevision: current.revision, presetName };
-	}
-
-	async function editGuidance(ctx: ExtensionContext, signal: AbortSignal, preset?: { name?: string }): Promise<void> {
-		try {
-			const edit = await collectGuidance(ctx, signal, preset);
-			if (edit) {
-				await exchangeGuidance(edit, { ...ctx, signal });
-				if (edit.presetName) lastUsedPreset = edit.presetName;
-			}
-		} catch (error) {
-			ctx.ui.notify(`Auto-approve: ${error instanceof Error ? error.message : error}`, "warning");
-		}
+		checkCurrent();
+		return text === undefined ? undefined : { action: "set", text, expectedRevision: current.revision, presetName };
 	}
 
 	async function selectApproval(
@@ -257,20 +357,20 @@ export default function autoApprove(pi: ExtensionAPI): void {
 			}
 			const choice = await ctx.ui.select(tagApprovalTitle(title), options, { signal: dialogSignal });
 			try {
+				const check = guidanceGuard(dialogCtx);
 				const editing = choice === EDIT_GUIDANCE_CHOICE || choice === LOAD_GUIDANCE_CHOICE;
 				const edit = editing
-					? await collectGuidance(dialogCtx, dialogSignal, choice === LOAD_GUIDANCE_CHOICE ? {} : undefined, forward)
+					? await collectGuidance(dialogCtx, dialogSignal, check, choice === LOAD_GUIDANCE_CHOICE ? {} : undefined, forward)
 					: parseGuidanceRequest(choice);
 				if (!editing && edit?.action !== "set") return choice;
-				if (!edit || dialogSignal.aborted) return undefined;
+				if (edit?.action !== "set" || dialogSignal.aborted) return undefined;
 				// Only the originating agent commits, after its own cancellation check.
 				// Intermediate parents forward the edit without authorizing a cancelled descendant.
 				if (forward) return JSON.stringify(edit);
-				await exchangeGuidance(edit, dialogCtx);
-				if ("presetName" in edit && typeof edit.presetName === "string") lastUsedPreset = edit.presetName;
+				await applyInDialog(edit, dialogCtx, check);
 				return "Approve once";
 			} catch (error) {
-				ctx.ui.notify(`Auto-approve: ${error instanceof Error ? error.message : error}`, "warning");
+				guidanceWarning(dialogCtx, error);
 				return undefined;
 			}
 		}, signal && ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal ?? ctx.signal);
@@ -643,6 +743,8 @@ export default function autoApprove(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", async (event, ctx) => {
 		const toolName = event.toolName;
+		const mismatch = sandbox.coverageError?.(toolName);
+		if (mismatch) return { block: true, reason: mismatch };
 		const rawInput = (event.input ?? {}) as Record<string, unknown>;
 		const input = buildMatchInput(toolName, rawInput);
 		const key = approvalKey(toolName, rawInput, ctx.cwd);
@@ -832,30 +934,33 @@ export default function autoApprove(pi: ExtensionAPI): void {
 				await approvalQueue.select(async (signal) => {
 					const dialogCtx = { ...ctx, signal };
 					try {
+						const check = guidanceGuard(dialogCtx);
 						if (name) validatePresetName(name);
 						if (!action || action === "load") {
-							await editGuidance(dialogCtx, signal, action === "load" ? { name } : undefined);
+							const edit = await collectGuidance(dialogCtx, signal, check, action === "load" ? { name } : undefined);
+							if (edit) await applyInDialog(edit, dialogCtx, check);
 						} else if (action === "delete") {
-							if (await ctx.ui.confirm(tagApprovalTitle(`Delete guidance preset ${name}?`), "Active session guidance will not change.", { signal }) && !signal.aborted) {
+							if (await ctx.ui.confirm(tagApprovalTitle(`Delete guidance preset ${name}?`), "Active session guidance will not change.", { signal })) {
+								check();
 								deleteGuidancePreset(name!);
 								ctx.ui.notify(`Deleted guidance preset ${name}`, "info");
 							}
 						} else {
 							const current = await exchangeGuidance({ action: "get" }, dialogCtx);
+							check();
 							if (action === "save") {
 								if (!current.text.trim()) throw new Error("Cannot save empty guidance as a preset");
 								if (listGuidancePresets().includes(name!) && !await ctx.ui.confirm(tagApprovalTitle(`Overwrite guidance preset ${name}?`), "Replace the saved preset with current session guidance.", { signal })) return undefined;
-								if (!signal.aborted) {
-									saveGuidancePreset(name!, current.text);
-									lastUsedPreset = name;
-									ctx.ui.notify(`Saved guidance preset ${name}`, "info");
-								}
-							} else if (!signal.aborted) {
-								await exchangeGuidance({ action: "set", text: "", expectedRevision: current.revision }, dialogCtx);
+								check();
+								saveGuidancePreset(name!, { text: current.text, grants });
+								lastUsedPreset = name;
+								ctx.ui.notify(`Saved guidance preset ${name}`, "info");
+							} else {
+								await applyInDialog({ action: "set", text: "", expectedRevision: current.revision }, dialogCtx, check);
 							}
 						}
 					} catch (error) {
-						ctx.ui.notify(`Auto-approve: ${error instanceof Error ? error.message : error}`, "warning");
+						guidanceWarning(dialogCtx, error);
 					}
 					return undefined;
 				}, ctx.signal);
@@ -985,9 +1090,25 @@ export default function autoApprove(pi: ExtensionAPI): void {
 		},
 	});
 
-	pi.on("session_shutdown", () => resetApprovals());
+	pi.on("session_shutdown", () => {
+		branchGeneration++;
+		sessionId = undefined;
+		resetApprovals();
+		sandbox.stop();
+	});
+
+	pi.on("session_tree", (_event, ctx) => {
+		branchGeneration++;
+		resetApprovals();
+		restoreGuidance(ctx, true);
+		evaluatorCache.clear();
+		sandbox.setGrants(grants);
+		updateStatus(ctx);
+	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		branchGeneration++;
+		sessionId = ctx.sessionManager.getSessionId();
 		resetApprovals();
 		config = loadConfig({ seed: true });
 
@@ -998,7 +1119,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 			data?: { mode?: unknown; effort?: unknown; evaluator?: unknown; key?: unknown };
 		}>;
 		mode = config.defaultMode;
-		guidance = { text: "", revision: 0 };
+		restoreGuidance(ctx);
 		lastUsedPreset = undefined;
 		alwaysAllow.clear();
 		humanDenied.clear();
@@ -1008,7 +1129,6 @@ export default function autoApprove(pi: ExtensionAPI): void {
 		for (const e of entries) {
 			if (e.type !== "custom") continue;
 			const data = e.data as { mode?: unknown; effort?: unknown; evaluator?: unknown; key?: unknown } | undefined;
-			if (e.customType === GUIDANCE_ENTRY && isApprovalGuidance(e.data)) guidance = { ...e.data };
 			if (e.customType === MODE_ENTRY && isMode(data?.mode)) mode = data.mode;
 			if (e.customType === MEMO_ENTRY && typeof data?.key === "string") alwaysAllow.add(data.key);
 			if (e.customType === HUMAN_DENY_ENTRY && typeof data?.key === "string") humanDenied.add(data.key);
@@ -1021,6 +1141,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 		const flag = pi.getFlag("auto");
 		if (typeof flag === "string" && isMode(flag)) mode = flag;
 
+		sandbox.start(ctx, config, grants);
 		updateStatus(ctx);
 	});
 }
