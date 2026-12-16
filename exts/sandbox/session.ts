@@ -10,7 +10,7 @@ import { sandboxTitle, SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts
 import { SANDBOX_CHANNEL, type Launch, type Snapshot, type Supervisor } from "./access.ts";
 import { loadSandboxConfig } from "./config.ts";
 import { buildPolicy, validatePolicy, type Policy, type Roots } from "./policy.ts";
-import { SandboxRuntime } from "./runtime.ts";
+import { SandboxRuntime, type Wrapper } from "./runtime.ts";
 
 const empty: Roots = { readRoots: [], writeRoots: [] };
 const overrideEntry = "sandbox-override";
@@ -181,7 +181,7 @@ export class SandboxSession implements Supervisor {
 
 	async prepare(cwd: string, command: string, options: Partial<Roots> & { shell?: string } = {}): Promise<Launch> {
 		const { generation, policy, cwd: baseCwd } = await this.current(cwd);
-		let wrapped: { command: string; release(): void } | undefined;
+		let wrapped: Wrapper | undefined;
 		let compiled: Policy | undefined;
 		if (policy) {
 			await this.ready;
@@ -202,6 +202,7 @@ export class SandboxSession implements Supervisor {
 		}
 		return {
 			command: wrapped?.command ?? command, generation, sandboxed: !!wrapped,
+			get denied() { return wrapped?.denied ?? false; },
 			authorize: async () => {
 				if (compiled) {
 					validatePolicy(compiled);

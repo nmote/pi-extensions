@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
-import type { Launch, SandboxAccess } from "./access.ts";
+import { DENIAL_NOTE, type Launch, type SandboxAccess } from "./access.ts";
 
 const HELPER_PATH = fileURLToPath(new URL("./file-helper.mjs", import.meta.url));
 // Keep in sync with file-helper.mjs.
@@ -76,14 +76,6 @@ function parseHelperResponse(stdout: string): HelperResponse | undefined {
 	}
 }
 
-/** Only attributable sandbox denials get a guidance hint; plain missing files pass through. */
-function helperFailure(tool: string, error: string, fallback: string): Error {
-	if (/EACCES|EPERM|permission denied|operation not permitted/i.test(error)) {
-		return new Error(`Sandboxed ${tool} denied: ${error}. Ask the user to update sandbox guidance if this should be allowed.`);
-	}
-	return new Error(`Sandboxed ${tool} failed: ${error || fallback}`);
-}
-
 async function prepareLaunch(sandbox: SandboxAccess, toolName: string, cwd: string): Promise<Launch> {
 	try {
 		return await sandbox.prepare(cwd, helperCommand(), { shell: "/bin/sh", readRoots: launchReadRoots() });
@@ -129,11 +121,13 @@ async function runHelper<TDetails>(launch: Launch, request: HelperRequest, signa
 		const code = await closed;
 		if (signal?.aborted) throw new Error("Operation aborted");
 		const response = parseHelperResponse(stdout);
-		if (!response) throw helperFailure(request.tool, "", `helper exited ${code}: ${stderr.slice(-OUTPUT_TAIL) || stdout.slice(-OUTPUT_TAIL)}`);
-		if (!response.ok) throw helperFailure(request.tool, response.error, `helper exited ${code}`);
+		if (!response?.ok) {
+			const error = response?.error || `helper exited ${code}: ${stderr.slice(-OUTPUT_TAIL) || stdout.slice(-OUTPUT_TAIL)}`;
+			throw new Error(`Sandboxed ${request.tool} failed: ${error}${launch.denied ? `\n${DENIAL_NOTE}` : ""}`);
+		}
 		const { result } = response;
 		return {
-			content: result.content,
+			content: launch.denied ? [...result.content, { type: "text", text: DENIAL_NOTE }] : result.content,
 			details: (result.details ?? undefined) as TDetails,
 			...(result.structuredContent != null ? { structuredContent: result.structuredContent } : {}),
 			...(result.isError ? { isError: true } : {}),

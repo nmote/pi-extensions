@@ -72,6 +72,7 @@ interface RecordedPrepare {
 
 function fakeSandbox(config: {
 	sandboxed?: boolean;
+	denied?: boolean;
 	nativePreview?: boolean;
 	events: string[];
 	prepares: RecordedPrepare[];
@@ -89,6 +90,7 @@ function fakeSandbox(config: {
 			const launch: Launch = {
 				command: sandboxed ? `printf 'wrapped:%s\\n' "\${0##*/}"\n${command}` : command,
 				sandboxed,
+				denied: config.denied,
 				generation: "gen-1",
 				async authorize() { config.events.push("authorize"); },
 				release() { config.events.push("release"); },
@@ -277,7 +279,7 @@ test("sandboxed jobs keep exit codes, cancellation and timeout outcomes and alwa
 	const failed = await outcome("b3");
 	assert.equal(failed.status, "failed");
 	assert.equal(failed.exitCode, 7);
-	assert.doesNotMatch(failed.output, /ask the user to update the sandbox/);
+	assert.doesNotMatch(failed.output, /\/auto guidance/);
 	assert.deepEqual(events, ["authorize", "release"]);
 
 	await execute("bash", { command: "sleep 30", run_in_background: true });
@@ -290,11 +292,22 @@ test("sandboxed jobs keep exit codes, cancellation and timeout outcomes and alwa
 	assert.deepEqual(events, ["authorize", "release", "authorize", "release", "authorize", "release"]);
 });
 
-test("failed sandboxed commands retain permission diagnostics and explain the policy", async () => {
-	const { execute } = setup({}, process.cwd(), undefined, fakeSandbox({ events: [], prepares: [] }));
-	const result = await execute("bash", { command: "echo 'operation not permitted'; exit 1" });
-	assert.equal(result.isError, true);
-	assert.match(resultText(result), /operation not permitted[\s\S]*\/auto guidance/);
+test("denial notes follow observed events, not output or exit status", async () => {
+	const config = { events: [] as string[], prepares: [] as RecordedPrepare[], denied: true };
+	const { execute, outcome } = setup({}, process.cwd(), undefined, fakeSandbox(config));
+	const command = "echo 'Operation not permitted'";
+	const caught = await execute("bash", { command });
+	assert.ok(!caught.isError);
+	assert.match(resultText(caught), /Operation not permitted[\s\S]*\/auto guidance/);
+	await execute("bash", { command: "true", run_in_background: true });
+	const silent = await outcome("b3");
+	assert.equal(silent.exitCode, 0);
+	assert.match(silent.output, /\/auto guidance/);
+	config.denied = false;
+	const ordinary = await execute("bash", { command: `${command}; exit 1` });
+	assert.equal(ordinary.isError, true);
+	assert.match(resultText(ordinary), /Operation not permitted/);
+	assert.doesNotMatch(resultText(ordinary), /\/auto guidance/);
 });
 
 test("pre-spawn backend checks run before sandbox authorization", async (t) => {

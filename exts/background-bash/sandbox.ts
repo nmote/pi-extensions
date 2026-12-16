@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { access } from "node:fs/promises";
 import { constants } from "node:os";
 import { type BashOperations, type BashToolOptions, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
-import type { SandboxAccess } from "../sandbox/access.ts";
+import { DENIAL_NOTE, type SandboxAccess } from "../sandbox/access.ts";
 
 export type ShellSettings = Pick<BashToolOptions, "shellPath" | "commandPrefix">;
 
@@ -73,12 +73,8 @@ export function createBashOperations(settings: ShellSettings, sandbox?: SandboxA
 					abort();
 				}, timeout * 1000);
 				signal?.addEventListener("abort", abort, { once: true });
-				let tail = "";
 				try {
-					await waitForShell(child, data => {
-						if (launch.sandboxed) tail = (tail + data.toString()).slice(-4096);
-						onData(data);
-					});
+					await waitForShell(child, onData);
 				} finally {
 					clearTimeout(timer);
 					signal?.removeEventListener("abort", abort);
@@ -88,9 +84,7 @@ export function createBashOperations(settings: ShellSettings, sandbox?: SandboxA
 				if (signal?.aborted) throw new Error("aborted");
 				if (timedOut) throw new Error(`timeout:${timeout}`);
 				const exitCode = child.exitCode ?? (child.signalCode ? 128 + constants.signals[child.signalCode] : 1);
-				if (exitCode !== 0 && /operation not permitted|permission denied|read-only file system/i.test(tail)) {
-					onData(Buffer.from("\nSandbox active. If the required path is outside the allowed roots, ask the user to update /auto guidance.\n"));
-				}
+				if (launch.denied) onData(Buffer.from(`\n${DENIAL_NOTE}\n`));
 				return { exitCode };
 			} finally {
 				launch.release();

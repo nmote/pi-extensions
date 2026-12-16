@@ -162,7 +162,7 @@ test("sandboxed: tool arguments are never shell-evaluated", async () => {
 	});
 });
 
-test("sandboxed: attributable permission failures carry a guidance hint, ENOENT does not", async () => {
+test("sandboxed: ordinary permission errors and ENOENT do not imply a sandbox denial", async () => {
 	await withTempDir(async (dir) => {
 		const secret = join(dir, "secret.txt");
 		await writeFile(secret, "classified\n");
@@ -170,7 +170,12 @@ test("sandboxed: attributable permission failures carry a guidance hint, ENOENT 
 		const { pi, tools } = stubPi();
 		const { sandbox } = stubSandbox({ sandboxed: true });
 		registerFileTools(pi, sandbox);
-		await assert.rejects(execute(tools, "read", { path: secret }, dir), /guidance/);
+		if (process.getuid?.() !== 0) {
+			await assert.rejects(execute(tools, "read", { path: secret }, dir), (error: Error) => {
+				assert.doesNotMatch(error.message, /guidance/);
+				return /EACCES|permission denied/i.test(error.message);
+			});
+		}
 		await assert.rejects(execute(tools, "read", { path: join(dir, "missing.txt") }, dir), (error: Error) => {
 			assert.ok(!/guidance/.test(error.message), "plain missing files must not be labelled as denials");
 			return /ENOENT|no such file/i.test(error.message);

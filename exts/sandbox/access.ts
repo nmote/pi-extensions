@@ -2,7 +2,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SandboxConfig } from "./config.ts";
 import type { Roots } from "./policy.ts";
 
+export const DENIAL_NOTE = "Sandbox: a filesystem operation was denied during this call. If the path is needed, ask the user to review /auto guidance. Mandatory restrictions still apply.";
+
 export interface Launch {
+	readonly denied?: boolean;
 	command: string;
 	sandboxed: boolean;
 	generation: string;

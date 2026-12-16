@@ -1,4 +1,7 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { delimiter, isAbsolute } from "node:path";
 
 if (typeof process.send !== "function") throw new Error("Sandbox manager requires private IPC");
@@ -22,6 +25,44 @@ let stopping = false;
 let resetting = false;
 let startupStopTimer;
 const leases = new Set();
+const monitorPrefix = randomUUID();
+const launches = new Map();
+let monitor;
+
+// SRT 0.0.83 tags Seatbelt events with the base64 command ID. A UUID's
+// 36 bytes encode without padding, so the prefix also matches the full tag.
+function monitorDenials() {
+	const prefix = Buffer.from(monitorPrefix).toString("base64");
+	const predicate = `processID == 0 AND eventMessage CONTAINS "CMD64_${prefix}"`;
+	// Diagnostics are best effort and never gate enforcement.
+	let log;
+	try {
+		log = spawn("/usr/bin/log", ["stream", "--style", "ndjson", "--predicate", predicate], {
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+	} catch { return; }
+	log.on("error", () => {});
+	if (!log.stdout) return;
+	const lines = createInterface({ input: log.stdout });
+	lines.on("error", () => log.kill());
+	lines.on("line", line => {
+		let event;
+		try { event = JSON.parse(line); } catch { return; } // log prints a non-JSON preamble.
+		if (event?.processImagePath !== "/kernel" || event.senderImagePath !== "/System/Library/Extensions/Sandbox.kext/Contents/MacOS/Sandbox") return;
+		const text = event.eventMessage;
+		if (!/^Sandbox: [^\n]*?\(\d+\) deny\(\d+\) file-(?:read|write)\b/.test(text)) return;
+		const tag = /\nCMD64_([A-Za-z0-9+/=]+)_END_\w+_SBX$/.exec(text)?.[1];
+		const id = launches.get(tag);
+		if (id !== undefined) {
+			launches.delete(tag);
+			send({ type: "denied", id });
+		}
+	});
+	return log;
+}
+
+const commandId = id => `${monitorPrefix}:${id}`;
+const commandTag = id => Buffer.from(commandId(id)).toString("base64");
 const preparing = new Map();
 const messageOf = (error) => error instanceof Error ? error.message : String(error);
 
@@ -47,6 +88,7 @@ async function finish() {
 	if (!stopping || initializing || resetting || preparing.size > 0) return;
 	if (leases.size > 0 && process.connected) return;
 	resetting = true;
+	monitor?.kill();
 	try {
 		await manager?.reset();
 	} catch (error) {
@@ -66,6 +108,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 process.on("disconnect", stop);
 
 function release(id) {
+	launches.delete(commandTag(id));
 	if (leases.delete(id)) manager.cleanupAfterCommand();
 }
 
@@ -79,11 +122,12 @@ async function wrap({ id, filesystem, command, shell }) {
 		checkCwd();
 		const policy = filesystemSchema.parse(filesystem);
 		if (policy.disabled || policy.allowGitConfig) throw new Error("Sandbox filesystem restrictions cannot be disabled");
-		let wrapped = await manager.wrapWithSandbox(command, shell, { filesystem: policy }, abort.signal);
+		let wrapped = await manager.wrapWithSandbox(command, shell, { filesystem: policy }, abort.signal, { commandId: commandId(id) });
 		if (typeof wrapped !== "string" || !wrapped.trim() || wrapped === command) {
 			throw new Error("Sandbox runtime did not supply an enforced wrapper");
 		}
 		leases.add(id);
+		launches.set(commandTag(id), id);
 		checkCwd();
 		if (process.platform === "darwin") {
 			// SRT emits a simple command starting with env; don't resolve it on the launcher's PATH.
@@ -137,6 +181,7 @@ try {
 			filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
 		});
 		if (!manager.isSandboxingEnabled()) throw new Error("SRT did not enable sandboxing");
+		if (process.platform === "darwin" && !process.argv[3]) monitor = monitorDenials();
 	}
 } catch (error) {
 	send({ type: "fatal", error: messageOf(error) });

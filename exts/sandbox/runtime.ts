@@ -12,10 +12,17 @@ type Pending = {
 	reject: (error: Error) => void;
 };
 
+export interface Wrapper {
+	command: string;
+	denied: boolean;
+	release(): void;
+}
+
 class Manager {
 	private readonly child: ChildProcess;
 	private readonly ready: Promise<void>;
 	private readonly pending = new Map<number, Pending>();
+	private readonly active = new Map<number, Wrapper>();
 	private nextId = 0;
 	private reservations = 0;
 	private stopping = false;
@@ -64,6 +71,11 @@ class Manager {
 					clearTimeout(timer);
 					reject(this.failure);
 				} else if (typeof reply?.id === "number") {
+					if (reply.type === "denied") {
+						const wrapper = this.active.get(reply.id);
+						if (wrapper) wrapper.denied = true;
+						return;
+					}
 					const request = this.pending.get(reply.id);
 					if (!request) return;
 					this.pending.delete(reply.id);
@@ -80,7 +92,7 @@ class Manager {
 		this.check();
 	}
 
-	async wrap(filesystem: unknown, command: string, shell: string): Promise<{ command: string; release: () => void }> {
+	async wrap(filesystem: unknown, command: string, shell: string): Promise<Wrapper> {
 		await this.start();
 		this.reservations++;
 		this.updateRef();
@@ -90,6 +102,7 @@ class Manager {
 		const release = () => {
 			if (released) return;
 			released = true;
+			this.active.delete(id);
 			const cleanup = async () => {
 				try {
 					if (issued && this.child.connected) await this.request({ type: "release", id }, "released");
@@ -107,7 +120,9 @@ class Manager {
 			issued = true;
 			this.check();
 			if (!wrapped) throw new Error("Sandbox manager returned no wrapper");
-			return { command: wrapped, release };
+			const wrapper = { command: wrapped, denied: false, release };
+			this.active.set(id, wrapper);
+			return wrapper;
 		} catch (error) {
 			release();
 			throw this.failure ?? error;
@@ -166,7 +181,7 @@ export class SandboxRuntime {
 		await this.manager(cwd).start();
 	}
 
-	async wrap(cwd: string, filesystem: unknown, command: string, shell = "/bin/bash"): Promise<{ command: string; release: () => void }> {
+	async wrap(cwd: string, filesystem: unknown, command: string, shell = "/bin/bash"): Promise<Wrapper> {
 		return this.manager(cwd).wrap(filesystem, command, shell);
 	}
 
