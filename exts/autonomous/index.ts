@@ -95,10 +95,11 @@ export default function autonomous(pi: ExtensionAPI) {
 			if (idle !== ctx.isIdle() || (!idle && (!ctx.signal || ctx.signal.aborted))) {
 				return ctx.ui.notify("Cannot enable autonomy during a run transition. Try again.", "warning");
 			}
-			state = idle ? { id, armed: true } : { id };
+			const arm = idle && !outstanding();
+			state = arm ? { id, armed: true } : { id };
 			pi.appendEntry(STATE, state);
 			refresh(ctx);
-			ctx.ui.notify(idle ? `Autonomy armed for ${id}. Send your prompt to start.` : `Autonomy active for ${id}.`, "info");
+			ctx.ui.notify(arm ? `Autonomy armed for ${id}. Send your prompt to start.` : `Autonomy active for ${id}.`, "info");
 		},
 	});
 	pi.registerCommand("pause", {

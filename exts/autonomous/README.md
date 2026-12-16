@@ -1,6 +1,6 @@
 # Autonomous mode
 
-Run `/autonomous <backlog-id>` during a run to activate autonomy without steering the agent. The first nudge delivers the guidance. While idle, the command arms autonomy and sends the guidance alongside your next prompt. Wait for queued messages to clear before enabling autonomy.
+Run `/autonomous <backlog-id>` during a run or while waiting for subagents or background Bash jobs to activate autonomy without steering the agent. The first nudge delivers the guidance. If no work is outstanding, the command arms autonomy and sends the guidance alongside your next prompt. Wait for queued messages to clear before enabling autonomy.
 
 Autonomy grants no approvals. The footer shows whether the objective is armed or active. `/autonomous` shows the last stop reason.
 
