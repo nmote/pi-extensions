@@ -144,7 +144,9 @@ export class SandboxSession implements Supervisor {
 						if (enabled && this.inputs) await onEnable(ctx);
 					}
 				} else if (action && action !== "show") return ctx.ui.notify("Usage: /sandbox [on|off|show]", "warning");
-				const lines = [`Sandbox: ${this.state}`];
+				const lines = [action === "on" && this.state === "starting"
+					? "Sandbox enabled."
+					: `Sandbox: ${this.state}`];
 				if (this.error) lines.push(this.error);
 				if (action === "show" && this.base) {
 					lines.push(JSON.stringify(this.base.provenance, null, 2), "SRT adds device/temp access and mandatory write restrictions. Networking and environment unrestricted.");
