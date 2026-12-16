@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,10 +35,16 @@ function installationReads(command: string): string[] {
 	const bin = dirname(command);
 	const venv = dirname(bin);
 	if (basename(bin) !== "bin" || !existsSync(join(venv, "pyvenv.cfg"))) return [command];
-	const python = realpathSync(join(bin, "python"));
+	const link = join(bin, "python");
+	const python = realpathSync(link);
 	const prefix = dirname(dirname(python));
-	return /^(?:cpython|pypy)-\d/.test(basename(prefix)) && basename(dirname(python)) === "bin"
-		? [venv, prefix] : [venv, python];
+	if (!/^(?:cpython|pypy)-\d/.test(basename(prefix)) || basename(dirname(python)) !== "bin") return [venv, python];
+	// Seatbelt checks uv's version alias as well as the patch-specific installation.
+	if (lstatSync(link).isSymbolicLink()) {
+		const alias = dirname(dirname(resolve(bin, readlinkSync(link))));
+		if (alias !== prefix && realpathSync(alias) === prefix) return [venv, alias, prefix];
+	}
+	return [venv, prefix];
 }
 
 export interface VibeLaunchRootsInput {
@@ -66,6 +72,7 @@ export function vibeLaunchRoots(input: VibeLaunchRootsInput): { readRoots: strin
 	const resolveReal = (path: string) => realPathOf(resolve(path)) ?? resolve(path);
 	const readRoots = [...new Set([
 		...input.sharedSkillRoots.map(resolveReal),
+		resolve(input.command),
 		...installationReads(resolveReal(input.command)),
 		resolveReal(input.mcpHelperPath),
 		resolveReal(execPath),

@@ -89,14 +89,14 @@ function fakeAccess(options: FakeAccessOptions = {}) {
 			roots.readRoots.includes(realpathSync(process.execPath))
 			&& roots.readRoots.includes(realpathSync(supervisorHelperPath()))
 			&& roots.readRoots.includes(realpathSync(skills))
-			&& !roots.readRoots.includes(link));
+			&& roots.readRoots.includes(link));
 		check("no blanket bin-directory grants", !roots.readRoots.some((root) => root === "/bin" || root === "/usr/bin"));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
 
-// uv tool fixture: PATH-style symlink -> venv bin/vibe-acp, pyvenv.cfg home -> base interpreter.
+// uv links both the entry point and the interpreter installation.
 {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-uv-fixture-")));
 	try {
@@ -108,9 +108,12 @@ function fakeAccess(options: FakeAccessOptions = {}) {
 		mkdirSync(join(venv, "bin"), { recursive: true });
 		mkdirSync(join(venv, "lib", "python3.12", "site-packages", "vibe"), { recursive: true });
 		writeFileSync(join(venv, "pyvenv.cfg"), `home = ${join(pyPrefix, "bin")}\nversion = 3.12.0\n`);
-		symlinkSync(join(pyPrefix, "bin", "python3.12"), join(venv, "bin", "python"));
+		const pyAlias = join(root, "python", "cpython-3.12");
+		symlinkSync("cpython-3.12.0", pyAlias);
+		symlinkSync(join(pyAlias, "bin", "python3.12"), join(venv, "bin", "python"));
+		symlinkSync("python", join(venv, "bin", "python3"));
 		const vibeAcp = join(venv, "bin", "vibe-acp");
-		writeFileSync(vibeAcp, `#!${join(venv, "bin", "python")}\n`);
+		writeFileSync(vibeAcp, `#!${join(venv, "bin", "python3")}\n`);
 		chmodSync(vibeAcp, 0o755);
 		const binDir = join(root, "bin");
 		mkdirSync(binDir);
@@ -120,13 +123,15 @@ function fakeAccess(options: FakeAccessOptions = {}) {
 			command: join(binDir, "vibe-acp"), sharedSkillRoots: [], mcpHelperPath: supervisorHelperPath(),
 			homeDir: join(root, "home"), execPath: process.execPath,
 		});
-		check("uv venv and base interpreter tree are read-granted via the resolved executable",
-			roots.readRoots.includes(venv) && roots.readRoots.includes(pyPrefix));
+		check("uv entry point and interpreter retain both alias and target access",
+			[join(binDir, "vibe-acp"), venv, pyAlias, pyPrefix].every(path => roots.readRoots.includes(path))
+			&& !roots.readRoots.includes(join(root, "python")));
 		check("uv derivation opens neither the PATH dir, /usr/local, nor the cwd",
 			!roots.readRoots.includes(binDir) && !roots.readRoots.includes("/usr/local") && !roots.readRoots.includes(root));
 		const plain = vibeLaunchRoots({ command: "/bin/sh", sharedSkillRoots: [], mcpHelperPath: supervisorHelperPath() });
+		const expected = new Set(["/bin/sh", realpathSync("/bin/sh"), realpathSync(supervisorHelperPath()), realpathSync(process.execPath)]);
 		check("a non-venv executable gets only its exact file, helper and interpreter",
-			plain.readRoots.includes("/bin/sh") && plain.readRoots.length === 3);
+			plain.readRoots.length === expected.size && plain.readRoots.every(path => expected.has(path)));
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
