@@ -67,6 +67,7 @@ test("one lazy manager per canonical cwd; close drains wrappers before reset", a
 	const init = await event(cwd, "initialize");
 	assert.equal(init.cwd, cwd);
 	assert.deepEqual(init.network, { deniedDomains: [], allowAllUnixSockets: true });
+	assert.equal(init.enableWeakerNetworkIsolation, true);
 	assert.deepEqual(events(cwd).map((item) => item.type), ["initialize"]);
 	unlinkSync(hold);
 	const [first] = await Promise.all([pending, started]);

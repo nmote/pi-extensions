@@ -132,6 +132,8 @@ try {
 		await manager.initialize({
 			// In SRT 0.0.83, omitting allowedDomains opts out of network enforcement.
 			network: { deniedDomains: [], allowAllUnixSockets: true },
+			// macOS TLS clients need com.apple.trustd.agent for certificate verification.
+			enableWeakerNetworkIsolation: true,
 			filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
 		});
 		if (!manager.isSandboxingEnabled()) throw new Error("SRT did not enable sandboxing");

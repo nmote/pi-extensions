@@ -17,7 +17,7 @@ export const SandboxManager = {
 	isSupportedPlatform: () => true,
 	isSandboxingEnabled: () => enabled,
 	async initialize(config) {
-		record("initialize", { cwd: process.cwd(), network: config.network });
+		record("initialize", { cwd: process.cwd(), network: config.network, enableWeakerNetworkIsolation: config.enableWeakerNetworkIsolation });
 		process.once("SIGTERM", () => record("premature-signal-cleanup"));
 		while (existsSync("hold-initialize")) await setTimeout(10);
 		if (existsSync("fail-initialize")) throw new Error("Fixture init failed");
