@@ -1,0 +1,106 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { realPathOf } from "../auto-approve/realpath.ts";
+import type { SandboxConfig } from "./config.ts";
+
+export type Roots = { readRoots: string[]; writeRoots: string[] };
+export type PolicyList = "denyRead" | "allowRead" | "allowWrite" | "denyWrite";
+export interface Policy {
+	filesystem: Record<PolicyList, { path: string; literal: true }[]>;
+	provenance: { list: PolicyList; path: string; sources: string[] }[];
+	targets: Map<string, string | undefined>;
+}
+
+interface Inputs {
+	cwd: string;
+	auto: Roots;
+	config: SandboxConfig;
+	grants: Roots;
+	runtime: Roots;
+	platform?: NodeJS.Platform;
+	home?: string;
+}
+
+function platformRoots(platform: NodeJS.Platform): string[] {
+	if (platform === "darwin") return ["/Users", "/Volumes", "/home", "/Network", "/net", "/private/var/root"];
+	if (platform === "linux" && process.getuid) {
+		const run = `/run/user/${process.getuid()}`;
+		return ["/home", "/root", "/media", "/mnt", "/run/media", "/net", `${run}/gvfs`, `${run}/doc`];
+	}
+	throw new Error(`Unsupported sandbox platform: ${platform}`);
+}
+
+function contains(parent: string, path: string): boolean {
+	const rel = relative(parent, path);
+	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+const data = "/System/Volumes/Data";
+
+export function buildPolicy({ cwd, auto, config, grants, runtime, platform = process.platform, home = homedir() }: Inputs): Policy {
+	const targets: Policy["targets"] = new Map();
+	const lists: Record<PolicyList, Map<string, Set<string>>> = {
+		denyRead: new Map(), allowRead: new Map(), allowWrite: new Map(), denyWrite: new Map(),
+	};
+	function add(list: PolicyList, path: string, source: string) {
+		const sources = lists[list].get(path) ?? new Set();
+		sources.add(source);
+		lists[list].set(path, sources);
+	}
+	function include(list: PolicyList, paths: string[], source: string) {
+		for (const value of paths) {
+			if (!value || value.includes("\0") || /^~[^/]/.test(value)) throw new Error(`Invalid sandbox root in ${source}`);
+			const path = value === "~" ? home : value.startsWith("~/") ? resolve(home, `./${value.slice(2)}`) : resolve(cwd, value);
+			const target = realPathOf(path);
+			if (!target && !source.startsWith("platform:")) throw new Error(`Unresolvable sandbox root: ${path}`);
+			if (source.startsWith("grants.") && target !== value) throw new Error(`Confirmed grant changed: ${value}. Review guidance again.`);
+			if (platform === "linux" && list === "allowWrite" && !existsSync(path)) {
+				throw new Error(`Linux requires an existing write root: ${path}`);
+			}
+			targets.set(path, target);
+			for (const form of new Set([path, target ?? path])) {
+				add(list, form, source);
+				if (platform === "darwin" && list === "denyRead") {
+					if (form.startsWith(`${data}/`)) add(list, form.slice(data.length), source);
+					else if (!form.startsWith("/System/")) add(list, data + form, source);
+				}
+			}
+		}
+	}
+	include("denyRead", platformRoots(platform), `platform:${platform}`);
+	include("denyRead", [home], "home");
+	include("denyRead", config.denyReadRoots, "config.denyReadRoots");
+	include("allowWrite", [cwd], "cwd");
+	for (const [name, roots] of Object.entries({ auto, config, grants, runtime })) {
+		include("allowRead", roots.readRoots, `${name}.readRoots`);
+		include("allowWrite", roots.writeRoots, `${name}.writeRoots`);
+	}
+	for (const [path, sources] of lists.allowWrite) {
+		for (const deny of lists.denyRead.keys()) {
+			if (contains(deny, path)) for (const source of sources) add("allowRead", path, source);
+			// Protecting the denied leaf alone cannot prevent renaming a writable ancestor.
+			if (deny !== path && contains(path, deny)) throw new Error(`Unsupported nested sandbox denial: ${deny} inside ${path}`);
+		}
+	}
+	for (const path of lists.allowRead.keys()) {
+		for (const deny of lists.denyRead.keys()) {
+			if (deny !== path && contains(path, deny)) throw new Error(`Unsupported nested sandbox denial: ${deny} inside ${path}`);
+		}
+	}
+	const filesystem: Policy["filesystem"] = { denyRead: [], allowRead: [], allowWrite: [], denyWrite: [] };
+	const provenance: Policy["provenance"] = [];
+	for (const list of Object.keys(lists) as PolicyList[]) {
+		for (const [path, sources] of lists[list]) {
+			filesystem[list].push({ path, literal: true });
+			provenance.push({ list, path, sources: [...sources] });
+		}
+	}
+	return { filesystem, provenance, targets };
+}
+
+export function validatePolicy({ targets }: Policy): void {
+	for (const [path, target] of targets) {
+		if (realPathOf(path) !== target) throw new Error(`Sandbox root changed: ${path}. Reload to review the policy.`);
+	}
+}
