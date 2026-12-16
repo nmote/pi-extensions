@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { initTheme, type ExtensionUIContext, type Theme, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
 import { SubagentManager } from "../subagents/manager.ts";
 import { registerAutoApprove } from "./index.ts";
 import type { GuidanceGrants } from "../sandbox/guidance.ts";
@@ -195,6 +197,29 @@ try {
 	check("failed inference warns and revokes grants without discarding guidance",
 		sandboxed.grants() === undefined && !!(await sandboxed.policy()).text && sandboxed.notices.at(-1)?.includes("without guidance grants") === true);
 	const branchWithoutGrants = [...sandboxed.entries];
+
+	initTheme("dark");
+	const interactive = harness([firstGrant]);
+	await interactive.start();
+	await interactive.toggle(true);
+	let inferenceAborted = false;
+	interactive.controls.infer = async (_text, signal) => new Promise((_resolve, reject) => {
+		signal.addEventListener("abort", () => { inferenceAborted = true; reject(signal.reason); });
+	});
+	const custom: ExtensionUIContext["custom"] = async factory => {
+		const { promise, resolve } = deferred<any>();
+		const view = await factory({ requestRender() {} } as TUI, interactive.ctx.ui.theme as Theme, getKeybindings() as KeybindingsManager, resolve);
+		try {
+			const screen = view.render(60).join("\n");
+			check("inference replaces the editor with a spinner and cancel hint", /⠋.*Inferring sandbox permissions/.test(screen) && screen.includes("cancel"));
+			view.handleInput?.("\x1b");
+			return await promise;
+		} finally { view.dispose?.(); }
+	};
+	Object.assign(interactive.ctx, { mode: "tui" });
+	Object.assign(interactive.ctx.ui, { custom });
+	await interactive.command("guidance");
+	check("Escape aborts inference without changing guidance or grants", inferenceAborted && interactive.entries.length === 1 && interactive.grants()?.readRoots[0] === literal);
 	const branchWithGrants = [firstGrant, { type: "compaction", id: "compacted" }];
 	sandboxed.tree(branchWithGrants);
 	check("full branch restores grants even before the compaction cutoff", sandboxed.grants()?.readRoots[0] === literal);
