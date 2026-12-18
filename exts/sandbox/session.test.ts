@@ -76,6 +76,15 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 		assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
 		assert.deepEqual((await read("../bin/tool")).content, [{ type: "text", text: "trusted" }]);
 		await assert.rejects(read("../private"), /EPERM|EACCES|not permitted|denied/);
+		await session.getToolDefinition("bash")!.execute("git", {
+			command: `set -e
+				git init -q _build/repo
+				cd _build/repo
+				git config branch.main.remote origin
+				test "$(git config branch.main.remote)" = origin
+				test ! -e .git/hooks/commit-msg.sample
+				if mkdir -p .git/hooks && touch .git/hooks/pre-commit; then exit 1; fi`,
+		}, undefined, undefined, { cwd } as ExtensionToolContext);
 	} else {
 		await assert.rejects(read(), /only available on macOS/);
 	}

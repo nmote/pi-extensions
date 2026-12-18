@@ -93,7 +93,7 @@ test("one lazy manager per canonical cwd; close drains wrappers before reset", a
 	assert.deepEqual(wrappers.map((item) => item.pid), [init.pid, init.pid]);
 	assert.deepEqual(wrappers[0], { type: "wrap", pid: init.pid, command, shell: "/bin/sh", filesystem });
 	assert.deepEqual(wrappers[1].filesystem, { ...filesystem, allowWrite: [] });
-	assert.equal(first.command, process.platform === "darwin" ? "exec /usr/bin/env /bin/true" : "exec env /bin/true");
+	assert.equal(first.command, process.platform === "darwin" ? "GIT_TEMPLATE_DIR= exec /usr/bin/env /bin/true" : "GIT_TEMPLATE_DIR= exec env /bin/true");
 
 	const holdWrap = join(cwd, "hold-wrap");
 	writeFileSync(holdWrap, "");

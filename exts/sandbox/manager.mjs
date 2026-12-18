@@ -116,7 +116,7 @@ async function wrap({ id, filesystem, command, shell }) {
 		}
 		checkCwd();
 		const policy = filesystemSchema.parse(filesystem);
-		if (policy.disabled || policy.allowGitConfig) throw new Error("Sandbox filesystem restrictions cannot be disabled");
+		if (policy.disabled) throw new Error("Sandbox filesystem restrictions cannot be disabled");
 		let wrapped = await manager.wrapWithSandbox(command, shell, { filesystem: policy }, abort.signal, { commandId: commandId(id) });
 		if (typeof wrapped !== "string" || !wrapped.trim() || wrapped === command) {
 			throw new Error("Sandbox runtime did not supply an enforced wrapper");
@@ -129,7 +129,8 @@ async function wrap({ id, filesystem, command, shell }) {
 			if (!wrapped.startsWith("env ")) throw new Error("Unexpected macOS sandbox wrapper format");
 			wrapped = `/usr/bin/${wrapped}`;
 		}
-		send({ type: "wrapped", id, command: `exec ${wrapped}` });
+		// Empty templates keep git init from copying samples into protected hooks.
+		send({ type: "wrapped", id, command: `GIT_TEMPLATE_DIR= exec ${wrapped}` });
 	} catch (error) {
 		release(id);
 		send({ type: "error", id, error: messageOf(error) });
@@ -173,7 +174,7 @@ try {
 			network: { deniedDomains: [], allowAllUnixSockets: true },
 			// macOS TLS clients need com.apple.trustd.agent for certificate verification.
 			enableWeakerNetworkIsolation: true,
-			filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+			filesystem: { denyRead: [], allowWrite: [], denyWrite: [], allowGitConfig: true },
 		});
 		if (!manager.isSandboxingEnabled()) throw new Error("SRT did not enable sandboxing");
 		if (process.platform === "darwin" && !process.argv[3]) monitor = monitorDenials();

@@ -35,6 +35,8 @@ Requires macOS `sandbox-exec` and a Node installation of Pi with its tool module
 
 On Linux, enabling the sandbox blocks covered calls. SRT cleanup can remove mount points that another running sandbox relies on. Leave sandboxing off for native execution.
 
-SRT 0.0.83 adds device and temporary paths, may allow `~/.npm/_logs` and `~/.claude/debug` when readable, and restricts writes such as Git hooks, `.git/config`, `.gitmodules` and shell startup files. Guidance cannot lift mandatory restrictions.
+Sandboxed Git uses an empty `GIT_TEMPLATE_DIR` so `git init` skips sample hooks. Writable roots allow `.git/config` changes, including commands and `core.hooksPath` that can affect later Git invocations.
+
+SRT 0.0.83 adds device and temporary paths, may allow `~/.npm/_logs` and `~/.claude/debug` when readable, and restricts writes such as Git hooks, `.gitmodules` and shell startup files. Guidance cannot lift mandatory restrictions.
 
 Network, Unix sockets and inherited credentials remain available. Accessible services such as Docker can defeat filesystem isolation. Vibe runs inside the sandbox with additional access to its installation, supervisor and writable `~/.vibe`, including any credentials there. Pi, extensions, their configuration and session history are trusted. User `!`/`!!` and dedicated host tools such as web, cloud and backlog are outside this boundary. Review changes to trusted code before reloading.
