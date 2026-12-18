@@ -8,6 +8,8 @@ Optional macOS guardrails for agent Bash (including background jobs), `read`, `e
 
 Editing replaces grants, including when disabled (no inference). Toggling alone preserves them. Clear guidance to revoke its grants for future launches. Resume and fork restore grants from the selected history without prompting. Named presets include confirmed grants; review on load. A running process keeps its launch permissions. Start a fresh Vibe task if a retained process has stale permissions.
 
+Agent Bash and Vibe use a private `$TMPDIR/pi` directory with or without sandboxing. Sessions share it for handoffs. Pi leaves its contents in place; the OS may clean them up.
+
 ## Configuration
 
 `<agent-dir>/extensions/sandbox.json` uses [auto-approve](../auto-approve/README.md) file imports, without a bundled preset. Lists concatenate; local `enabled` wins. Reload after changing configuration.

@@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
 import { constants } from "node:os";
 import { type BashOperations, type BashToolOptions, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
 import { denialNote, type SandboxAccess } from "../sandbox/access.ts";
+import { toolTempDir } from "../sandbox/temp.ts";
 
 export type ShellSettings = Pick<BashToolOptions, "shellPath" | "commandPrefix">;
 
@@ -57,11 +58,12 @@ export function createBashOperations(settings: ShellSettings, sandbox?: SandboxA
 			const launch = await sandbox.prepare(cwd, command, { shell: native.shell });
 			try {
 				const { shell, args } = launch.sandboxed ? { shell: "/bin/sh", args: ["-c"] } : native;
+				const childEnv = { ...(env ?? process.env), TMPDIR: toolTempDir() };
 				// Pi's local exec awaits cwd access internally. Nothing may await between authorization and spawn.
 				await launch.authorize();
 				if (signal?.aborted) throw new Error("aborted");
 				const child = spawn(shell, [...args, launch.sandboxed ? launch.command : command], {
-					cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"],
+					cwd, env: childEnv, detached: true, stdio: ["ignore", "pipe", "pipe"],
 				});
 				const pid = child.pid;
 				if (pid && !active.size) process.once("exit", killActive);

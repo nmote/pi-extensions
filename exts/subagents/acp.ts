@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { toolTempDir } from "../sandbox/temp.ts";
 import { buildLaunchCommand, SandboxLaunchRefused, type Launch, type SandboxAccess } from "./vibe-sandbox.ts";
 
 export const ACP_PROTOCOL_VERSION = 1;
@@ -181,7 +182,7 @@ export class AcpClient {
 					cwd: this.options.cwd, env: this.options.env, shell: false, stdio: ["pipe", "pipe", "pipe"],
 				})
 				: spawn(this.options.command, this.options.args ?? [], {
-					cwd: this.options.cwd, env: this.options.env, shell: false, stdio: ["pipe", "pipe", "pipe"],
+					cwd: this.options.cwd, env: { ...this.options.env, TMPDIR: toolTempDir() }, shell: false, stdio: ["pipe", "pipe", "pipe"],
 				});
 			this.child = child;
 			this.closed = new Promise((resolve) => child.once("close", () => resolve()));

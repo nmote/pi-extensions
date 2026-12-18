@@ -2,6 +2,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
+import { toolTempDir } from "./temp.ts";
 
 const managerPath = fileURLToPath(new URL("./manager.mjs", import.meta.url));
 const closedError = () => new Error("Sandbox runtime is closed");
@@ -29,7 +30,7 @@ class Manager {
 	private failure?: Error;
 
 	constructor(cwd: string, runtimeModule: URL | undefined, startupTimeoutMs: number) {
-		const env = { ...process.env };
+		const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_TMPDIR: toolTempDir() };
 		// Relative Node preloads would run outside the sandbox in the policy cwd.
 		delete env.NODE_OPTIONS;
 		this.child = fork(managerPath, runtimeModule ? [cwd, runtimeModule.href] : [cwd], {

@@ -11,6 +11,7 @@ import { SANDBOX_CHANNEL, type Launch, type Snapshot, type Supervisor } from "./
 import { loadSandboxConfig } from "./config.ts";
 import { buildPolicy, validatePolicy, type Policy, type Roots } from "./policy.ts";
 import { SandboxRuntime, type Wrapper } from "./runtime.ts";
+import { toolTempDir } from "./temp.ts";
 
 const empty: Roots = { readRoots: [], writeRoots: [] };
 const overrideEntry = "sandbox-override";
@@ -110,7 +111,7 @@ export class SandboxSession implements Supervisor {
 			if (!this.inputs) throw new Error("Invalid configuration; correct it and reload");
 			const mismatch = this.coverageError();
 			if (mismatch) throw new Error(mismatch);
-			this.inputs.runtime = { readRoots: trustedReads(this.pi, cwd), writeRoots: [] };
+			this.inputs.runtime = { readRoots: trustedReads(this.pi, cwd), writeRoots: [toolTempDir()] };
 			this.base = buildPolicy({ cwd, ...this.inputs });
 			this.runtime ??= new SandboxRuntime();
 			this.ready = this.runtime.start(cwd).then(() => {

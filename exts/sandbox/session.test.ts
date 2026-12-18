@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,8 +7,21 @@ import { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime, Ses
 	type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { SUBAGENT_TOKEN_ENV, sandboxTitle } from "../shared/subagent-protocol.ts";
 import { SandboxSession } from "./session.ts";
+import { toolTempDir } from "./temp.ts";
 
 const empty = { readRoots: [], writeRoots: [] };
+
+test("tool temp reuse rejects shared directories and symlinks", t => {
+	const root = mkdtempSync(join(tmpdir(), "pi-temp-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const dir = toolTempDir(root);
+	assert.equal(toolTempDir(dir), dir);
+	chmodSync(dir, 0o755);
+	assert.throws(() => toolTempDir(root), /private/);
+	rmSync(dir, { recursive: true });
+	symlinkSync(root, dir);
+	assert.throws(() => toolTempDir(root), /private/);
+});
 
 test("a child must get current launch authorization even for a native dispatch", async () => {
 	const saved = process.env[SUBAGENT_TOKEN_ENV];
@@ -33,6 +46,7 @@ test("a child must get current launch authorization even for a native dispatch",
 test("Pi loader keeps optional tools inactive and invalid policy blocks covered calls after reload", async t => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-sandbox-loader-")));
 	const saved = { ...process.env };
+	process.env.TMPDIR = root;
 	process.env.PI_CODING_AGENT_DIR = root;
 	process.env.PI_OFFLINE = "1";
 	process.env.PATH = "/usr/bin:/bin";
@@ -63,7 +77,10 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 	await session.bindExtensions({ mode: "json", onError: error => errors.push(error) });
 	const read = (path = "example") => session.getToolDefinition("read")!.execute("read", { path }, undefined, undefined,
 		{ cwd } as ExtensionToolContext);
+	const bash = (command: string) => session.getToolDefinition("bash")!.execute("bash", { command }, undefined, undefined,
+		{ cwd, sessionManager: session.sessionManager } as unknown as ExtensionToolContext);
 	assert.deepEqual(errors, []);
+	await bash('test "$TMPDIR" = "$(dirname "$PWD")/pi" && touch "$TMPDIR/handoff"');
 	assert.deepEqual(session.getActiveToolNames().filter(name => ["ls", "find", "grep"].includes(name)), []);
 	assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
 	mkdirSync(join(root, "bin"), { recursive: true });
@@ -76,15 +93,14 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 		assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
 		assert.deepEqual((await read("../bin/tool")).content, [{ type: "text", text: "trusted" }]);
 		await assert.rejects(read("../private"), /EPERM|EACCES|not permitted|denied/);
-		await session.getToolDefinition("bash")!.execute("git", {
-			command: `set -e
-				git init -q _build/repo
-				cd _build/repo
-				git config branch.main.remote origin
-				test "$(git config branch.main.remote)" = origin
-				test ! -e .git/hooks/commit-msg.sample
-				if mkdir -p .git/hooks && touch .git/hooks/pre-commit; then exit 1; fi`,
-		}, undefined, undefined, { cwd } as ExtensionToolContext);
+		await bash('test -f "$TMPDIR/handoff" && mktemp "$TMPDIR/check.XXXXXXXX"');
+		await bash(`set -e
+			git init -q _build/repo
+			cd _build/repo
+			git config branch.main.remote origin
+			test "$(git config branch.main.remote)" = origin
+			test ! -e .git/hooks/commit-msg.sample
+			if mkdir -p .git/hooks && touch .git/hooks/pre-commit; then exit 1; fi`);
 	} else {
 		await assert.rejects(read(), /only available on macOS/);
 	}
