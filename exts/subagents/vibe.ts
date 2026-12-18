@@ -93,12 +93,12 @@ function vibeEnvironment(id: string, token: string, cwd: string): NodeJS.Process
 
 /**
  * Hardcoded mapping from Vibe model aliases (as advertised by vibe-acp 3.1.4) to pi
- * model-registry ids, used for pi-side notional pricing. Only "mistral-large-4-0"
- * differs from pi's id; the rest match verbatim. Update this map when vibe's model
- * catalog changes.
+ * model-registry ids, used for pi-side notional pricing. Update this map when vibe's
+ * model catalog changes.
  */
 export const VIBE_TO_PI_MODEL: ReadonlyMap<string, string> = new Map([
 	["mistral-large-4-0", "mistral-large-4"],
+	["mistral-5-0-flash", "mistral-5-flash"],
 	["mistral-medium-latest", "mistral-medium-latest"],
 	["zai-glm-5-3", "zai-glm-5-3"],
 	["zai-glm-5-3-flash", "zai-glm-5-3-flash"],

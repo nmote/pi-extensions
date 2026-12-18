@@ -27,6 +27,7 @@ const logPath = join(cwd, "log.jsonl");
 const invocation = { command: process.execPath, args: [fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url))] };
 const alias = "mistral-large-4-0";
 const otherAlias = "mistral-medium-latest";
+const flashAlias = "mistral-5-0-flash";
 const model = `vibe/${alias}`;
 const execution = { provider: "vibe", model: alias, thinkingLevel: "minimal" } as const;
 let preferences: SubagentModelsConfig = { execution };
@@ -71,7 +72,7 @@ const done = [
 ];
 function scenario(script: unknown[], options: {
 	configOptions?: unknown[]; loadError?: string; loadPermission?: boolean; protocolVersion?: number; ignoreConfigId?: string; modelThinking?: Record<string, string>;
-	cancelUsage?: Record<string, unknown>; termUsage?: Record<string, unknown>;
+	aliases?: string[]; cancelUsage?: Record<string, unknown>; termUsage?: Record<string, unknown>;
 } = {}) {
 	writeFileSync(scenarioPath, JSON.stringify({ script, ...options }));
 	writeFileSync(logPath, "");
@@ -142,6 +143,7 @@ try {
 	const fakeRegistry = {
 		getModelsOfType: () => [
 			{ id: "mistral-large-4", provider: "mistral", cost: { input: 0.7, output: 2.1, cacheRead: 0.07, cacheWrite: 0 } },
+			{ id: "mistral-5-flash", provider: "mistral", cost: { input: 0.21, output: 0.6, cacheRead: 0.025, cacheWrite: 0 } },
 			{ id: "mistral-large-44", provider: "mistral", cost: { input: 9, output: 9, cacheRead: 9, cacheWrite: 0 } },
 			{ id: "mistral-medium-latest", provider: "mistral", cost: { input: 1.5, output: 7.5, cacheRead: 0.15, cacheWrite: 0 } },
 			{ id: "other-large-4", provider: "openai", cost: { input: 5, output: 5, cacheRead: 5, cacheWrite: 0 } },
@@ -149,6 +151,7 @@ try {
 	} as unknown as ModelRegistry;
 	check("vibe model prices resolve only through the hardcoded alias map",
 		resolveVibeModelPrices("mistral-large-4-0", fakeRegistry)?.input === 0.7
+		&& resolveVibeModelPrices(flashAlias, fakeRegistry)?.input === 0.21
 		&& resolveVibeModelPrices("mistral-medium-latest", fakeRegistry)?.input === 1.5
 		&& resolveVibeModelPrices("mistral-large-4", fakeRegistry) === undefined
 		&& resolveVibeModelPrices("mistral-large-44", fakeRegistry) === undefined
@@ -319,10 +322,10 @@ try {
 	check("every cumulative update without totalTokens adds its input and output deltas", synthesized?.usage.input === 7
 		&& synthesized.usage.output === 4 && synthesized.usage.totalTokens === 11);
 
-	scenario([usageUpdate(3, 2), usageUpdate(7, 4), { stopReason: "end_turn" }]);
-	const [notional] = await manager().start([task()], cwd, { ...ctx, modelRegistry: fakeRegistry } as ExtensionContext);
-	check("ACP usage without cost falls back to notional cost at pi registry prices", notional?.usage.cost.total !== undefined
-		&& Math.abs(notional!.usage.cost.total - (7 * 0.7 + 4 * 2.1) / 1e6) < 1e-9);
+	scenario([usageUpdate(3, 2), usageUpdate(7, 4), { stopReason: "end_turn" }], { aliases: [alias, otherAlias, flashAlias] });
+	const [notional] = await manager().start([task({ model: `vibe/${flashAlias}` })], cwd, { ...ctx, modelRegistry: fakeRegistry } as ExtensionContext);
+	check("Flash ACP usage without cost falls back to notional cost at pi registry prices", notional?.usage.cost.total !== undefined
+		&& Math.abs(notional!.usage.cost.total - (7 * 0.21 + 4 * 0.6) / 1e6) < 1e-9);
 	const mcpEnvRow = rows().find((row) => row.env?.VIBE_MCP_SERVERS);
 	const mcpEnv = mcpEnvRow ? JSON.parse(mcpEnvRow.env.VIBE_MCP_SERVERS) : undefined;
 	check("supervisor MCP server is declared via VIBE_MCP_SERVERS env with a year-long tool timeout",
