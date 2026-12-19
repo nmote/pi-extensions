@@ -1,4 +1,5 @@
 import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE, SUBAGENT_GUIDANCE } from "../shared/background-delivery.ts";
+import { createBestEffortUsageReporter, UsageLifecycle } from "../shared/background-usage.ts";
 import { BASH_STATUS_KEY, SUBAGENTS_STATUS_KEY } from "../shared/footer-status.ts";
 import { registerBashTools } from "../background-bash/tools.ts";
 import { supervisor, type Supervisor } from "../sandbox/access.ts";
@@ -286,6 +287,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	let closing = false;
 	let parkedWake: ReturnType<typeof setImmediate> | undefined;
 	let activeBashJobs = 0;
+	const usageLifecycle = new UsageLifecycle();
 
 	function refreshBashStatus(ctx: ExtensionContext, active: number): void {
 		if (!ctx.hasUI || active === activeBashJobs) return;
@@ -308,7 +310,9 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			onStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),
 			onGuidanceRequest: (request, ctx) => requestGuidance(pi, ctx, request),
 			onApprovalRequest: (ctx, title, choices) => requestApprovalDialog(pi, ctx, title, choices),
-			onEvaluateCall: (ctx, tool, rawInput) => evaluateVibeCall(pi, ctx, tool, rawInput, ctx.cwd),
+			onEvaluateCall: (ctx, tool, rawInput) => evaluateVibeCall(
+				pi, ctx, tool, rawInput, ctx.cwd, createBestEffortUsageReporter(pi, ctx, usageLifecycle),
+			),
 			onActivity: () => widget?.update(),
 			onTaskStart: (snapshot, toolCallId) => coordinator.onTaskStart(snapshot, toolCallId),
 			onTaskEnd: (snapshot, delta) => coordinator.onTaskEnd(snapshot, delta),
@@ -373,6 +377,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	let aliases: string[] = [];
 	const probe = new AbortController();
 	pi.on("session_start", (_event, ctx) => {
+		usageLifecycle.startSession();
 		closing = false;
 		openHistory(ctx);
 		pi.events.emit("subagents:work-probe", () => history?.coordinator.hasOutstandingWork() ?? false);
@@ -385,20 +390,32 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			if (!closing) ctx.ui.notify(error.message, "warning");
 		});
 	});
-	pi.on("session_before_tree", (_event, ctx) => parkHistory(ctx));
-	pi.on("session_before_switch", (_event, ctx) => parkHistory(ctx));
-	pi.on("session_before_fork", (_event, ctx) => parkHistory(ctx));
+	pi.on("session_before_tree", (_event, ctx) => {
+		usageLifecycle.startNavigation(ctx.sessionManager.getLeafId());
+		return parkHistory(ctx);
+	});
+	pi.on("session_before_switch", (_event, ctx) => {
+		usageLifecycle.startNavigation(ctx.sessionManager.getLeafId());
+		return parkHistory(ctx);
+	});
+	pi.on("session_before_fork", (_event, ctx) => {
+		usageLifecycle.startNavigation(ctx.sessionManager.getLeafId());
+		return parkHistory(ctx);
+	});
 	pi.on("session_tree", (_event, ctx) => {
+		usageLifecycle.completeNavigation();
 		if (parkedWake) clearImmediate(parkedWake);
 		parkedWake = undefined;
 		if (!closing && !history) openHistory(ctx);
 	});
 	pi.on("session_shutdown", async () => {
+		usageLifecycle.shutdown();
 		closing = true;
 		probe.abort();
 		await stopHistory();
 	});
 	pi.on("turn_start", (_event, ctx) => {
+		usageLifecycle.startTurn(ctx.sessionManager);
 		if (!closing && !history) openHistory(ctx);
 	});
 	pi.on("turn_end", (event, ctx) => history?.coordinator.turnEnd(event, ctx));

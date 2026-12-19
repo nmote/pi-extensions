@@ -1,5 +1,5 @@
 import type { Model, Usage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry, UsageRecord } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
 	completedWorkSince,
@@ -16,6 +16,12 @@ import type {
 	TopicInput,
 	TopicResult,
 } from "./topic.ts";
+import {
+	SESSION_TOPIC_USAGE_ENTRY,
+	SESSION_TOPIC_USAGE_KIND,
+	pendingSessionTopicUsage,
+	sessionTopicUsageNote,
+} from "./usage.ts";
 
 let failures = 0;
 function check(name: string, condition: boolean): void {
@@ -71,6 +77,7 @@ function createHarness(options: HarnessOptions = {}) {
 	const entries = options.entries ?? [];
 	const allEntries = [...entries];
 	const appended: Array<{ customType: string; data: any }> = [];
+	const usageFailures: { journal?: "before" | "after"; native?: "before" | "after" } = {};
 	const notifications: Array<{ message: string; level: string }> = [];
 	const statuses: Array<string | undefined> = [];
 	const widgets = new Map<string, { value: unknown; options?: { placement?: string } }>();
@@ -130,6 +137,9 @@ function createHarness(options: HarnessOptions = {}) {
 			commands.set(name, command.handler);
 		},
 		appendEntry(customType: string, data: any) {
+			if (customType === SESSION_TOPIC_USAGE_ENTRY && usageFailures.journal === "before") {
+				throw new Error("journal before write");
+			}
 			appended.push({ customType, data });
 			pushEntry({
 				type: "custom",
@@ -139,6 +149,20 @@ function createHarness(options: HarnessOptions = {}) {
 				customType,
 				data,
 			} as SessionEntry);
+			if (customType === SESSION_TOPIC_USAGE_ENTRY && usageFailures.journal === "after") {
+				throw new Error("journal after write");
+			}
+		},
+		appendUsage(record: UsageRecord) {
+			if (usageFailures.native === "before") throw new Error("native before write");
+			pushEntry({
+				type: "usage",
+				id: `usage-${++id}`,
+				parentId: null,
+				timestamp: new Date().toISOString(),
+				...record,
+			} as SessionEntry);
+			if (usageFailures.native === "after") throw new Error("native after write");
 		},
 		getSessionName: () => sessionName,
 		setSessionName(name: string) {
@@ -219,6 +243,7 @@ function createHarness(options: HarnessOptions = {}) {
 			getEntries: () => allEntries,
 			getBranch: () => entries,
 			getLeafEntry: () => entries.at(-1),
+			getLeafId: () => entries.at(-1)?.id ?? null,
 		},
 	} as unknown as ExtensionContext;
 
@@ -238,6 +263,11 @@ function createHarness(options: HarnessOptions = {}) {
 		ctx,
 		emit,
 		entries,
+		sessionEntries: allEntries,
+		usageFailures,
+		prependHandler(event: string, handler: Handler): void {
+			handlers.set(event, [handler, ...(handlers.get(event) ?? [])]);
+		},
 		replaceEntries(nextEntries: readonly SessionEntry[]): void {
 			entries.splice(0, entries.length, ...nextEntries);
 			for (const entry of nextEntries) {
@@ -346,8 +376,33 @@ function createHarness(options: HarnessOptions = {}) {
 	};
 }
 
-function stateEntries(harness: ReturnType<typeof createHarness>): any[] {
+type Harness = ReturnType<typeof createHarness>;
+
+function stateEntries(harness: Harness): any[] {
 	return harness.appended.filter((entry) => entry.customType === "session-topic-state").map((entry) => entry.data);
+}
+
+function nativeUsage(harness: Harness): UsageRecord[] {
+	return harness.sessionEntries.flatMap((entry) => {
+		if (entry.type !== "usage" || entry.kind !== SESSION_TOPIC_USAGE_KIND) return [];
+		return [{
+			kind: entry.kind,
+			provider: entry.provider,
+			model: entry.model,
+			usage: entry.usage,
+			note: entry.note,
+		}];
+	});
+}
+
+function usageJournals(harness: Harness): any[] {
+	return harness.sessionEntries.flatMap((entry) => {
+		return entry.type === "custom" && entry.customType === SESSION_TOPIC_USAGE_ENTRY ? [entry.data] : [];
+	});
+}
+
+function nativeCost(harness: Harness): number {
+	return nativeUsage(harness).reduce((total, record) => total + record.usage.cost.total, 0);
 }
 
 async function flushAsync(): Promise<void> {
@@ -520,19 +575,22 @@ async function main(): Promise<void> {
 	check(
 		"the initial topic can finish while request summarization remains pending",
 		asynchronousPrompt.sessionName === "Immediate empty-work topic" &&
-			asynchronousPrompt.promptWidgetText?.includes("Summarize this request without delaying") === true,
+			asynchronousPrompt.promptWidgetText?.includes("Summarize this request without delaying") === true &&
+			nativeUsage(asynchronousPrompt).length === 1,
 	);
 	releasePromptSummary?.({ promptSummary: "Summarize requests without delaying work", usage: topicUsage });
 	await flushAsync();
 	check(
 		"asynchronous request summaries replace the fallback",
-		asynchronousPrompt.promptWidgetText?.includes("Summarize requests without delaying work") === true,
+		asynchronousPrompt.promptWidgetText?.includes("Summarize requests without delaying work") === true &&
+			nativeUsage(asynchronousPrompt).length === 2,
 	);
 	const asynchronousAssistant = await asynchronousPrompt.finishAssistant("Completed the asynchronous work.");
 	check(
-		"prompt metadata usage is charged to the completed response",
-		Math.abs(asynchronousAssistant.usage.cost.total - 0.07) < 1e-9 &&
-			Math.abs((stateEntries(asynchronousPrompt).at(-1)?.pendingUsage?.cost.total ?? 0) - 0.01) < 1e-9,
+		"concurrent calls and the late rollup each record native usage without changing assistant usage",
+		Math.abs(asynchronousAssistant.usage.cost.total - 0.05) < 1e-9 &&
+			nativeUsage(asynchronousPrompt).length === 3 &&
+			Math.abs(nativeCost(asynchronousPrompt) - 0.03) < 1e-9,
 	);
 
 	let releaseLateSummary: ((result: PromptSummaryResult) => void) | undefined;
@@ -550,21 +608,26 @@ async function main(): Promise<void> {
 	);
 	await flushAsync();
 	const beforeLateSummary = await lateSummary.finishAssistant("Finished before the request summary.");
-	check("unfinished request summaries do not delay completion", Math.abs(beforeLateSummary.usage.cost.total - 0.05) < 1e-9);
+	check(
+		"unfinished request summaries do not delay completion or alter assistant usage",
+		Math.abs(beforeLateSummary.usage.cost.total - 0.05) < 1e-9 && nativeUsage(lateSummary).length === 2,
+	);
 	releaseLateSummary?.({ promptSummary: "Finish before request summarization completes", usage: topicUsage });
 	await flushAsync();
 	check(
-		"late request summaries and their usage are persisted",
+		"late request summaries and their native usage are persisted",
 		lateSummary.promptWidgetText?.includes("Finish before request summarization completes") === true &&
-			stateEntries(lateSummary).at(-1)?.pendingUsage !== undefined,
+			nativeUsage(lateSummary).length === 3 &&
+			Math.abs(nativeCost(lateSummary) - 0.02) < 1e-9,
 	);
 	await lateSummary.submitUser("Thanks");
-	const chargedLateSummary = await lateSummary.finishAssistant("You're welcome.");
-	const afterLateSummary = await lateSummary.finishAssistant("No additional charge.");
+	const afterLateSummary = await lateSummary.finishAssistant("You're welcome.");
+	const afterLateSummarySecondTurn = await lateSummary.finishAssistant("No additional charge.");
 	check(
-		"late request-summary usage is charged exactly once",
-		Math.abs(chargedLateSummary.usage.cost.total - 0.07) < 1e-9 &&
-			Math.abs(afterLateSummary.usage.cost.total - 0.05) < 1e-9,
+		"late request-summary usage is recorded exactly once without deferred assistant charges",
+		Math.abs(afterLateSummary.usage.cost.total - 0.05) < 1e-9 &&
+			Math.abs(afterLateSummarySecondTurn.usage.cost.total - 0.05) < 1e-9 &&
+			nativeUsage(lateSummary).length === 3,
 	);
 
 	const summaryResolvers = new Map<string, (result: PromptSummaryResult) => void>();
@@ -604,12 +667,15 @@ async function main(): Promise<void> {
 	check(
 		"stale first-prompt metadata cannot replace newer request state",
 		outOfOrder.sessionName === undefined &&
-			outOfOrder.promptWidgetText?.includes("Handle the second request first") === true,
+			outOfOrder.promptWidgetText?.includes("Handle the second request first") === true &&
+			nativeUsage(outOfOrder).length === 3,
 	);
 	const outOfOrderAssistant = await outOfOrder.finishAssistant("Completed both queued requests.");
 	check(
-		"canceled stale metadata is not charged",
-		Math.abs(outOfOrderAssistant.usage.cost.total - 0.06) < 1e-9,
+		"same-generation canceled stale metadata counts usage once but cannot replace metadata",
+		Math.abs(outOfOrderAssistant.usage.cost.total - 0.05) < 1e-9 &&
+			nativeUsage(outOfOrder).length === 4 &&
+			Math.abs(nativeCost(outOfOrder) - 0.04) < 1e-9,
 	);
 
 	let branchSummarySignal: AbortSignal | undefined;
@@ -647,12 +713,12 @@ async function main(): Promise<void> {
 	releaseBranchTopic?.({ topic: "Stale old branch topic", usage: topicUsage });
 	await flushAsync();
 	check(
-		"tree navigation cancels asynchronous metadata from the old branch",
+		"tree navigation cancels old-branch metadata and suppresses its usage",
 		branchSummarySignal?.aborted === true &&
 			branchTopicSignal?.aborted === true &&
 			branchCancellation.sessionName === undefined &&
 			branchCancellation.promptWidgetText === undefined &&
-			stateEntries(branchCancellation).at(-1)?.pendingUsage === undefined,
+			nativeUsage(branchCancellation).length === 0,
 	);
 
 	let abortedSummarySignal: AbortSignal | undefined;
@@ -691,13 +757,14 @@ async function main(): Promise<void> {
 	releaseAbortedTopic?.({ topic: "Stale aborted topic", usage: topicUsage });
 	await flushAsync();
 	check(
-		"agent cancellation aborts asynchronous prompt metadata",
+		"agent cancellation stops metadata but records same-generation reported usage",
 		abortedSummarySignal?.aborted === true &&
 			abortedTopicSignal?.aborted === true &&
 			abortedMetadata.sessionName === undefined &&
 			abortedMetadata.promptWidgetText?.includes("Cancel metadata with the active") === true &&
 			abortedMetadata.statuses.at(-1) === undefined &&
-			stateEntries(abortedMetadata).at(-1)?.pendingUsage === undefined,
+			nativeUsage(abortedMetadata).length === 2 &&
+			Math.abs(nativeCost(abortedMetadata) - 0.02) < 1e-9,
 	);
 
 	let retrySummarySignal: AbortSignal | undefined;
@@ -739,8 +806,10 @@ async function main(): Promise<void> {
 	releaseRetryTopic?.({ topic: "Stale retry topic", usage: topicUsage });
 	await flushAsync();
 	check(
-		"metadata from an aborted retry cannot change session state",
-		retryAbort.sessionName === undefined && stateEntries(retryAbort).at(-1)?.pendingUsage === undefined,
+		"metadata from an aborted retry cannot change session state but still records usage",
+		retryAbort.sessionName === undefined &&
+			nativeUsage(retryAbort).length === 2 &&
+			Math.abs(nativeCost(retryAbort) - 0.02) < 1e-9,
 	);
 
 	let settledSummarySignal: AbortSignal | undefined;
@@ -777,12 +846,13 @@ async function main(): Promise<void> {
 	releaseSettledTopic?.({ topic: "Stale retried topic", usage: topicUsage });
 	await flushAsync();
 	check(
-		"settled aborted runs cancel metadata started by an earlier attempt",
+		"settled aborted runs cancel earlier metadata but record its reported usage",
 		settledSummarySignal?.aborted === true &&
 			settledTopicSignal?.aborted === true &&
 			settledAbort.sessionName === undefined &&
 			settledAbort.statuses.at(-1) === undefined &&
-			stateEntries(settledAbort).at(-1)?.pendingUsage === undefined,
+			nativeUsage(settledAbort).length === 2 &&
+			Math.abs(nativeCost(settledAbort) - 0.02) < 1e-9,
 	);
 
 	const cancelledPicker = createHarness({ picker: "" });
@@ -908,18 +978,23 @@ async function main(): Promise<void> {
 		"completed-work state follows the assistant entry it summarizes",
 		completedAssistantIndex >= 0 && completedStateIndex > completedAssistantIndex,
 	);
-	check("completed metadata cost is deferred", Math.abs(firstAssistant.usage.cost.total - 0.05) < 1e-9);
+	check("completed metadata leaves assistant cost unchanged", Math.abs(firstAssistant.usage.cost.total - 0.05) < 1e-9);
 	check("topic tokens do not inflate main context usage", firstAssistant.usage.totalTokens === 120);
-	check("completed metadata leaves deferred usage", stateEntries(lifecycle).at(-1)?.pendingUsage !== undefined);
+	check(
+		"completed metadata records native usage without deferred state",
+		nativeUsage(lifecycle).length === 3 &&
+			Math.abs(nativeCost(lifecycle) - 0.01) < 1e-9 &&
+			stateEntries(lifecycle).every((state) => !("pendingUsage" in state)),
+	);
 
 	await lifecycle.submitUser("Looks good");
 	const acknowledgement = await lifecycle.finishAssistant("Thanks.");
 	check(
-		"acknowledgements retain the latest substantive request and charge deferred usage once",
+		"acknowledgements retain metadata without another usage charge",
 		lifecycle.generationCalls === 1 &&
 			lifecycle.promptWidgetText?.includes("Generated request summary 1") === true &&
-			Math.abs(acknowledgement.usage.cost.total - 0.06) < 1e-9 &&
-			stateEntries(lifecycle).at(-1)?.pendingUsage === undefined,
+			Math.abs(acknowledgement.usage.cost.total - 0.05) < 1e-9 &&
+			nativeUsage(lifecycle).length === 3,
 	);
 
 	await lifecycle.submitUser("Review the automatic topic behavior in detail");
@@ -965,13 +1040,15 @@ async function main(): Promise<void> {
 				JSON.stringify(["edit: 1 succeeded"]) &&
 			stateEntries(terminalTool).at(-1)?.lastCompletedEntryId?.startsWith("tool-"),
 	);
-	check("terminating tool metadata cost is deferred", stateEntries(terminalTool).at(-1)?.pendingUsage !== undefined);
-	await terminalTool.submitUser("Thanks");
-	const chargedAfterTerminal = await terminalTool.finishAssistant("You're welcome.");
 	check(
-		"deferred terminating-tool cost is charged once",
-		Math.abs(chargedAfterTerminal.usage.cost.total - 0.06) < 1e-9 &&
-			stateEntries(terminalTool).at(-1)?.pendingUsage === undefined,
+		"terminating tool metadata records native usage immediately",
+		nativeUsage(terminalTool).length === 3 && Math.abs(nativeCost(terminalTool) - 0.01) < 1e-9,
+	);
+	await terminalTool.submitUser("Thanks");
+	const afterTerminal = await terminalTool.finishAssistant("You're welcome.");
+	check(
+		"terminating-tool usage is not deferred into a later assistant",
+		Math.abs(afterTerminal.usage.cost.total - 0.05) < 1e-9 && nativeUsage(terminalTool).length === 3,
 	);
 
 	await lifecycle.setManualName("Manual session name");
@@ -1229,10 +1306,16 @@ async function main(): Promise<void> {
 	const resumedAssistant = await resumed.finishAssistant("No new task to summarize.");
 	const secondAssistant = await resumed.finishAssistant("Still no new task.");
 	check(
-		"legacy pending cost is restored and accounted once",
-		Math.abs(resumedAssistant.usage.cost.total - 0.06) < 1e-9 && Math.abs(secondAssistant.usage.cost.total - 0.05) < 1e-9,
+		"legacy pending cost is ignored without changing assistant usage",
+		Math.abs(resumedAssistant.usage.cost.total - 0.05) < 1e-9 &&
+			Math.abs(secondAssistant.usage.cost.total - 0.05) < 1e-9 &&
+			nativeUsage(resumed).length === 0 &&
+			Math.abs((legacyPendingEntries[0] as any).data.pendingUsage.cost.total - 0.01) < 1e-9,
 	);
-	check("legacy pending usage is cleared in current state", restoreTopicState(resumed.entries)?.pendingUsage === undefined);
+	check(
+		"legacy pending usage is absent from restored current state",
+		!("pendingUsage" in (restoreTopicState(resumed.entries) ?? {})),
+	);
 
 	const combinedUsageEntries = [
 		{
@@ -1258,10 +1341,25 @@ async function main(): Promise<void> {
 	await combinedUsage.emit("session_start", { type: "session_start", reason: "resume" });
 	const combinedAssistant = await combinedUsage.finishAssistant("Completed the pending work.");
 	check(
-		"legacy usage is charged before current metadata is deferred",
-		Math.abs(combinedAssistant.usage.cost.total - 0.06) < 1e-9 &&
+		"only new metadata is recorded when legacy pending usage is present",
+		Math.abs(combinedAssistant.usage.cost.total - 0.05) < 1e-9 &&
 			combinedAssistant.usage.totalTokens === 120 &&
-			Math.abs((restoreTopicState(combinedUsage.entries)?.pendingUsage?.cost.total ?? 0) - 0.01) < 1e-9,
+			nativeUsage(combinedUsage).length === 1 &&
+			usageJournals(combinedUsage).length === 1 &&
+			nativeUsage(combinedUsage)[0]?.note === sessionTopicUsageNote(usageJournals(combinedUsage)[0]?.id) &&
+			Math.abs(nativeCost(combinedUsage) - 0.01) < 1e-9 &&
+			stateEntries(combinedUsage).at(-1)?.workSummary === "Cumulative work summary 1" &&
+			!("pendingUsage" in (restoreTopicState(combinedUsage.entries) ?? {})),
+	);
+	const nativeBeforeOff = nativeUsage(combinedUsage).length;
+	const journalsBeforeOff = usageJournals(combinedUsage).length;
+	await combinedUsage.commands.get("topic")!("off", combinedUsage.ctx);
+	check(
+		"restore-and-resave ignores legacy pending usage without reconciliation or carry-forward",
+		nativeUsage(combinedUsage).length === nativeBeforeOff &&
+			usageJournals(combinedUsage).length === journalsBeforeOff &&
+			!("pendingUsage" in stateEntries(combinedUsage).at(-1)) &&
+			Math.abs((combinedUsageEntries[1] as any).data.pendingUsage.cost.total - 0.01) < 1e-9,
 	);
 
 	let canceledRollupSignal: AbortSignal | undefined;
@@ -1316,19 +1414,19 @@ async function main(): Promise<void> {
 	});
 	await flushAsync();
 	check(
-		"late canceled rollups cannot change state or usage",
+		"late canceled rollups cannot change metadata but still record usage once",
 		recomputedRollup.sessionName === "Recomputed background topic" &&
 			stateEntries(recomputedRollup).at(-1)?.workSummary === "Recomputed both completed requests." &&
-			Math.abs((stateEntries(recomputedRollup).at(-1)?.pendingUsage?.cost.total ?? 0) - 0.01) < 1e-9 &&
+			nativeUsage(recomputedRollup).length === 5 &&
+			Math.abs(nativeCost(recomputedRollup) - 0.02) < 1e-9 &&
 			recomputedRollup.statuses.at(-1) === undefined,
 	);
 	await recomputedRollup.submitUser("Thanks");
 	await recomputedRollup.emit("agent_start", { type: "agent_start" });
 	const recomputedUsage = await recomputedRollup.finishAssistant("You're welcome.");
 	check(
-		"background rollup usage is charged exactly once",
-		Math.abs(recomputedUsage.usage.cost.total - 0.06) < 1e-9 &&
-			stateEntries(recomputedRollup).at(-1)?.pendingUsage === undefined,
+		"background rollup usage is native rather than charged to a later assistant",
+		Math.abs(recomputedUsage.usage.cost.total - 0.05) < 1e-9 && nativeUsage(recomputedRollup).length === 5,
 	);
 
 	let releaseInterruptedRollup: ((result: TopicResult) => void) | undefined;
@@ -1369,10 +1467,11 @@ async function main(): Promise<void> {
 	});
 	await flushAsync();
 	check(
-		"the original interrupted result remains stale",
+		"the original interrupted result remains stale but its reported usage is recorded",
 		interruptedRollup.sessionName === "Recovered interrupted topic" &&
 			stateEntries(interruptedRollup).at(-1)?.workSummary === "Recovered the earlier completed task." &&
-			Math.abs((stateEntries(interruptedRollup).at(-1)?.pendingUsage?.cost.total ?? 0) - 0.01) < 1e-9,
+			nativeUsage(interruptedRollup).length === 5 &&
+			Math.abs(nativeCost(interruptedRollup) - 0.02) < 1e-9,
 	);
 
 	let release: ((result: TopicResult) => void) | undefined;
@@ -1398,7 +1497,10 @@ async function main(): Promise<void> {
 	await pendingCompletion;
 	await flushAsync();
 	check("manual names win over in-flight generation", concurrent.sessionName === "Manual title wins");
-	check("in-flight generation still updates completed work", stateEntries(concurrent).at(-1)?.workSummary === "Completed metadata work.");
+	check(
+		"in-flight generation updates completed work and records usage despite stale naming metadata",
+		stateEntries(concurrent).at(-1)?.workSummary === "Completed metadata work." && nativeUsage(concurrent).length === 3,
+	);
 
 	let releaseAfterOff: ((result: TopicResult) => void) | undefined;
 	const disabledDuringUpdate = createHarness({
@@ -1425,7 +1527,8 @@ async function main(): Promise<void> {
 		"disabling auto blocks in-flight renames but keeps completed work",
 		disabledDuringUpdate.sessionName === "Generated initial topic" &&
 			stateEntries(disabledDuringUpdate).at(-1)?.workSummary ===
-				"Completed work while automatic naming was disabled.",
+				"Completed work while automatic naming was disabled." &&
+			nativeUsage(disabledDuringUpdate).length === 3,
 	);
 
 	let reloadSignal: AbortSignal | undefined;
@@ -1442,6 +1545,7 @@ async function main(): Promise<void> {
 	await reloading.emit("session_start", { type: "session_start", reason: "startup" });
 	await reloading.submitUser("Do not apply metadata across a reload");
 	await reloading.finishAssistant("Completed before the reload.");
+	const nativeBeforeReload = nativeUsage(reloading).length;
 	await reloading.emit("session_start", { type: "session_start", reason: "reload" });
 	check(
 		"reload immediately invalidates background generation",
@@ -1454,10 +1558,10 @@ async function main(): Promise<void> {
 	});
 	await flushAsync();
 	check(
-		"late pre-reload results cannot change restored state",
+		"late pre-reload results can change neither restored state nor native usage",
 		reloading.sessionName === "Generated initial topic" &&
 			stateEntries(reloading).at(-1)?.workSummary === undefined &&
-			stateEntries(reloading).at(-1)?.pendingUsage === undefined,
+			nativeUsage(reloading).length === nativeBeforeReload,
 	);
 
 	let shutdownSignal: AbortSignal | undefined;
@@ -1475,6 +1579,7 @@ async function main(): Promise<void> {
 	await shuttingDown.submitUser("Do not apply metadata after shutdown");
 	const shuttingDownCompletion = shuttingDown.finishAssistant("Completed too late.");
 	await flushAsync();
+	const nativeBeforeShutdown = nativeUsage(shuttingDown).length;
 	await shuttingDown.emit("session_shutdown", { type: "session_shutdown" });
 	check("shutdown immediately aborts in-flight generation", shutdownSignal?.aborted === true);
 	finishAfterShutdown?.({
@@ -1485,10 +1590,10 @@ async function main(): Promise<void> {
 	await shuttingDownCompletion;
 	await flushAsync();
 	check(
-		"late shutdown completions do not change metadata",
+		"post-shutdown replies can change neither metadata nor native usage",
 		shuttingDown.sessionName === "Generated initial topic" &&
 			stateEntries(shuttingDown).at(-1)?.workSummary === undefined &&
-			stateEntries(shuttingDown).at(-1)?.pendingUsage === undefined,
+			nativeUsage(shuttingDown).length === nativeBeforeShutdown,
 	);
 	check("shutdown clears the naming status", shuttingDown.statuses.at(-1) === undefined);
 	check("shutdown clears the latest-request widget", !shuttingDown.widgets.has("session-topic-latest-prompt"));
@@ -1520,9 +1625,10 @@ async function main(): Promise<void> {
 	await invalid.submitUser("Generate an invalid response but count its cost");
 	const invalidAssistant = await invalid.finishAssistant("Completed despite invalid metadata.");
 	check(
-		"invalid work summaries defer their cost",
+		"invalid work summaries record native usage without changing assistant cost",
 		Math.abs(invalidAssistant.usage.cost.total - 0.05) < 1e-9 &&
-			Math.abs((stateEntries(invalid).at(-1)?.pendingUsage?.cost.total ?? 0) - 0.01) < 1e-9,
+			nativeUsage(invalid).length === 3 &&
+			Math.abs(nativeCost(invalid) - 0.01) < 1e-9,
 	);
 	check(
 		"topics without a cumulative summary do not replace the initial topic",
@@ -1565,13 +1671,15 @@ async function main(): Promise<void> {
 	);
 	const failedRequestAssistant = await failedRequestSummary.finishAssistant("Completed despite the summary failure.");
 	await failedRequestSummary.submitUser("Thanks");
-	const failedRequestDeferred = await failedRequestSummary.finishAssistant("You're welcome.");
-	const failedRequestUncharged = await failedRequestSummary.finishAssistant("No additional charge.");
+	const failedRequestAfterThanks = await failedRequestSummary.finishAssistant("You're welcome.");
+	const failedRequestSecondTurn = await failedRequestSummary.finishAssistant("No additional charge.");
 	check(
-		"failed request-summary and deferred rollup usage are each charged once",
-		Math.abs(failedRequestAssistant.usage.cost.total - 0.06) < 1e-9 &&
-			Math.abs(failedRequestDeferred.usage.cost.total - 0.06) < 1e-9 &&
-			Math.abs(failedRequestUncharged.usage.cost.total - 0.05) < 1e-9,
+		"failed request-summary and rollup usage are each recorded natively once",
+		Math.abs(failedRequestAssistant.usage.cost.total - 0.05) < 1e-9 &&
+			Math.abs(failedRequestAfterThanks.usage.cost.total - 0.05) < 1e-9 &&
+			Math.abs(failedRequestSecondTurn.usage.cost.total - 0.05) < 1e-9 &&
+			nativeUsage(failedRequestSummary).length === 3 &&
+			Math.abs(nativeCost(failedRequestSummary) - 0.02) < 1e-9,
 	);
 
 	const invalidTopic = createHarness({
@@ -1892,6 +2000,423 @@ async function main(): Promise<void> {
 	check(
 		"backlog lookup failures do not block metadata",
 		unreadableBacklog.promptSummaryCalls === 1 && unreadableBacklog.generationCalls === 1,
+	);
+
+	const optionalUsage: Usage = {
+		input: 10,
+		output: 3,
+		cacheRead: 4,
+		cacheWrite: 2,
+		cacheWrite1h: 1,
+		reasoning: 2,
+		imageOutput: 1,
+		totalTokens: 19,
+		cost: {
+			input: 0.01,
+			output: 0.02,
+			cacheRead: 0.03,
+			cacheWrite: 0.04,
+			total: 0.1,
+			totalFromProvider: true,
+		},
+	};
+	const attributionResults: PromptSummaryResult[] = [
+		{
+			promptSummary: "Full optional usage",
+			usage: optionalUsage,
+			usageReported: true,
+			provider: "response-provider",
+			model: "concrete-model",
+		},
+		{
+			promptSummary: "Reported zero",
+			usage: zeroUsage,
+			usageReported: true,
+			provider: "zero-provider",
+			model: "zero-model",
+		},
+		{
+			promptSummary: "Unreported zero",
+			usage: zeroUsage,
+			usageReported: false,
+			provider: "catch-provider",
+			model: "catch-model",
+		},
+		{ promptSummary: "Missing usage", usageReported: false },
+		{ promptSummary: "Selected model fallback", usage: topicUsage },
+	];
+	let attributionCall = 0;
+	const attribution = createHarness({
+		config: { provider: "test", model: "tiny" },
+		sessionName: "Existing topic",
+		generatePromptSummary: async () => attributionResults[attributionCall++]!,
+	});
+	await attribution.emit("session_start", { type: "session_start", reason: "startup" });
+	for (const prompt of ["full", "zero", "unreported", "missing", "fallback"]) {
+		await attribution.submitUser(prompt);
+		await flushAsync();
+	}
+	const attributionNative = nativeUsage(attribution);
+	const attributionJournals = usageJournals(attribution);
+	check(
+		"reported zero is recorded while unreported and missing usage add no entries",
+		attributionNative.length === 3 && attributionJournals.length === 3,
+	);
+	check(
+		"native usage preserves response attribution and every optional usage split",
+		attributionNative[0]?.provider === "response-provider" &&
+			attributionNative[0]?.model === "concrete-model" &&
+			JSON.stringify(attributionNative[0]?.usage) === JSON.stringify(optionalUsage),
+	);
+	check(
+		"the recorded zero is distinct from the skipped catch paths",
+		attributionNative[1]?.provider === "zero-provider" &&
+			attributionNative[1]?.usage.totalTokens === 0 &&
+			attributionNative[1]?.usage.cost.total === 0 &&
+			attributionNative.every((record) => record.provider !== "catch-provider"),
+	);
+	check(
+		"dependency doubles default to the selected model and reported usage",
+		attributionNative[2]?.provider === "test" && attributionNative[2]?.model === "tiny",
+	);
+	check(
+		"journal UUIDs and native notes have stable one-to-one identities",
+		attributionJournals.every((journal) =>
+			/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(journal.id),
+		) && attributionNative.every((record, index) =>
+			record.note === sessionTopicUsageNote(attributionJournals[index]?.id),
+		),
+	);
+
+	let vetoCall = 0;
+	let releaseVetoSummary: ((result: PromptSummaryResult) => void) | undefined;
+	const veto = createHarness({
+		config: { provider: "test", model: "tiny" },
+		sessionName: "Existing topic",
+		generatePromptSummary: (_model, _ctx, input) => {
+			vetoCall++;
+			if (vetoCall === 1) {
+				return new Promise((resolve) => {
+					releaseVetoSummary = resolve;
+				});
+			}
+			return Promise.resolve({
+				promptSummary: `Fresh summary: ${input.latestPrompt}`,
+				usage: topicUsage,
+				provider: "fresh-provider",
+				model: "fresh-model",
+			});
+		},
+	});
+	await veto.emit("session_start", { type: "session_start", reason: "startup" });
+	await veto.submitUser("old call before a veto");
+	await flushAsync();
+	await veto.emit("session_before_tree", { type: "session_before_tree" });
+	await veto.emit("turn_start", { type: "turn_start", turnIndex: 1 });
+	releaseVetoSummary?.({
+		promptSummary: "Metadata after veto",
+		usage: topicUsage,
+		provider: "old-provider",
+		model: "old-model",
+	});
+	await flushAsync();
+	check(
+		"a veto fences old usage without short-circuiting independent metadata guards",
+		veto.promptWidgetText?.includes("Metadata after veto") === true && nativeUsage(veto).length === 0,
+	);
+	await veto.submitUser("fresh call after veto");
+	await flushAsync();
+	check(
+		"a fresh turn after a veto records new calls without reviving the old stamp",
+		nativeUsage(veto).length === 1 &&
+			nativeUsage(veto)[0]?.provider === "fresh-provider" &&
+			veto.promptWidgetText?.includes("Fresh summary: fresh call after veto") === true,
+	);
+
+	let gapCall = 0;
+	let releaseGapSummary: ((result: PromptSummaryResult) => void) | undefined;
+	const navigationGap = createHarness({
+		config: { provider: "test", model: "tiny" },
+		sessionName: "Existing topic",
+		generatePromptSummary: (_model, _ctx, input) => {
+			gapCall++;
+			if (gapCall === 1) {
+				return new Promise((resolve) => {
+					releaseGapSummary = resolve;
+				});
+			}
+			return Promise.resolve({
+				promptSummary: `After navigation: ${input.latestPrompt}`,
+				usage: topicUsage,
+				provider: "fresh-provider",
+				model: "fresh-model",
+			});
+		},
+	});
+	await navigationGap.emit("session_start", { type: "session_start", reason: "startup" });
+	await navigationGap.submitUser("resolve while the tree handler is blocked");
+	await flushAsync();
+	await navigationGap.emit("session_before_tree", { type: "session_before_tree" });
+	navigationGap.replaceEntries([]);
+	let openTreeHandler: (() => void) | undefined;
+	const treeHandlerHold = new Promise<void>((resolve) => {
+		openTreeHandler = resolve;
+	});
+	navigationGap.prependHandler("session_tree", async () => {
+		await treeHandlerHold;
+	});
+	const treeEmission = navigationGap.emit("session_tree", { type: "session_tree" });
+	await flushAsync();
+	releaseGapSummary?.({
+		promptSummary: "Late gap summary",
+		usage: topicUsage,
+		provider: "old-provider",
+		model: "old-model",
+	});
+	await flushAsync();
+	const suppressedInGap = nativeUsage(navigationGap).length === 0;
+	openTreeHandler?.();
+	await treeEmission;
+	check(
+		"the earlier navigation fence suppresses usage before the extension tree handler runs",
+		suppressedInGap && nativeUsage(navigationGap).length === 0,
+	);
+	await navigationGap.submitUser("fresh call after committed navigation");
+	await flushAsync();
+	check(
+		"committed navigation permits later fresh calls",
+		nativeUsage(navigationGap).length === 1 && nativeUsage(navigationGap)[0]?.provider === "fresh-provider",
+	);
+
+	let releaseAwaySummary: ((result: PromptSummaryResult) => void) | undefined;
+	let awayCall = 0;
+	const awayAndBack = createHarness({
+		config: { provider: "test", model: "tiny" },
+		sessionName: "Existing topic",
+		generatePromptSummary: (_model, _ctx, input) => {
+			awayCall++;
+			if (awayCall === 1) {
+				return new Promise((resolve) => {
+					releaseAwaySummary = resolve;
+				});
+			}
+			return Promise.resolve({
+				promptSummary: `Returned: ${input.latestPrompt}`,
+				usage: topicUsage,
+				provider: "returned-provider",
+				model: "returned-model",
+			});
+		},
+	});
+	await awayAndBack.emit("session_start", { type: "session_start", reason: "startup" });
+	await awayAndBack.submitUser("old branch call");
+	await flushAsync();
+	const originalBranch = [...awayAndBack.entries];
+	await awayAndBack.emit("session_before_tree", { type: "session_before_tree" });
+	awayAndBack.replaceEntries([]);
+	await awayAndBack.emit("session_tree", { type: "session_tree" });
+	await awayAndBack.emit("session_before_tree", { type: "session_before_tree" });
+	awayAndBack.replaceEntries(originalBranch);
+	await awayAndBack.emit("session_tree", { type: "session_tree" });
+	releaseAwaySummary?.({
+		promptSummary: "Old branch late summary",
+		usage: topicUsage,
+		provider: "old-provider",
+		model: "old-model",
+	});
+	await flushAsync();
+	check("navigation away and back never revives the old usage stamp", nativeUsage(awayAndBack).length === 0);
+	await awayAndBack.submitUser("new call after returning");
+	await flushAsync();
+	check(
+		"a new call after returning to the branch records normally",
+		nativeUsage(awayAndBack).length === 1 && nativeUsage(awayAndBack)[0]?.provider === "returned-provider",
+	);
+
+	const recovery = createHarness({
+		config: { provider: "test", model: "tiny" },
+		sessionName: "Existing topic",
+		generatePromptSummary: async (_model, _ctx, input) => ({
+			promptSummary: `Summary: ${input.latestPrompt}`,
+			usage: topicUsage,
+		}),
+	});
+	await recovery.emit("session_start", { type: "session_start", reason: "startup" });
+	recovery.usageFailures.native = "before";
+	await recovery.submitUser("native before failure");
+	await flushAsync();
+	check(
+		"a native before-write failure retains the persisted journal without a native entry",
+		nativeUsage(recovery).length === 0 && usageJournals(recovery).length === 1,
+	);
+	recovery.usageFailures.native = undefined;
+	await recovery.emit("turn_start", { type: "turn_start", turnIndex: 1 });
+	check(
+		"a later turn retries a native before-write failure once",
+		nativeUsage(recovery).length === 1 && usageJournals(recovery).length === 1,
+	);
+	recovery.usageFailures.native = "after";
+	await recovery.submitUser("native after failure");
+	await flushAsync();
+	const nativeAfterThrow = nativeUsage(recovery).length;
+	check(
+		"a native after-write throw leaves one observable entry before retry",
+		nativeAfterThrow === 2 && usageJournals(recovery).length === 2,
+	);
+	recovery.usageFailures.native = undefined;
+	await recovery.emit("turn_start", { type: "turn_start", turnIndex: 2 });
+	await recovery.emit("turn_start", { type: "turn_start", turnIndex: 3 });
+	check(
+		"a native after-write throw is deduplicated on later scans",
+		nativeAfterThrow === 2 && nativeUsage(recovery).length === 2 && usageJournals(recovery).length === 2,
+	);
+	recovery.usageFailures.journal = "before";
+	await recovery.submitUser("journal before failure");
+	await flushAsync();
+	check(
+		"a journal before-write failure creates neither journal nor native entry",
+		nativeUsage(recovery).length === 2 && usageJournals(recovery).length === 2,
+	);
+	recovery.usageFailures.journal = undefined;
+	await recovery.emit("turn_start", { type: "turn_start", turnIndex: 4 });
+	check(
+		"a journal before-write failure is retryable while live",
+		nativeUsage(recovery).length === 3 && usageJournals(recovery).length === 3,
+	);
+	recovery.usageFailures.journal = "after";
+	await recovery.submitUser("journal after failure");
+	await flushAsync();
+	check(
+		"a journal after-write throw persists the journal but does not append native usage",
+		nativeUsage(recovery).length === 3 && usageJournals(recovery).length === 4,
+	);
+	recovery.usageFailures.journal = undefined;
+	await recovery.emit("turn_start", { type: "turn_start", turnIndex: 5 });
+	await recovery.emit("turn_start", { type: "turn_start", turnIndex: 6 });
+	check(
+		"a persisted journal recovers after an after-write throw without duplication",
+		nativeUsage(recovery).length === 4 &&
+			usageJournals(recovery).length === 4 &&
+			recovery.promptWidgetText?.includes("Summary: journal after failure") === true,
+	);
+
+	for (const committed of [false, true]) {
+		const navigationRetry = createHarness({
+			config: { provider: "test", model: "tiny" },
+			sessionName: "Existing topic",
+			generatePromptSummary: async (_model, _ctx, input) => ({ promptSummary: input.latestPrompt, usage: topicUsage }),
+		});
+		await navigationRetry.emit("session_start", { type: "session_start", reason: "startup" });
+		navigationRetry.usageFailures.native = "before";
+		await navigationRetry.submitUser("persisted old retry");
+		await flushAsync();
+		navigationRetry.usageFailures.journal = "before";
+		await navigationRetry.submitUser("unjournaled old retry");
+		await flushAsync();
+		const fencedSetup = nativeUsage(navigationRetry).length === 0 && usageJournals(navigationRetry).length === 1;
+		await navigationRetry.emit("session_before_tree", { type: "session_before_tree" });
+		navigationRetry.usageFailures.native = undefined;
+		navigationRetry.usageFailures.journal = undefined;
+		if (committed) {
+			navigationRetry.replaceEntries([]);
+			await navigationRetry.emit("session_tree", { type: "session_tree" });
+		} else {
+			await navigationRetry.emit("turn_start", { type: "turn_start", turnIndex: 1 });
+		}
+		const records = nativeUsage(navigationRetry);
+		const journals = usageJournals(navigationRetry);
+		check(
+			`${committed ? "committed navigation" : "a veto fresh turn"} replays only persisted journals and drops unjournaled old retries`,
+			fencedSetup &&
+				records.length === 1 &&
+				journals.length === 1 &&
+				records[0]?.note === sessionTopicUsageNote(journals[0]?.id),
+		);
+	}
+
+	const restoreIdA = "123e4567-e89a-42d3-a456-426614174000";
+	const restoreIdB = "123e4567-e89a-42d3-a456-426614174001";
+	const restoreRecordA = {
+		id: restoreIdA,
+		provider: "restore-provider",
+		model: "restore-model",
+		usage: optionalUsage,
+	};
+	const hiddenJournalA = {
+		type: "custom",
+		id: "hidden-journal-a",
+		parentId: null,
+		timestamp: new Date().toISOString(),
+		customType: SESSION_TOPIC_USAGE_ENTRY,
+		data: pendingSessionTopicUsage(restoreRecordA),
+	} as SessionEntry;
+	const hiddenJournalB = {
+		type: "custom",
+		id: "hidden-journal-b",
+		parentId: null,
+		timestamp: new Date().toISOString(),
+		customType: SESSION_TOPIC_USAGE_ENTRY,
+		data: pendingSessionTopicUsage({ id: restoreIdB, provider: "other", model: "other-model", usage: topicUsage }),
+	} as SessionEntry;
+	const hiddenNativeB = {
+		type: "usage",
+		id: "hidden-native-b",
+		parentId: null,
+		timestamp: new Date().toISOString(),
+		kind: SESSION_TOPIC_USAGE_KIND,
+		provider: "other",
+		model: "other-model",
+		usage: topicUsage,
+		note: sessionTopicUsageNote(restoreIdB),
+	} as SessionEntry;
+	const branchRestore = createHarness({ entries: [], sessionName: "Existing topic" });
+	branchRestore.sessionEntries.push(hiddenJournalA, hiddenJournalB, hiddenNativeB);
+	await branchRestore.emit("session_start", { type: "session_start", reason: "resume" });
+	const restoredNative = nativeUsage(branchRestore);
+	const activeRestoredNotes = branchRestore.entries.flatMap((entry) => entry.type === "usage" ? [entry.note] : []);
+	check(
+		"restore scans other branches, replays missing native entries, and dedupes existing native notes",
+		restoredNative.length === 2 &&
+			activeRestoredNotes.length === 1 &&
+			activeRestoredNotes[0] === sessionTopicUsageNote(restoreIdA) &&
+			restoredNative.filter((record) => record.note === sessionTopicUsageNote(restoreIdB)).length === 1,
+	);
+	check(
+		"restored usage retains optional fields and its original identity",
+		JSON.stringify(restoredNative.find((record) => record.note === sessionTopicUsageNote(restoreIdA))?.usage) ===
+			JSON.stringify(optionalUsage),
+	);
+	const reloadedRestore = createHarness({
+		entries: branchRestore.sessionEntries.map((entry) => structuredClone(entry)) as SessionEntry[],
+		sessionName: "Existing topic",
+	});
+	await reloadedRestore.emit("session_start", { type: "session_start", reason: "reload" });
+	check(
+		"reloading a recovered session does not append duplicates",
+		nativeUsage(reloadedRestore).length === 2 && usageJournals(reloadedRestore).length === 2,
+	);
+
+	const shutdownFlush = createHarness({
+		config: { provider: "test", model: "tiny" },
+		sessionName: "Existing topic",
+		generatePromptSummary: async (_model, _ctx, input) => ({ promptSummary: input.latestPrompt, usage: topicUsage }),
+	});
+	await shutdownFlush.emit("session_start", { type: "session_start", reason: "startup" });
+	shutdownFlush.usageFailures.native = "before";
+	await shutdownFlush.submitUser("journaled before shutdown");
+	await flushAsync();
+	shutdownFlush.usageFailures.journal = "before";
+	await shutdownFlush.submitUser("unjournaled before shutdown");
+	await flushAsync();
+	shutdownFlush.usageFailures.native = undefined;
+	shutdownFlush.usageFailures.journal = undefined;
+	await shutdownFlush.emit("session_shutdown", { type: "session_shutdown" });
+	await shutdownFlush.emit("turn_start", { type: "turn_start", turnIndex: 2 });
+	check(
+		"shutdown flushes persisted journals but cannot create or replay unjournaled writes",
+		nativeUsage(shutdownFlush).length === 1 &&
+			usageJournals(shutdownFlush).length === 1 &&
+			nativeUsage(shutdownFlush)[0]?.note === sessionTopicUsageNote(usageJournals(shutdownFlush)[0]?.id),
 	);
 
 	if (failures > 0) {

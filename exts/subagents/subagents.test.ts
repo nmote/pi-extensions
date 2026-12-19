@@ -194,6 +194,7 @@ try {
 				sessionManager: {
 					getBranch: () => entries.slice(), getEntries: () => entries.slice(),
 					getSessionId: () => "test", getSessionFile: () => undefined,
+				getLeafId: () => entries.at(-1)?.id ?? null,
 				},
 			} as ExtensionContext;
 			await handlers.get("session_start")?.({ reason: "startup" }, sessionCtx);

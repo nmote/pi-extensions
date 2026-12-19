@@ -7,11 +7,13 @@ import { evaluateSafetyHybrid } from "../auto-approve/hybrid-evaluator.ts";
 import { realPathOf } from "../auto-approve/realpath.ts";
 import { buildMatchInput, evaluatorInstructions, matchesAny, matchesAnyDeny, matchingInstructions } from "../auto-approve/rules.ts";
 import { requestGuidance } from "../shared/approval-guidance.ts";
+import type { UsageReporter } from "../shared/background-usage.ts";
 import { ensureSmallModel } from "../shared/small-model.ts";
 import { normalizeVibeCall, type VibeCallVerdict } from "./vibe.ts";
 
 export async function evaluateVibeCall(
 	pi: ExtensionAPI, ctx: ExtensionContext, tool: string, rawInput: Record<string, unknown>, cwd: string,
+	reportUsage?: UsageReporter,
 ): Promise<VibeCallVerdict> {
 	ctx.signal?.throwIfAborted();
 	const config = loadConfig();
@@ -32,7 +34,7 @@ export async function evaluateVibeCall(
 		homeDir: homedir(),
 		realPath: realPathOf,
 	});
-	const evalContext = { cwd, signal: ctx.signal, modelRegistry: ctx.modelRegistry };
+	const evalContext = { cwd, signal: ctx.signal, modelRegistry: ctx.modelRegistry, reportUsage };
 	let result;
 	if (config.evaluator.backend === "jev") {
 		const { provider, model: id } = config.evaluator.jev;

@@ -13,9 +13,11 @@
 
 import type { ClassifierApi, ClassifierModel, JsonObject, JsonValue, Usage } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { reportUsageSafely, type UsageReporter } from "../shared/background-usage.ts";
 import type { EvaluatorConfig } from "./config.ts";
 import type { ApprovalGuidance } from "../shared/approval-guidance.ts";
 import type { EvaluationAttempt, EvaluationResult } from "./evaluator.ts";
+import { priceJevUsage } from "./jev-pricing.ts";
 import { ALLOW_GUIDANCE, CAUTION_GUIDANCE, COMPOUND_GUIDANCE, REVIEW_GUIDANCE, SCOPE_GUIDANCE, SESSION_GUIDANCE } from "./evaluator-policy.ts";
 
 /**
@@ -44,6 +46,7 @@ export interface JevEvaluatorContext {
 	cwd: string;
 	signal?: AbortSignal;
 	modelRegistry: Pick<ModelRegistry, "classify">;
+	reportUsage?: UsageReporter;
 }
 
 /** Tool input is unknown data; classify() requires JSON-compatible state. */
@@ -94,11 +97,28 @@ export async function evaluateSafetyJev(
 			matchedInstructions: [...instructions],
 		};
 		if (guidance?.text) state.sessionGuidance = guidance.text;
+		const requestStart = Date.now();
 		const result = await ctx.modelRegistry.classify(model, { state, questions: JEV_QUESTIONS }, { signal: controller.signal });
 
+		let usage: Usage | null = null;
+		if (result.usage) {
+			// Deep-copy cost so the estimate never mutates the response usage.
+			const normalized = normalizeUsage(result.usage);
+			const priced = priceJevUsage(model, result.model, { ...normalized, cost: { ...normalized.cost } }, requestStart);
+			usage = priced.usage;
+			// Report before abort and verdict handling so failed and discarded
+			// classifications still count once.
+			reportUsageSafely(ctx.reportUsage, {
+				kind: "auto-approve",
+				provider: result.provider,
+				model: result.model,
+				usage,
+				note: priced.estimateLabel ? `auto-approve jev classifier; ${priced.estimateLabel}` : "auto-approve jev classifier",
+			});
+		}
 		attempt = {
 			stopReason: result.stopReason,
-			usage: result.usage ? normalizeUsage(result.usage) : null,
+			usage,
 			responseModel: result.model ?? null,
 			providerThinkingLevel: null,
 		};

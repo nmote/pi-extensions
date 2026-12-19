@@ -29,6 +29,7 @@
  */
 
 import { AUTO_APPROVE_STATUS_KEY, AUTO_APPROVE_EVAL_STATUS_KEY } from "../shared/footer-status.ts";
+import { createBestEffortUsageReporter, UsageLifecycle } from "../shared/background-usage.ts";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -180,6 +181,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 	let sessionId: string | undefined;
 	let branchGeneration = 0;
 	let lastUsedPreset: string | undefined;
+	const usageLifecycle = new UsageLifecycle();
 
 	function restoreGuidance(ctx: ExtensionContext, moved = false): void {
 		const entry = ctx.sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === GUIDANCE_ENTRY).at(-1);
@@ -483,19 +485,23 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 				ctx.ui.notify("Auto-approve: Jev requires an authenticated chat model; configure /small-model", "warning");
 				return undefined;
 			}
-			const result = await evaluateSafetyHybrid(classifier, chat, ctx, toolName, rawInput, config.evaluator, instructions, policy);
+			const reportUsage = createBestEffortUsageReporter(pi, ctx, usageLifecycle);
+			const evaluatorCtx = { cwd: ctx.cwd, signal: ctx.signal, modelRegistry: ctx.modelRegistry, reportUsage };
+			const result = await evaluateSafetyHybrid(classifier, chat, evaluatorCtx, toolName, rawInput, config.evaluator, instructions, policy);
 			if (result.routing?.fallbackUsed) record("jevChatFallbacks", ctx);
 			return {
 				model: result.routing?.fallbackUsed ? chat : { provider: classifier.provider, id: classifier.id },
 				result: result.routing?.fallbackUsed ? result
-					: await explainJevDenial(result, ctx, toolName, rawInput, config.evaluator, instructions, policy),
+					: await explainJevDenial(result, ctx, toolName, rawInput, config.evaluator, instructions, policy, reportUsage),
 			};
 		}
 		const model = await ensureSmallModel(ctx);
 		if (!model) return undefined;
+		const reportUsage = createBestEffortUsageReporter(pi, ctx, usageLifecycle);
 		return {
 			model: { provider: model.provider, id: model.id },
-			result: await evaluateSafety(model, ctx, toolName, rawInput, config.evaluator, instructions, policy),
+			result: await evaluateSafety(model, { cwd: ctx.cwd, signal: ctx.signal, modelRegistry: ctx.modelRegistry, reportUsage },
+				toolName, rawInput, config.evaluator, instructions, policy),
 		};
 	}
 
@@ -1090,7 +1096,22 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		},
 	});
 
+	// Fence background usage synchronously at navigation start, before any await.
+	pi.on("session_before_tree", (_event, ctx) => {
+		usageLifecycle.startNavigation(ctx.sessionManager.getLeafId());
+	});
+	pi.on("session_before_switch", (_event, ctx) => {
+		usageLifecycle.startNavigation(ctx.sessionManager.getLeafId());
+	});
+	pi.on("session_before_fork", (_event, ctx) => {
+		usageLifecycle.startNavigation(ctx.sessionManager.getLeafId());
+	});
+	pi.on("turn_start", (_event, ctx) => {
+		usageLifecycle.startTurn(ctx.sessionManager);
+	});
+
 	pi.on("session_shutdown", () => {
+		usageLifecycle.shutdown();
 		branchGeneration++;
 		sessionId = undefined;
 		resetApprovals();
@@ -1098,6 +1119,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
+		usageLifecycle.completeNavigation();
 		branchGeneration++;
 		resetApprovals();
 		restoreGuidance(ctx, true);
@@ -1107,6 +1129,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		usageLifecycle.startSession();
 		branchGeneration++;
 		sessionId = ctx.sessionManager.getSessionId();
 		resetApprovals();

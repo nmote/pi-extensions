@@ -14,6 +14,7 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
+import { reportUsageSafely, type UsageReporter } from "../shared/background-usage.ts";
 import type { EvaluatorConfig } from "./config.ts";
 import type { ApprovalGuidance } from "../shared/approval-guidance.ts";
 import { ALLOW_GUIDANCE, CAUTION_GUIDANCE, COMPOUND_GUIDANCE, REVIEW_GUIDANCE, SCOPE_GUIDANCE, SESSION_GUIDANCE } from "./evaluator-policy.ts";
@@ -32,6 +33,7 @@ export interface EvaluatorContext {
 	cwd: string;
 	signal?: AbortSignal;
 	modelRegistry: Pick<ExtensionContext["modelRegistry"], "streamSimple">;
+	reportUsage?: UsageReporter;
 }
 
 export interface EvaluationResult {
@@ -167,6 +169,18 @@ export async function evaluateSafety(
 				},
 			)
 			.result();
+
+		// Report settled usage before abort and verdict handling so failed,
+		// canceled, and discarded responses still count once.
+		if (response.usage) {
+			reportUsageSafely(ctx.reportUsage, {
+				kind: "auto-approve",
+				provider: response.provider,
+				model: response.responseModel ?? response.model,
+				usage: response.usage,
+				note: "auto-approve chat evaluator",
+			});
+		}
 
 		attempt = {
 			stopReason: response.stopReason,

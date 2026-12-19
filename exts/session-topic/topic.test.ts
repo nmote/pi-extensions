@@ -15,7 +15,6 @@ import {
 	promptSummaryFallback,
 	type TopicInput,
 } from "./topic.ts";
-import { addUsage, addUsageCost, isUsage } from "./usage.ts";
 
 let failures = 0;
 function check(name: string, condition: boolean): void {
@@ -244,6 +243,9 @@ async function main(): Promise<void> {
 											},
 							},
 						],
+						provider: "response-provider",
+						model: "requested-alias",
+						responseModel: "concrete-response",
 						usage: usage(10, 4, 0.01),
 					}),
 				};
@@ -285,7 +287,11 @@ async function main(): Promise<void> {
 		"model call receives completed work",
 		JSON.stringify(sentPayload.workSinceLastSummary) === JSON.stringify(topicInput.completedWork),
 	);
-	check("topic model usage is returned", result.usage.cost.total === 0.01);
+	check("topic model usage is returned", result.usage?.cost.total === 0.01);
+	check(
+		"response attribution prefers the concrete response model",
+		result.usageReported === true && result.provider === "response-provider" && result.model === "concrete-response",
+	);
 	check("metadata requests allow 20 seconds for transient latency", METADATA_TIMEOUT_MS === 20_000);
 
 	const textFallbackContext = {
@@ -297,6 +303,8 @@ async function main(): Promise<void> {
 						type: "text",
 						text: '{"topic":"Keep text metadata fallback","workSummary":"Summarized work without a tool call."}',
 					}],
+					provider: "text-provider",
+					model: "text-alias",
 					usage: usage(10, 4, 0.01),
 				}),
 			}),
@@ -308,6 +316,10 @@ async function main(): Promise<void> {
 		textFallback.topic === "Keep text metadata fallback" &&
 			textFallback.workSummary === "Summarized work without a tool call." &&
 			!textFallback.failure,
+	);
+	check(
+		"response model is the attribution fallback when no concrete model is exposed",
+		textFallback.provider === "text-provider" && textFallback.model === "text-alias" && textFallback.usageReported === true,
 	);
 
 	let invalidToolCalls = 0;
@@ -367,7 +379,11 @@ async function main(): Promise<void> {
 		providerFailure.failure?.kind === "provider" &&
 			providerFailure.failure.stopReason === "error" &&
 			providerFailure.failure.errorMessage === "backend unavailable" &&
-			providerFailure.usage.cost.total === 0.01,
+			providerFailure.usage?.cost.total === 0.01,
+	);
+	check(
+		"a response without attribution uses the selected model but retains reported usage",
+		providerFailure.usageReported === true && providerFailure.provider === "test" && providerFailure.model === "tiny",
 	);
 
 	const rejectedProviderContext = {
@@ -387,6 +403,45 @@ async function main(): Promise<void> {
 			rejectedProvider.failure.stopReason === "error" &&
 			rejectedProvider.failure.errorMessage === "socket closed",
 	);
+	check(
+		"rejected requests do not fabricate reported zero usage",
+		rejectedProvider.usage === undefined &&
+			rejectedProvider.usageReported === false &&
+			rejectedProvider.provider === "test" &&
+			rejectedProvider.model === "tiny",
+	);
+
+	const noUsageContext = {
+		modelRegistry: {
+			streamSimple: () => ({
+				result: async () => ({
+					stopReason: "toolUse",
+					content: [{
+						type: "toolCall",
+						id: "no-usage",
+						name: "set_metadata",
+						arguments: { promptSummary: "Metadata without provider usage" },
+					}],
+					provider: "no-usage-provider",
+					model: "no-usage-alias",
+				}),
+			}),
+		},
+	} as unknown as ExtensionContext;
+	const noUsage = await generatePromptSummary(
+		model,
+		noUsageContext,
+		{ latestPrompt: "Distinguish missing usage" },
+		new AbortController().signal,
+	);
+	check(
+		"a response without a usage object remains distinguishable from reported zero",
+		noUsage.promptSummary === "Metadata without provider usage" &&
+			noUsage.usage === undefined &&
+			noUsage.usageReported === false &&
+			noUsage.provider === "no-usage-provider" &&
+			noUsage.model === "no-usage-alias",
+	);
 
 	const parseFailureContext = {
 		modelRegistry: {
@@ -405,7 +460,7 @@ async function main(): Promise<void> {
 		parseFailure.failure?.kind === "parse" &&
 			parseFailure.failure.stopReason === "stop" &&
 			parseFailure.failure.detail === "response was not a JSON object" &&
-			parseFailure.usage.cost.total === 0.01,
+			parseFailure.usage?.cost.total === 0.01,
 	);
 
 	const truncatedContext = {
@@ -424,7 +479,7 @@ async function main(): Promise<void> {
 		"truncated responses are reported distinctly",
 		truncated.failure?.kind === "truncated" &&
 			truncated.failure.stopReason === "length" &&
-			truncated.usage.cost.total === 0.01,
+			truncated.usage?.cost.total === 0.01,
 	);
 
 	let timeoutSignal: AbortSignal | undefined;
@@ -465,7 +520,7 @@ async function main(): Promise<void> {
 			timeoutFailure.failure.timeoutMs === 5 &&
 			timeoutFailure.failure.stopReason === "aborted" &&
 			timeoutFailure.failure.errorMessage === "request aborted" &&
-			timeoutFailure.usage.cost.total === 0.01,
+			timeoutFailure.usage?.cost.total === 0.01,
 	);
 
 	const emptySummaryContext = {
@@ -551,7 +606,7 @@ async function main(): Promise<void> {
 		new AbortController().signal,
 	);
 	check("metadata calls use the lowest level when reasoning cannot be disabled", options?.reasoning === "low");
-	check("prompt-summary usage is returned", summary.usage.cost.total === 0.01);
+	check("prompt-summary usage is returned", summary.usage?.cost.total === 0.01);
 
 	let providerSignal: AbortSignal | undefined;
 	let resolveProvider: ((response: object) => void) | undefined;
@@ -573,15 +628,23 @@ async function main(): Promise<void> {
 	for (let index = 0; index < 10 && !resolveProvider; index++) await Promise.resolve();
 	callerController.abort();
 	check("caller cancellation immediately reaches the provider request", providerSignal?.aborted === true);
-	resolveProvider?.({ stopReason: "aborted", content: [], usage: usage(0, 0, 0) });
+	resolveProvider?.({
+		stopReason: "aborted",
+		content: [],
+		provider: "cancel-provider",
+		model: "cancel-alias",
+		responseModel: "cancel-concrete",
+		usage: usage(0, 0, 0),
+	});
 	const cancelledResult = await cancelled;
 	check("caller cancellation is not reported as a metadata failure", cancelledResult.failure === undefined);
-
-	const combined = addUsage(usage(10, 2, 0.01), usage(5, 3, 0.02));
-	check("usage totals include topic calls", combined.totalTokens === 20 && combined.cost.total === 0.03);
-	const costOnly = addUsageCost(usage(10, 2, 0.01), usage(5, 3, 0.02));
-	check("cost accounting does not inflate context tokens", costOnly.totalTokens === 12 && costOnly.cost.total === 0.03);
-	check("validates persisted usage", isUsage(usage(1, 1, 0.01)) && !isUsage({ totalTokens: 2 }));
+	check(
+		"cancelled responses retain reported zero usage and response attribution",
+		cancelledResult.usage?.totalTokens === 0 &&
+			cancelledResult.usageReported === true &&
+			cancelledResult.provider === "cancel-provider" &&
+			cancelledResult.model === "cancel-concrete",
+	);
 
 	if (failures > 0) {
 		console.error(`\n${failures} check(s) failed`);

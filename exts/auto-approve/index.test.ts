@@ -110,6 +110,7 @@ async function main(): Promise<void> {
 		const tools = new Map<string, any>();
 		const commands = new Map<string, any>();
 		const entries: Array<{ customType: string; data: unknown }> = [];
+		const usageRecords: Array<{ kind: string; provider: string; model: string; usage: unknown; note?: string }> = [];
 		const notices: string[] = [];
 		const statuses: Array<{ key: string; value: string | undefined }> = [];
 		let selection: string | undefined = "Approve once";
@@ -132,6 +133,7 @@ async function main(): Promise<void> {
 				handlers.set(name, [...(handlers.get(name) ?? []), handler]);
 			},
 			appendEntry(customType: string, data: unknown) { entries.push({ customType, data }); },
+			appendUsage(record: { kind: string; provider: string; model: string; usage: unknown; note?: string }) { usageRecords.push(record); },
 			getFlag() { return undefined; },
 			getAllTools() { return [{ name: "bash" }, { name: "web_fetch" }]; },
 		};
@@ -210,8 +212,11 @@ async function main(): Promise<void> {
 		const evaluatorRequests: Array<{ systemPrompt: string; messages: Array<{ content: Array<{ text: string }> }> }> = [];
 		const evaluatorEfforts: string[] = [];
 		let resumedEntries: Array<{ type: string; customType: string; data: unknown }> | undefined;
-		const allowResponse = { stopReason: "stop", content: [{ type: "text", text: '{"decision":"allow","reason":"ok"}' }] };
-		let evaluatorResponse: { stopReason: string; content: unknown[] } = allowResponse;
+		const allowUsage = { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 110,
+			cost: { input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 } };
+		const allowResponse = { stopReason: "stop", content: [{ type: "text", text: '{"decision":"allow","reason":"ok"}' }],
+			provider: "test", model: "small", responseModel: "small-physical", usage: allowUsage };
+		let evaluatorResponse: { stopReason: string; content: unknown[]; provider?: string; model?: string; responseModel?: string; usage?: unknown } = allowResponse;
 		let onEvaluate: (() => void) | undefined;
 		const ctx = {
 			cwd: "/workspace",
@@ -965,6 +970,125 @@ async function main(): Promise<void> {
 		check("legacy stats preserve counters and default fallbacks to zero",
 			notices.at(-1)?.includes(`evaluator allows: ${legacyStats.evaluatorAllows}`) === true &&
 			notices.at(-1)?.includes("Jev chat fallbacks: 0") === true);
+
+		// Background usage reporting through the tool_call gate.
+		writeFileSync(smallModelFile, JSON.stringify({ provider: "test", model: "small" }));
+		writeFileSync(configFile, JSON.stringify({ defaultMode: "auto",
+			evaluator: { backend: "chat", memoize: true, reasoningEffort: "low", timeoutMs: 1000 } }));
+		resumedEntries = [];
+		evaluatorResponse = allowResponse;
+		onEvaluate = undefined;
+		usageRecords.length = 0;
+		await handlers.get("session_start")?.[0]?.({}, ctx);
+
+		const usageCall = { toolName: "bash", input: { command: "usage-miss" } };
+		check("a real evaluation reports usage once with response attribution",
+			(await gate(usageCall, ctx)) === undefined && usageRecords.length === 1 &&
+			usageRecords[0]?.kind === "auto-approve" && usageRecords[0]?.provider === "test" &&
+			usageRecords[0]?.model === "small-physical" && usageRecords[0]?.usage === allowUsage &&
+			usageRecords[0]?.note === "auto-approve chat evaluator");
+		check("a verdict-cache hit reports nothing",
+			(await gate(usageCall, ctx)) === undefined && usageRecords.length === 1);
+
+		resumedEntries = entries
+			.filter((entry) => entry.customType === "auto-approve-evaluation")
+			.map((entry) => ({ type: "custom", ...entry }));
+		await handlers.get("session_start")?.[0]?.({}, ctx);
+		check("a restored verdict-cache hit reports nothing",
+			(await gate(usageCall, ctx)) === undefined && usageRecords.length === 1);
+		resumedEntries = undefined;
+
+		await commands.get("auto").handler("test usage-probe", ctx);
+		check("`/auto test` reports usage",
+			usageRecords.length === 2 && (notices.at(-1) ?? "").startsWith("Evaluator verdict (bash): ALLOW"));
+
+		writeFileSync(configFile, JSON.stringify({ defaultMode: "auto",
+			evaluator: { backend: "chat", memoize: false, reasoningEffort: "low", timeoutMs: 1000 } }));
+		resumedEntries = [];
+		await handlers.get("session_start")?.[0]?.({}, ctx);
+		const beforeUncached = usageRecords.length;
+		await gate(usageCall, ctx);
+		await gate(usageCall, ctx);
+		check("memoization-disabled calls each report usage", usageRecords.length === beforeUncached + 2);
+
+		writeFileSync(configFile, JSON.stringify({ defaultMode: "auto",
+			evaluator: { backend: "chat", memoize: true, reasoningEffort: "low", timeoutMs: 1000 } }));
+		resumedEntries = [];
+		await handlers.get("session_start")?.[0]?.({}, ctx);
+		const beforeDiscard = usageRecords.length;
+		const originalStreamSimple = ctx.modelRegistry.streamSimple;
+		let deferFirst = true;
+		let markStarted: () => void = () => {};
+		let resolveDeferred: (value: unknown) => void = () => {};
+		ctx.modelRegistry.streamSimple = ((...args: Parameters<typeof originalStreamSimple>) => {
+			const stream = originalStreamSimple(...args);
+			if (!deferFirst) return stream;
+			deferFirst = false;
+			return { result: () => new Promise((resolve) => {
+				resolveDeferred = resolve;
+				markStarted();
+			}) };
+		}) as unknown as typeof originalStreamSimple;
+		const started = new Promise<void>((resolve) => { markStarted = resolve; });
+		const pending = gate({ toolName: "bash", input: { command: "usage-discard" } }, ctx);
+		await started;
+		let guidanceSet: Promise<unknown> | undefined;
+		pi.events.emit(APPROVAL_GUIDANCE_CHANNEL, {
+			request: { action: "set", text: "allow usage commands", expectedRevision: 0 },
+			ctx,
+			respond: (value: Promise<unknown>) => { guidanceSet = value; },
+		});
+		if (!guidanceSet) throw new Error("guidance set was not captured");
+		await guidanceSet;
+		resolveDeferred(evaluatorResponse);
+		const retried = await pending;
+		ctx.modelRegistry.streamSimple = originalStreamSimple;
+		check("discarded and retried attempts each report usage",
+			retried === undefined && usageRecords.length === beforeDiscard + 2);
+
+		resumedEntries = [];
+		await handlers.get("session_start")?.[0]?.({}, ctx);
+		const beforeFence = usageRecords.length;
+		let fenceStarted: () => void = () => {};
+		let resolveFenced: (value: unknown) => void = () => {};
+		ctx.modelRegistry.streamSimple = (() => ({
+			result: () => new Promise((resolve) => {
+				resolveFenced = resolve;
+				fenceStarted();
+			}),
+		})) as unknown as typeof originalStreamSimple;
+		const fenceStartedPromise = new Promise<void>((resolve) => { fenceStarted = resolve; });
+		const fenced = gate({ toolName: "bash", input: { command: "usage-fenced" } }, ctx);
+		await fenceStartedPromise;
+		await handlers.get("session_before_tree")?.[0]?.({}, ctx);
+		resolveFenced(evaluatorResponse);
+		await fenced;
+		ctx.modelRegistry.streamSimple = originalStreamSimple;
+		check("navigation start fences in-flight evaluator usage", usageRecords.length === beforeFence);
+		await handlers.get("session_tree")?.[0]?.({}, ctx);
+		await gate({ toolName: "bash", input: { command: "usage-after-tree" } }, ctx);
+		check("committed navigation opens a new usage generation", usageRecords.length === beforeFence + 1);
+
+		const beforeVeto = usageRecords.length;
+		let vetoStarted: () => void = () => {};
+		let resolveVeto: (value: unknown) => void = () => {};
+		ctx.modelRegistry.streamSimple = (() => ({
+			result: () => new Promise((resolve) => {
+				resolveVeto = resolve;
+				vetoStarted();
+			}),
+		})) as unknown as typeof originalStreamSimple;
+		const vetoStartedPromise = new Promise<void>((resolve) => { vetoStarted = resolve; });
+		const vetoed = gate({ toolName: "bash", input: { command: "usage-veto" } }, ctx);
+		await vetoStartedPromise;
+		await handlers.get("session_before_tree")?.[0]?.({}, ctx);
+		await handlers.get("turn_start")?.[0]?.({}, ctx);
+		resolveVeto(evaluatorResponse);
+		await vetoed;
+		ctx.modelRegistry.streamSimple = originalStreamSimple;
+		check("veto recovery keeps old evaluator usage fenced", usageRecords.length === beforeVeto);
+		await gate({ toolName: "bash", input: { command: "usage-after-veto" } }, ctx);
+		check("fresh turn after veto opens a new usage generation", usageRecords.length === beforeVeto + 1);
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

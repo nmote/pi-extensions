@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
+import type { Model } from "@earendil-works/pi-ai";
+import { UsageLifecycle } from "../shared/background-usage.ts";
 import { SESSION_TOPIC_STATUS_KEY } from "../shared/footer-status.ts";
-import type { Model, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { referencedItems, type ItemReference } from "../backlog/store.ts";
@@ -22,7 +24,14 @@ import {
 	type TopicInput,
 	type TopicResult,
 } from "./topic.ts";
-import { addUsage, addUsageCost, isUsage } from "./usage.ts";
+import {
+	SESSION_TOPIC_USAGE_ENTRY,
+	SESSION_TOPIC_USAGE_KIND,
+	pendingSessionTopicUsage,
+	restoreSessionTopicUsage,
+	sessionTopicUsageNote,
+	type PendingSessionTopicUsage,
+} from "./usage.ts";
 
 const STATE_ENTRY = "session-topic-state";
 const WARNING_ENTRY = "session-topic-warning";
@@ -35,7 +44,6 @@ interface TopicState {
 	latestPromptId?: string;
 	workSummary?: string;
 	lastCompletedEntryId?: string;
-	pendingUsage?: Usage;
 }
 
 interface PersistedTopicState extends Partial<TopicState> {
@@ -128,7 +136,6 @@ function stateFrom(value: unknown): TopicState | undefined {
 		latestPromptId: optionalString(state.latestPromptId) ?? optionalString(state.lastProcessedUserId),
 		workSummary: optionalString(state.workSummary),
 		lastCompletedEntryId: optionalString(state.lastCompletedEntryId),
-		pendingUsage: isUsage(state.pendingUsage) ? state.pendingUsage : undefined,
 	};
 }
 
@@ -281,7 +288,6 @@ export function registerSessionTopic(
 	let promptAbort: AbortController | undefined;
 	let workSummary: string | undefined;
 	let lastCompletedEntryId: string | undefined;
-	let pendingUsage: Usage | undefined;
 	let refreshRequested = false;
 	let nameRevision = 0;
 	const internalNameEvents = new Set<string>();
@@ -293,7 +299,11 @@ export function registerSessionTopic(
 	let completedGeneration = 0;
 	let completedAbort: AbortController | undefined;
 	let pendingCompletionEntryId: string | undefined;
-	let persistAfterTurn = false;
+	const usageLifecycle = new UsageLifecycle();
+	const pendingUsageWrites = new Map<string, PendingSessionTopicUsage>();
+	let flushingUsage = false;
+	let usageFlushAgain = false;
+	let usageFlushJournaledOnly = false;
 
 	function setSessionName(name: string | undefined): void {
 		const normalized = name?.trim() || undefined;
@@ -320,7 +330,6 @@ export function registerSessionTopic(
 			latestPromptId,
 			workSummary,
 			lastCompletedEntryId,
-			pendingUsage,
 		});
 	}
 
@@ -366,16 +375,130 @@ export function registerSessionTopic(
 		generatedTopic = restored?.generatedTopic;
 		workSummary = restored?.workSummary;
 		lastCompletedEntryId = restored?.lastCompletedEntryId;
-		pendingUsage = restored?.pendingUsage;
 		autoEnabled = restored?.auto ?? !branchName.name;
 		if (nameIsKnown) setSessionName(targetName);
 		restorePromptSummary(branch, restored);
 		updatePromptWidget(ctx);
 	}
 
-	function addPendingUsage(usage: Usage): void {
-		if (usage.totalTokens <= 0 && usage.cost.total <= 0) return;
-		pendingUsage = pendingUsage ? addUsage(pendingUsage, usage) : usage;
+	function warnUsage(ctx: ExtensionContext, action: string, error: unknown): void {
+		const message = `session-topic: could not ${action}: ${error instanceof Error ? error.message : String(error)}`;
+		try {
+			ctx.ui.notify(message, "warning");
+		} catch {}
+	}
+
+	function scanUsageWrites(ctx: ExtensionContext) {
+		const native = new Set<string>();
+		const journaled = new Map<string, PendingSessionTopicUsage>();
+		for (const entry of ctx.sessionManager.getEntries()) {
+			if (entry.type === "usage" && entry.kind === SESSION_TOPIC_USAGE_KIND && entry.note) {
+				native.add(entry.note);
+			}
+			if (entry.type !== "custom" || entry.customType !== SESSION_TOPIC_USAGE_ENTRY) continue;
+			try {
+				const record = restoreSessionTopicUsage(entry.data);
+				if (!journaled.has(record.id)) journaled.set(record.id, record);
+			} catch {}
+		}
+		for (const [id] of pendingUsageWrites) {
+			if (native.has(sessionTopicUsageNote(id))) pendingUsageWrites.delete(id);
+		}
+		for (const [id, record] of journaled) {
+			if (!native.has(sessionTopicUsageNote(id)) && !pendingUsageWrites.has(id)) {
+				pendingUsageWrites.set(id, structuredClone(record));
+			}
+		}
+		return { native, journaled };
+	}
+
+	function flushUsagePass(ctx: ExtensionContext, journaledOnly: boolean): void {
+		let scan: ReturnType<typeof scanUsageWrites>;
+		try {
+			scan = scanUsageWrites(ctx);
+		} catch (error) {
+			warnUsage(ctx, "restore pending model usage", error);
+			return;
+		}
+		for (const [id, record] of [...pendingUsageWrites]) {
+			const note = sessionTopicUsageNote(id);
+			if (scan.native.has(note)) {
+				pendingUsageWrites.delete(id);
+				continue;
+			}
+			const isJournaled = scan.journaled.has(id);
+			if (!isJournaled) {
+				if (journaledOnly || !usageLifecycle.allows(usageLifecycle.capture())) continue;
+				try {
+					pi.appendEntry(SESSION_TOPIC_USAGE_ENTRY, pendingSessionTopicUsage(record));
+					scan.journaled.set(id, record);
+				} catch (error) {
+					warnUsage(ctx, "journal model usage", error);
+					continue;
+				}
+			}
+			if (!journaledOnly && !usageLifecycle.allows(usageLifecycle.capture())) continue;
+			try {
+				pi.appendUsage({
+					kind: SESSION_TOPIC_USAGE_KIND,
+					provider: record.provider,
+					model: record.model,
+					usage: structuredClone(record.usage),
+					note,
+				});
+				pendingUsageWrites.delete(id);
+				scan.native.add(note);
+			} catch (error) {
+				warnUsage(ctx, "record model usage", error);
+			}
+		}
+	}
+
+	function requestUsageFlush(ctx: ExtensionContext, journaledOnly = false): void {
+		if (flushingUsage) {
+			usageFlushAgain = true;
+			usageFlushJournaledOnly ||= journaledOnly;
+			return;
+		}
+		flushingUsage = true;
+		let onlyJournaled = journaledOnly;
+		try {
+			do {
+				usageFlushAgain = false;
+				usageFlushJournaledOnly = onlyJournaled;
+				try {
+					flushUsagePass(ctx, onlyJournaled);
+				} catch (error) {
+					warnUsage(ctx, "flush model usage", error);
+				}
+				onlyJournaled = usageFlushJournaledOnly;
+			} while (usageFlushAgain);
+		} finally {
+			flushingUsage = false;
+			usageFlushAgain = false;
+			usageFlushJournaledOnly = false;
+		}
+	}
+
+	function recordUsage(
+		ctx: ExtensionContext,
+		result: TopicResult | PromptSummaryResult,
+		selectedModel: Model<any>,
+		stamp: number,
+	): void {
+		if (!usageLifecycle.allows(stamp) || !result.usage || result.usageReported === false) return;
+		try {
+			const record = restoreSessionTopicUsage(pendingSessionTopicUsage({
+				id: randomUUID(),
+				provider: result.provider ?? selectedModel.provider,
+				model: result.model ?? selectedModel.id,
+				usage: result.usage,
+			}));
+			pendingUsageWrites.set(record.id, record);
+			requestUsageFlush(ctx);
+		} catch (error) {
+			warnUsage(ctx, "prepare model usage", error);
+		}
 	}
 
 	function ensureModel(ctx: ExtensionContext, signal: AbortSignal): Promise<Model<any> | undefined> {
@@ -439,12 +562,15 @@ export function registerSessionTopic(
 		activeTopicRequests.add(statusRequest);
 		request.ctx.ui.setStatus(SESSION_TOPIC_STATUS_KEY, request.ctx.ui.theme.fg("dim", "[summarizing…]"));
 		try {
-			return await dependencies.generateTopic(
+			const stamp = usageLifecycle.capture();
+			const result = await dependencies.generateTopic(
 				model,
 				request.ctx,
 				{ ...input, backlogItems: references },
 				request.signal,
 			);
+			recordUsage(request.ctx, result, model, stamp);
+			return result;
 		} catch (error) {
 			if (!request.signal.aborted) {
 				warn(request.ctx, `session-topic: topic generation failed: ${error}`);
@@ -469,12 +595,14 @@ export function registerSessionTopic(
 			if (!model || signal.aborted) return undefined;
 			const references = await backlogItems([prompt]);
 			if (signal.aborted) return undefined;
+			const stamp = usageLifecycle.capture();
 			const result = await dependencies.generatePromptSummary(
 				model,
 				ctx,
 				{ latestPrompt: prompt, backlogItems: references },
 				signal,
 			);
+			recordUsage(ctx, result, model, stamp);
 			if (result.failure && !signal.aborted) {
 				warn(ctx, metadataFailureMessage("request summary", result.failure), result.failure);
 			}
@@ -555,7 +683,6 @@ export function registerSessionTopic(
 				) {
 					return;
 				}
-				addPendingUsage(result.usage);
 				applyCompletedMetadata(
 					{
 						result,
@@ -591,7 +718,6 @@ export function registerSessionTopic(
 	function startPromptSummary(ctx: ExtensionContext, submitted: SubmittedPrompt, signal: AbortSignal): void {
 		void runPromptSummary(ctx, submitted.text, signal).then((result) => {
 			if (!result || signal.aborted) return;
-			addPendingUsage(result.usage);
 			if (result.promptSummary && latestPromptRevision === submitted.revision) {
 				latestPromptSummary = result.promptSummary;
 				syncLatestPromptEntry(ctx, submitted);
@@ -614,7 +740,6 @@ export function registerSessionTopic(
 			signal,
 		}).then((result) => {
 			if (!result || signal.aborted) return;
-			addPendingUsage(result.usage);
 			const canSetInitialTopic =
 				updateNameRevision === nameRevision &&
 				latestPromptRevision === submitted.revision &&
@@ -632,6 +757,8 @@ export function registerSessionTopic(
 	}
 
 	pi.on("session_start", (_event, ctx) => {
+		usageLifecycle.startSession();
+		pendingUsageWrites.clear();
 		sessionAbort.abort();
 		sessionAbort = new AbortController();
 		sessionRevision++;
@@ -647,12 +774,27 @@ export function registerSessionTopic(
 		modelDeclined = false;
 		refreshRequested = false;
 		nameRevision = 0;
-		persistAfterTurn = false;
 		ctx.ui.setStatus(SESSION_TOPIC_STATUS_KEY, undefined);
 		restoreState(ctx, false);
+		requestUsageFlush(ctx);
+	});
+
+	pi.on("session_before_tree", (_event, ctx) => {
+		usageLifecycle.startNavigation(ctx.sessionManager.getLeafId());
+		pendingUsageWrites.clear();
+	});
+	pi.on("session_before_switch", (_event, ctx) => {
+		usageLifecycle.startNavigation(ctx.sessionManager.getLeafId());
+		pendingUsageWrites.clear();
+	});
+	pi.on("session_before_fork", (_event, ctx) => {
+		usageLifecycle.startNavigation(ctx.sessionManager.getLeafId());
+		pendingUsageWrites.clear();
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
+		usageLifecycle.completeNavigation();
+		pendingUsageWrites.clear();
 		sessionAbort.abort();
 		sessionAbort = new AbortController();
 		sessionRevision++;
@@ -667,9 +809,14 @@ export function registerSessionTopic(
 		pendingModel = undefined;
 		modelDeclined = false;
 		refreshRequested = false;
-		persistAfterTurn = false;
 		ctx.ui.setStatus(SESSION_TOPIC_STATUS_KEY, undefined);
 		restoreState(ctx, true);
+		requestUsageFlush(ctx);
+	});
+
+	pi.on("turn_start", (_event, ctx) => {
+		usageLifecycle.startTurn(ctx.sessionManager);
+		requestUsageFlush(ctx);
 	});
 
 	pi.on("session_info_changed", (event, ctx) => {
@@ -730,30 +877,10 @@ export function registerSessionTopic(
 		if (latestPromptId !== previousId) persistState();
 	});
 
-	pi.on("message_end", (event) => {
-		if (event.message.role !== "assistant") return;
-
-		const deferredUsage = pendingUsage;
-		if (deferredUsage) {
-			pendingUsage = undefined;
-			persistAfterTurn = true;
-		}
-		if (!deferredUsage) return;
-		return {
-			message: {
-				...event.message,
-				usage: addUsageCost(event.message.usage, deferredUsage),
-			},
-		};
-	});
-
 	pi.on("turn_end", (event, ctx) => {
 		if (ctx.mode === "tui" && event.message.role === "assistant" && event.message.stopReason === "stop") {
 			pendingCompletionEntryId = event.messageEntryId;
 		}
-		if (!persistAfterTurn) return;
-		persistAfterTurn = false;
-		persistState();
 	});
 
 	pi.on("agent_end", (event, ctx) => {
@@ -828,6 +955,8 @@ export function registerSessionTopic(
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		usageLifecycle.shutdown();
+		requestUsageFlush(ctx, true);
 		sessionAbort.abort();
 		sessionRevision++;
 		cancelCompletedUpdate();

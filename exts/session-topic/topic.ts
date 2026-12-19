@@ -85,17 +85,22 @@ export type MetadataFailure =
 			errorMessage?: string;
 	  };
 
-export interface TopicResult {
+interface MetadataUsageResult {
+	usage?: Usage;
+	usageReported?: boolean;
+	provider?: string;
+	model?: string;
+}
+
+export interface TopicResult extends MetadataUsageResult {
 	topic?: string;
 	workSummary?: string;
 	failure?: MetadataFailure;
-	usage: Usage;
 }
 
-export interface PromptSummaryResult {
+export interface PromptSummaryResult extends MetadataUsageResult {
 	promptSummary?: string;
 	failure?: MetadataFailure;
-	usage: Usage;
 }
 
 function codePointLength(text: string): number {
@@ -317,7 +322,10 @@ const PROMPT_SUMMARY_TOOL: Tool = {
 interface MetadataResponse {
 	metadata?: Record<string, unknown>;
 	parseError?: string;
-	usage: Usage;
+	usage: Usage | undefined;
+	usageReported: boolean;
+	provider: string;
+	model: string;
 	stopReason: StopReason;
 	errorMessage?: string;
 	timedOut: boolean;
@@ -338,17 +346,6 @@ function responseMetadata(content: AssistantMessage["content"]): Pick<MetadataRe
 	}
 	const text = content.filter((part) => part.type === "text").map((part) => part.text).join("");
 	return { metadata: parseJsonObject(text) };
-}
-
-function zeroUsage(): Usage {
-	return {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 0,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-	};
 }
 
 function errorMessage(error: unknown): string {
@@ -389,8 +386,9 @@ async function generateMetadata(
 	}, timeoutMs);
 	const reasoning = lowestReasoning(model);
 
+	let response: AssistantMessage;
 	try {
-		const response = await ctx.modelRegistry
+		response = await ctx.modelRegistry
 			.streamSimple(
 				model,
 				{
@@ -413,18 +411,12 @@ async function generateMetadata(
 				},
 			)
 			.result();
-		return {
-			...responseMetadata(response.content),
-			usage: response.usage,
-			stopReason: response.stopReason,
-			errorMessage: response.errorMessage,
-			timedOut: termination === "timeout",
-			cancelled: termination === "caller",
-			timeoutMs,
-		};
 	} catch (error) {
 		return {
-			usage: zeroUsage(),
+			usage: undefined,
+			usageReported: false,
+			provider: model.provider,
+			model: model.id,
 			stopReason: termination ? "aborted" : "error",
 			errorMessage: errorMessage(error),
 			timedOut: termination === "timeout",
@@ -435,6 +427,40 @@ async function generateMetadata(
 		clearTimeout(timeout);
 		sessionSignal.removeEventListener("abort", abortForCaller);
 	}
+
+	const usage = response.usage as Usage | undefined;
+	let metadata: Pick<MetadataResponse, "metadata" | "parseError">;
+	try {
+		metadata = responseMetadata(response.content);
+	} catch (error) {
+		metadata = { parseError: errorMessage(error) };
+	}
+	return {
+		...metadata,
+		usage,
+		usageReported: usage != null,
+		provider: response.provider ?? model.provider,
+		model: response.responseModel ?? response.model ?? model.id,
+		stopReason: response.stopReason,
+		errorMessage: response.errorMessage,
+		timedOut: termination === "timeout",
+		cancelled: termination === "caller",
+		timeoutMs,
+	};
+}
+
+function metadataUsage(response: MetadataResponse): {
+	usage: Usage | undefined;
+	usageReported: boolean;
+	provider: string;
+	model: string;
+} {
+	return {
+		usage: response.usage,
+		usageReported: response.usageReported,
+		provider: response.provider,
+		model: response.model,
+	};
 }
 
 function responseFailure(response: MetadataResponse): MetadataFailure | undefined {
@@ -488,9 +514,9 @@ export async function generateTopic(
 		sessionSignal,
 		timeoutMs,
 	);
-	if (response.cancelled) return { usage: response.usage };
+	if (response.cancelled) return { ...metadataUsage(response) };
 	const failure = responseFailure(response);
-	if (failure) return { failure, usage: response.usage };
+	if (failure) return { failure, ...metadataUsage(response) };
 
 	const requireWorkSummary =
 		!!input.workSummary ||
@@ -500,7 +526,7 @@ export async function generateTopic(
 	const parsed = parseTopicMetadata(response.metadata, requireWorkSummary);
 	return {
 		...parsed.metadata,
-		usage: response.usage,
+		...metadataUsage(response),
 		failure: parsed.error
 			? {
 					kind: "parse",
@@ -530,14 +556,14 @@ export async function generatePromptSummary(
 		sessionSignal,
 		timeoutMs,
 	);
-	if (response.cancelled) return { usage: response.usage };
+	if (response.cancelled) return { ...metadataUsage(response) };
 	const failure = responseFailure(response);
-	if (failure) return { failure, usage: response.usage };
+	if (failure) return { failure, ...metadataUsage(response) };
 
 	const parsed = parsePromptSummaryMetadata(response.metadata);
 	return {
 		...parsed.metadata,
-		usage: response.usage,
+		...metadataUsage(response),
 		failure: parsed.error
 			? {
 					kind: "parse",

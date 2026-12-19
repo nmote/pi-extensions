@@ -1,4 +1,5 @@
-import type { ClassifierContext, ClassifierModel, ClassifierResult } from "@earendil-works/pi-ai";
+import type { ClassifierContext, ClassifierModel, ClassifierResult, Usage } from "@earendil-works/pi-ai";
+import type { UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { EvaluatorConfig } from "./config.ts";
 import { evaluateSafetyJev, JEV_QUESTIONS, type JevEvaluatorContext } from "./jev-evaluator.ts";
 import { buildSystemPrompt } from "./evaluator.ts";
@@ -40,6 +41,27 @@ function context(
 			},
 		},
 	} as unknown as JevEvaluatorContext;
+}
+
+function reportingContext(result: ClassifierResult, records: UsageRecord[]): JevEvaluatorContext {
+	return {
+		cwd: "/workspace",
+		modelRegistry: {
+			classify: async () => result,
+		},
+		reportUsage: (record: UsageRecord) => {
+			records.push(record);
+		},
+	} as unknown as JevEvaluatorContext;
+}
+
+function classifierModel(overrides: Record<string, unknown> = {}): ClassifierModel<never> {
+	return {
+		id: "jev-1.16.0",
+		baseUrl: "https://api.typesafe.ai/v1",
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		...overrides,
+	} as unknown as ClassifierModel<never>;
 }
 
 async function main(): Promise<void> {
@@ -144,6 +166,48 @@ async function main(): Promise<void> {
 	const cancelled = await evaluateSafetyJev(model, { ...context(choiceAnswer("allow", 0.9)), signal: outer.signal }, "bash", { command: "git status" }, config);
 	check("a pre-aborted caller signal cancels the evaluation", cancelled.decision === "review" && cancelled.cacheable === false &&
 		cancelled.attempt?.failure === "cancelled");
+
+	{
+		const records: UsageRecord[] = [];
+		const answer = choiceAnswer("allow", 0.9);
+		const result = await evaluateSafetyJev(classifierModel(), reportingContext(answer, records), "bash", { command: "git status" }, config);
+		check("reports the classifier call once with result attribution and the attempt's usage",
+			result.decision === "allow" && records.length === 1 && records[0]?.kind === "auto-approve" &&
+				records[0].provider === "typesafe" && records[0].model === "jev-latest" &&
+				records[0].usage === result.attempt?.usage);
+		check("labels direct-host estimates in the note without mutating the response usage",
+			(typeof records[0]?.note === "string" && records[0].note.includes("auto-approve jev classifier") &&
+				records[0].note.includes("cost estimated at jev-1.16.0")) &&
+				(answer.usage?.cost.total ?? -1) === 0 && (records[0]?.usage.cost.total ?? 0) > 0 &&
+				records[0]?.usage.cost.totalFromProvider === false);
+	}
+	{
+		const records: UsageRecord[] = [];
+		const answer = choiceAnswer("allow", 0.9);
+		answer.usage = { input: 100, output: 0, totalTokens: 100,
+			cost: { input: 0.01, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 } } as Usage;
+		const catalogModel = classifierModel({ cost: { input: 0.042, output: 0, cacheRead: 0, cacheWrite: 0 } });
+		const result = await evaluateSafetyJev(catalogModel, reportingContext(answer, records), "bash", { command: "git status" }, config);
+		check("preserves nonzero catalog cost without an estimate label",
+			records.length === 1 && records[0]?.note === "auto-approve jev classifier" &&
+				records[0].usage.cost.total === 0.01 && records[0].usage === result.attempt?.usage);
+		check("pins missing cache fields to zero in the reported usage",
+			records[0]?.usage.cacheRead === 0 && records[0].usage.cacheWrite === 0);
+	}
+	{
+		const records: UsageRecord[] = [];
+		const answer = { ...choiceAnswer("allow", 0.9), stopReason: "error" as const, errorMessage: "bad schema" };
+		const result = await evaluateSafetyJev(classifierModel(), reportingContext(answer, records), "bash", { command: "git status" }, config);
+		check("reports usage for failed classifications before stop-reason handling",
+			result.decision === "review" && result.cacheable === false && records.length === 1);
+	}
+	{
+		const records: UsageRecord[] = [];
+		const answer = { ...choiceAnswer("allow", 0.9), usage: undefined };
+		const result = await evaluateSafetyJev(classifierModel(), reportingContext(answer, records), "bash", { command: "git status" }, config);
+		check("reports nothing when the classifier returns no usage",
+			result.decision === "allow" && result.attempt?.usage === null && records.length === 0);
+	}
 
 	if (failures > 0) {
 		console.error(`\n${failures} check(s) failed`);
