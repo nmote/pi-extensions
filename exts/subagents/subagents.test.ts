@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { initTheme, type ExtensionAPI, type ExtensionContext, type UsageRecord } from "@earendil-works/pi-coding-agent";
@@ -141,6 +141,7 @@ const makeManager = (onAutoApproveStat?: (stat: AutoApproveStat, runId: string) 
 
 const agentDir = await mkdtemp(join(tmpdir(), "pi-subagent-config-"));
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+const previousHome = process.env.HOME;
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
 try {
@@ -890,15 +891,22 @@ try {
 		firstCompletedStatus === laterCompletedStatus && firstLiveStatus !== laterLiveStatus,
 	);
 
+	const cwdParent = join(agentDir, "cwd-parent");
+	const cwdChild = join(cwdParent, "child");
+	const cwdSibling = `${cwdParent}-sibling`;
+	await Promise.all([mkdir(cwdChild, { recursive: true }), mkdir(cwdSibling)]);
+	const canonicalParent = await realpath(cwdParent);
+	const canonicalSibling = await realpath(cwdSibling);
+	process.env.HOME = cwdSibling;
+
 	const crossRepository = makeManager();
-	const canonicalHome = await realpath(homedir());
 	const crossDirectoryTask = "cwd";
 	let workingDirectoryApprovalCalls = 0;
 	let workingDirectoryApprovalTitle = "";
 	let workingDirectoryApprovalMessage = "";
 	const crossRepositoryResult = await crossRepository.start(
 		[{ ...task(crossDirectoryTask), cwd: "~" }],
-		process.cwd(),
+		canonicalParent,
 		context({
 			confirm: async (title, message) => {
 				workingDirectoryApprovalCalls++;
@@ -908,29 +916,24 @@ try {
 			},
 		}),
 	);
-	check("working directories expand home paths", crossRepositoryResult[0]?.cwd === canonicalHome);
-	check("cross-directory children run in the approved canonical cwd", crossRepositoryResult[0]?.output === canonicalHome);
+	check("working directories expand home paths", crossRepositoryResult[0]?.cwd === canonicalSibling);
+	check("cross-directory children run in the approved canonical cwd", crossRepositoryResult[0]?.output === canonicalSibling);
 	check("cross-directory runs require explicit user approval", workingDirectoryApprovalCalls === 1);
 	const crossDirectoryFollowup = await crossRepository.continue(crossRepositoryResult[0]!.id, "cwd follow-up", () => "manual", context({ confirm: async () => { workingDirectoryApprovalCalls++; return false; } }));
-	check("approved cwd is reused without another approval", crossDirectoryFollowup.output === canonicalHome && workingDirectoryApprovalCalls === 1);
+	check("approved cwd is reused without another approval", crossDirectoryFollowup.output === canonicalSibling && workingDirectoryApprovalCalls === 1);
 	check(
 		"working-directory approval identifies the parent, child directory, and grouped task",
 		workingDirectoryApprovalTitle.includes("approval required") &&
-			workingDirectoryApprovalMessage.includes(JSON.stringify(process.cwd())) &&
-			workingDirectoryApprovalMessage.includes(JSON.stringify(canonicalHome)) &&
-			workingDirectoryApprovalMessage.includes(`- ${JSON.stringify(canonicalHome)}\n  Task:\n    ${crossDirectoryTask.replaceAll("\n", "\n    ")}`),
+			workingDirectoryApprovalMessage.includes(JSON.stringify(canonicalParent)) &&
+			workingDirectoryApprovalMessage.includes(JSON.stringify(canonicalSibling)) &&
+			workingDirectoryApprovalMessage.includes(`- ${JSON.stringify(canonicalSibling)}\n  Task:\n    ${crossDirectoryTask.replaceAll("\n", "\n    ")}`),
 	);
 
-	const cwdParent = join(agentDir, "cwd-parent");
-	const cwdChild = join(cwdParent, "child");
-	const cwdSibling = `${cwdParent}-sibling`;
-	await Promise.all([mkdir(cwdChild, { recursive: true }), mkdir(cwdSibling)]);
 	await Promise.all([
 		symlink(cwdChild, join(cwdParent, "inside"), "dir"),
 		symlink(cwdSibling, join(cwdParent, "outside"), "dir"),
 	]);
 	const canonicalChild = await realpath(cwdChild);
-	const canonicalSibling = await realpath(cwdSibling);
 	const nestedDirectories = makeManager();
 	for (const [cwd, hasUI] of [["./child", true], ["./inside", false]] as const) {
 		let approvalCalls = 0;
@@ -983,7 +986,7 @@ try {
 	const abortedApproval = approvalGate();
 	const abortedStart = errorMessage(abortedWorkingDirectory.start(
 		[{ ...task("done"), cwd: "~" }],
-		process.cwd(),
+		canonicalParent,
 		context({ confirm: abortedApproval.confirm }),
 		undefined,
 		abortController.signal,
@@ -998,7 +1001,7 @@ try {
 	const shutdownApproval = approvalGate();
 	const shutdownStart = errorMessage(shutdownDuringApproval.start(
 		[{ ...task("done"), cwd: "~" }],
-		process.cwd(),
+		canonicalParent,
 		context({ confirm: shutdownApproval.confirm }),
 	));
 	await shutdownApproval.opened;
@@ -1102,7 +1105,7 @@ try {
 	let queuedApprovalCalls = 0;
 	const queuedStart = errorMessage(dialogIsolation.start(
 		[{ ...task("done"), cwd: "~" }],
-		process.cwd(),
+		canonicalParent,
 		context({
 			confirm: async () => {
 				queuedApprovalCalls++;
@@ -1181,10 +1184,15 @@ try {
 	const aborted = await abortable.start([task("hang")], process.cwd(), context(), undefined, controller.signal);
 	check("parent abort cancels its children", aborted[0]?.status === "cancelled");
 } finally {
-	await Promise.all(managers.map((manager) => manager.shutdown()));
-	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-	await rm(agentDir, { recursive: true, force: true });
+	try {
+		await Promise.all(managers.map((manager) => manager.shutdown()));
+	} finally {
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+		await rm(agentDir, { recursive: true, force: true });
+	}
 }
 
 if (failures > 0) {
