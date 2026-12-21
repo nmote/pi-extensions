@@ -6,7 +6,8 @@ import { backlogDir, BacklogStore, isItemId } from "../backlog/store.ts";
 const STATE = "autonomous";
 const NUDGE = "autonomy-nudge";
 const ESCAPE = "autonomy_escape";
-type State = { id: string; armed?: true; stopped?: string };
+const ERROR_LIMIT = "two consecutive provider errors";
+type State = { id: string; armed?: true; previousError?: true; stopped?: string; errorLimit?: true };
 
 function nudge(id: string) {
 	return {
@@ -40,6 +41,7 @@ export default function autonomous(pi: ExtensionAPI) {
 	});
 
 	let state: State | undefined;
+	let pendingErrorStop: State | undefined;
 	let startRequest = 0;
 	let userPrompt = false;
 	let outstanding = () => false;
@@ -52,16 +54,18 @@ export default function autonomous(pi: ExtensionAPI) {
 	function refresh(ctx: ExtensionContext) {
 		const active = state && !state.stopped && !state.armed;
 		const label = state?.armed ? "autonomy armed" : "autonomous";
-		ctx.ui.setStatus(STATE, state && !state.stopped ? `${label}: ${state.id}` : undefined);
+		let status = state && !state.stopped ? `${label}: ${state.id}` : undefined;
+		if (state?.errorLimit) status = `Autonomy aborted: ${state.id}`;
+		ctx.ui.setStatus(STATE, status);
 		const tools = pi.getActiveTools();
 		if (active && !tools.includes(ESCAPE)) pi.setActiveTools([...tools, ESCAPE]);
 		if (!active && tools.includes(ESCAPE)) pi.setActiveTools(tools.filter((name) => name !== ESCAPE));
 	}
 
-	function stop(ctx: ExtensionContext, reason: string) {
+	function stop(ctx: ExtensionContext, reason: string, errorLimit?: true) {
 		startRequest++;
 		if (!state || state.stopped) return;
-		state = { id: state.id, stopped: reason };
+		state = { id: state.id, stopped: reason, ...(errorLimit && { errorLimit }) };
 		pi.appendEntry(STATE, state);
 		refresh(ctx);
 		ctx.ui.notify(`Autonomy stopped for ${state.id}: ${reason}`, "info");
@@ -132,16 +136,32 @@ export default function autonomous(pi: ExtensionAPI) {
 		refresh(ctx);
 		return { message: nudge(state.id) };
 	});
+	// Only settlement reports aborts during boundary handlers. Queued work can start first.
+	function finishErrorStop(ctx: ExtensionContext) {
+		if (pendingErrorStop && state === pendingErrorStop) stop(ctx, ERROR_LIMIT, true);
+		pendingErrorStop = undefined;
+	}
+	pi.on("agent_start", (_, ctx) => finishErrorStop(ctx));
 	pi.on("agent_settled", (event, ctx) => {
 		if (event.aborted) stop(ctx, "interrupted");
+		finishErrorStop(ctx);
 	});
 	pi.on("agent_before_settle", async (event, ctx) => {
 		if (!state || state.stopped || state.armed) return;
-		if (event.outcome !== "completed") return stop(ctx, event.outcome);
+		if (event.outcome === "aborted") return stop(ctx, "interrupted");
+		const failed = event.outcome === "error";
+		if (failed && state.previousError) {
+			pendingErrorStop = state;
+			return;
+		}
 		const current = state;
 		const reason = await stopReason(current.id);
 		if (state !== current || ctx.signal?.aborted) return;
 		if (reason) return stop(ctx, reason);
+		if (failed !== !!state.previousError) {
+			state = failed ? { id: current.id, previousError: true } : { id: current.id };
+			pi.appendEntry(STATE, state);
+		}
 		if (event.continue || event.context.pendingMessages.length || ctx.hasPendingMessages() || outstanding()) return;
 		return { entries: [...event.entries, { type: "custom_message", ...nudge(current.id) }], continue: true };
 	});

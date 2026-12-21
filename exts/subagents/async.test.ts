@@ -144,18 +144,34 @@ try {
 		id: "abc123", title: "Test", status, repos: [root], created: "today", updated: "today", body: "",
 	}));
 	await objective("approved");
-	for (const reason of ["error", "interrupted"]) {
+	for (const reason of ["two consecutive provider errors", "interrupted"]) {
+		const interrupt = reason === "interrupted";
+		const expected = interrupt ? 2 : 4;
 		await inSession("rpc", (_, number) => {
-			if (number === 2 && reason === "error") return new Error("Monthly usage limit reached");
-			return text("Progress summary");
+			if (number === 2 || number === 5) return text("Progress summary");
+			return new Error(number === 4 ? "Monthly usage limit reached" : "Policy rejection");
 		}, async (session, requests) => {
+			let footer: string | undefined;
+			session.extensionRunner.setUIContext({
+				...session.extensionRunner.getUIContext(),
+				setStatus(key, value) { if (key === "autonomous") footer = value; },
+			});
 			await session.prompt("/autonomous abc123");
 			await settled(session.prompt("Start"), `autonomy stop: ${reason}`);
-			assert.equal(requests.length, 2, "no further request after the interrupted continuation");
+			assert.equal(requests.length, expected);
+			for (const request of requests.slice(1)) {
+				const last = request.at(-1);
+				assert.ok(last?.role === "user" && /abc123.*autonomy_escape/.test(contentText(last.content)));
+			}
+			if (!interrupt) {
+				await session.sendCustomMessage({ customType: "result", content: "Late result", display: true }, { triggerTurn: true });
+				assert.equal(requests.length, expected + 1, "a late result does not restart nudges");
+			}
+			assert.equal(footer, interrupt ? undefined : "Autonomy aborted: abc123");
 			const last = session.sessionManager.getBranch().reverse().find((entry) =>
 				entry.type === "custom" && entry.customType === "autonomous");
 			assert.ok(last?.type === "custom");
-			assert.deepEqual(last.data, { id: "abc123", stopped: reason });
+			assert.deepEqual(last.data, { id: "abc123", stopped: reason, ...(!interrupt && { errorLimit: true }) });
 			assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 		}, (pi) => {
 			autonomous(pi);
@@ -163,11 +179,46 @@ try {
 			pi.on("turn_end", (_, ctx) => {
 				turns++;
 				// Bound the loop even if autonomy incorrectly nudges again.
-				if (turns > 2 || (turns === 2 && reason === "interrupted")) ctx.abort();
+				if (turns > expected + 1 || (turns === 2 && interrupt)) ctx.abort();
 			});
 		});
 	}
-	console.log("  ok  autonomy stops on a terminal usage limit or abort during a continuation");
+	console.log("  ok  autonomy resets after success and stops on consecutive errors or interruption");
+
+	await inSession("rpc", () => new Error("Policy rejection"), async (session, requests) => {
+		await session.prompt("/autonomous abc123");
+		await settled(session.prompt("Start"), "abort during the second error boundary");
+		assert.equal(requests.length, 2);
+		const last = session.sessionManager.getBranch().reverse().find((entry) =>
+			entry.type === "custom" && entry.customType === "autonomous");
+		assert.ok(last?.type === "custom");
+		assert.deepEqual(last.data, { id: "abc123", stopped: "interrupted" });
+	}, (pi) => {
+		autonomous(pi);
+		let boundaries = 0;
+		pi.on("agent_before_settle", (_, ctx) => { if (++boundaries === 2) ctx.abort(); });
+	});
+	console.log("  ok  an abort during settlement takes precedence over the error limit");
+
+	let decide!: (choice: string) => void;
+	await inSession("rpc", (_, number) => {
+		if (number === 1) return [call("dispatch", "subagent", { task: "permission", model: "inherit" })];
+		if (number === 2) return new Error("Policy rejection");
+		if (number === 3) return text("Progress summary");
+		if (number === 6) return [call("escape", "autonomy_escape", { reason: "Unexpected retry" })];
+		return new Error("Provider failure");
+	}, async (session, requests) => {
+		await session.prompt("/autonomous abc123");
+		await settled(session.prompt("Delegate"), "error while waiting for a child");
+		await until(() => !!decide, "child dialog");
+		assert.equal(requests.length, 2);
+		decide("Approve once");
+		await until(() => requests.length >= 5 && session.isIdle, "recovery followed by consecutive failures");
+		assert.ok(sees(requests[2]!, "user decision: Approve once"));
+		assert.equal(requests.length, 5);
+		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+	}, autonomous, () => new Promise((resolve) => { decide = resolve; }));
+	console.log("  ok  a child result resumes autonomy after an error without a duplicate nudge");
 
 	let completing = false;
 	await inSession("rpc", (_, number) => {
