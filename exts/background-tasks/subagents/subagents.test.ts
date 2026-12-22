@@ -67,7 +67,13 @@ function approvalGate() {
 	let markOpen!: () => void;
 	let respond!: (value: boolean) => void;
 	return {
-		opened: new Promise<void>((resolve) => { markOpen = resolve; }),
+		opened: new Promise<void>((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error("Timed out waiting for working-directory approval")), 5_000);
+			markOpen = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+		}),
 		confirm: async () => {
 			markOpen();
 			return new Promise<boolean>((resolve) => { respond = resolve; });
@@ -1010,17 +1016,16 @@ try {
 	const shutdownStartError = await shutdownStart;
 	check("shutdown during approval starts no children", shutdownStartError.includes("start was cancelled") && shutdownDuringApproval.status().length === 0);
 
-	const swappedWorkingDirectory = makeManager();
-	const swapRoot = await mkdtemp(join(tmpdir(), "pi-subagent-cwd-"));
-	try {
-		const approvedPath = join(swapRoot, "approved");
-		const movedPath = join(swapRoot, "moved");
-		const replacementPath = join(swapRoot, "replacement");
+	{
+		const swappedWorkingDirectory = makeManager();
+		const approvedPath = join(agentDir, "approved");
+		const movedPath = join(agentDir, "moved");
+		const replacementPath = join(agentDir, "replacement");
 		await Promise.all([mkdir(approvedPath), mkdir(replacementPath)]);
 		const swapApproval = approvalGate();
 		const swapStart = swappedWorkingDirectory.start(
 			[{ ...task("done"), cwd: approvedPath }],
-			process.cwd(),
+			canonicalParent,
 			context({ confirm: swapApproval.confirm }),
 		);
 		await swapApproval.opened;
@@ -1029,8 +1034,6 @@ try {
 		swapApproval.respond(true);
 		const swapResult = (await swapStart)[0];
 		check("working-directory changes invalidate approval", swapResult?.status === "failed" && !!swapResult.error?.includes("changed while starting"));
-	} finally {
-		await rm(swapRoot, { recursive: true, force: true });
 	}
 
 	const approvalStats: AutoApproveStat[] = [];
