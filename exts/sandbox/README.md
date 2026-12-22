@@ -1,6 +1,6 @@
 # Filesystem sandbox
 
-Optional macOS guardrails for agent Bash (including background jobs), `read`, `edit`, `write`, `ls`, `find`, `grep` and supervised agents. Requires auto-approve and subagents together. Disabled by default.
+Optional macOS guardrails for agent Bash (including background jobs), `read`, `edit`, `write`, `ls`, `find`, `grep` and supervised agents. Requires auto-approve and background-tasks together. Disabled by default.
 
 - `/sandbox` — status and session toggle. `/sandbox on` and `/sandbox off` override the configured default for this session only.
 - `/sandbox show` — effective roots, sources and runtime exceptions.

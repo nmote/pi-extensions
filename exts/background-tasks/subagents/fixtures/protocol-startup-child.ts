@@ -1,4 +1,4 @@
-import subagents from "../index.ts";
+import subagents from "../../index.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 let start: ((event: unknown, ctx: unknown) => void) | undefined;

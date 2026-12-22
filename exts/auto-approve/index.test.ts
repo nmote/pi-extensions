@@ -16,7 +16,7 @@ import { saveEvaluatorEffort } from "./config.ts";
 import { isEvalLogRecord } from "./eval-log.ts";
 import { APPROVAL_GUIDANCE_CHANNEL } from "../shared/approval-guidance.ts";
 import autoApprove from "./index.ts";
-import subagents from "../subagents/index.ts";
+import subagents from "../background-tasks/index.ts";
 import { scopeInstruction } from "./rules.ts";
 
 let failures = 0;

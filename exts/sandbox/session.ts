@@ -16,7 +16,7 @@ import { toolTempDir } from "./temp.ts";
 const empty: Roots = { readRoots: [], writeRoots: [] };
 const overrideEntry = "sandbox-override";
 const covered = new Set(["bash", "read", "write", "edit", "find", "grep", "ls"]);
-const owner = fileURLToPath(new URL("../subagents/index.ts", import.meta.url));
+const owner = fileURLToPath(new URL("../background-tasks/index.ts", import.meta.url));
 
 function trustedReads(pi: ExtensionAPI, cwd: string): string[] {
 	const dir = getAgentDir();
@@ -62,7 +62,7 @@ export class SandboxSession implements Supervisor {
 		for (const { name, sourceInfo } of this.pi.getAllTools()) {
 			if (!covered.has(name) || (tool && tool !== name)) continue;
 			if (!sourceInfo?.path || !existsSync(sourceInfo.path) || realpathSync(sourceInfo.path) !== realpathSync(owner)) {
-				return `Sandbox cannot enforce ${name}. Load auto-approve and subagents together without conflicting overrides.`;
+				return `Sandbox cannot enforce ${name}. Load auto-approve and background-tasks together without conflicting overrides.`;
 			}
 		}
 	}

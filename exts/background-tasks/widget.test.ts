@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth, type Component } from "@earendil-works/pi-tui";
-import type { BashJob } from "../background-bash/jobs.ts";
-import { emptyUsage, type SubagentSnapshot } from "./manager.ts";
-import { SubagentWidget } from "./widget.ts";
+import type { BashJob } from "./bash/jobs.ts";
+import { emptyUsage, type SubagentSnapshot } from "./subagents/manager.ts";
+import { BackgroundTaskWidget } from "./widget.ts";
 
 function snapshot(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
 	const usage = emptyUsage();
@@ -59,7 +59,7 @@ function harness(mode = "tui") {
 	} } as unknown as ExtensionContext;
 	const widgetTasks = () => { reads++; return { runs, jobs: jobs.map((job) => ({ ...job })) }; };
 	return {
-		widget: new SubagentWidget(ctx, { widgetTasks }), terminal,
+		widget: new BackgroundTaskWidget(ctx, { widgetTasks }), terminal,
 		counts: () => ({ installs, clears, renders, reads, disposals }),
 		setRuns: (...value: SubagentSnapshot[]) => { runs = value; },
 		setJobs: (...value: BashJob[]) => { jobs = value; },

@@ -3,7 +3,7 @@ import {
 	type ExtensionToolContext,
 	createBashToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { SandboxAccess } from "../sandbox/access.ts";
+import type { SandboxAccess } from "../../sandbox/access.ts";
 import { createBashOperations, type ShellSettings } from "./sandbox.ts";
 
 export interface BashJob {

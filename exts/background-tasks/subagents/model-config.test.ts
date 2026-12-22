@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import subagents from "./index.ts";
+import subagents from "../index.ts";
 import {
 	clearSubagentModel,
 	describeSubagentModelPolicy,

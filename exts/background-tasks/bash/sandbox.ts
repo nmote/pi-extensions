@@ -2,8 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { access } from "node:fs/promises";
 import { constants } from "node:os";
 import { type BashOperations, type BashToolOptions, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
-import { denialNote, type SandboxAccess } from "../sandbox/access.ts";
-import { toolTempDir } from "../sandbox/temp.ts";
+import { denialNote, type SandboxAccess } from "../../sandbox/access.ts";
+import { toolTempDir } from "../../sandbox/temp.ts";
 
 export type ShellSettings = Pick<BashToolOptions, "shellPath" | "commandPrefix">;
 

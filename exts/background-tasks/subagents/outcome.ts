@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Box, Container, replaceControlCharacters, Spacer, stripTerminalSequences, Text } from "@earendil-works/pi-tui";
-import { SUBAGENT_NOTIFICATION_TYPE, VIBE_RECOVERY_WARNING } from "./coordinator.ts";
+import { SUBAGENT_NOTIFICATION_TYPE, VIBE_RECOVERY_WARNING } from "../coordinator.ts";
 import { readOutcomeDetails } from "./state.ts";
 import { formatActivity, formatCost, formatElapsedTime, formatExpandedMetadata, statusIcon } from "./status.ts";
 

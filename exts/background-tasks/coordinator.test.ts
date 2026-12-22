@@ -6,12 +6,12 @@ import {
 	SessionManager, type AgentBeforeSettleEvent, type BoundaryResult, type ExtensionAPI, type ExtensionContext,
 	type ExtensionToolContext, type MessageRenderer, type Theme, type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
-import { BASH_INTERRUPTION_TYPE } from "../background-bash/history.ts";
-import { bashOutcomeType } from "../background-bash/render.ts";
+import { BASH_INTERRUPTION_TYPE } from "./bash/history.ts";
+import { bashOutcomeType } from "./bash/render.ts";
 import { SubagentCoordinator, SUBAGENT_NOTIFICATION_TYPE } from "./coordinator.ts";
-import { emptyUsage, SubagentManager, type SubagentSnapshot } from "./manager.ts";
-import { registerOutcomeRenderer } from "./outcome.ts";
-import { SUBAGENT_USAGE_ENTRY } from "./state.ts";
+import { emptyUsage, SubagentManager, type SubagentSnapshot } from "./subagents/manager.ts";
+import { registerOutcomeRenderer } from "./subagents/outcome.ts";
+import { SUBAGENT_USAGE_ENTRY } from "./subagents/state.ts";
 
 const usage = { ...emptyUsage(), cacheWrite: 3, cost: { ...emptyUsage().cost, cacheWrite: 0.001 } };
 const initial: SubagentSnapshot = {

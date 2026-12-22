@@ -1,7 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import type { BackgroundDispatch } from "../shared/background-delivery.ts";
+import type { BackgroundDispatch } from "../../shared/background-delivery.ts";
 import type { BashJob } from "./jobs.ts";
 
 export const BASH_STATE_ENTRY = "bash-background-state";

@@ -2,8 +2,8 @@ import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { realPathOf } from "../auto-approve/realpath.ts";
-import type { Launch, SandboxAccess } from "../sandbox/access.ts";
+import { realPathOf } from "../../auto-approve/realpath.ts";
+import type { Launch, SandboxAccess } from "../../sandbox/access.ts";
 
 export type { Launch, SandboxAccess };
 

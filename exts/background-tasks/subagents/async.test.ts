@@ -12,9 +12,9 @@ import {
 	type AgentSession, type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import autonomous from "../autonomous/index.ts";
-import { formatItem } from "../backlog/store.ts";
-import { registerSubagents } from "./index.ts";
+import autonomous from "../../autonomous/index.ts";
+import { formatItem } from "../../backlog/store.ts";
+import { registerSubagents } from "../index.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-rpc-child.mjs", import.meta.url));
 const root = await mkdtemp(join(tmpdir(), "pi-subagent-async-"));

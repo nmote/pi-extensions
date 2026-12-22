@@ -1,14 +1,14 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadConfig } from "../auto-approve/config.ts";
-import { evaluateSafety } from "../auto-approve/evaluator.ts";
-import { evaluateSafetyHybrid } from "../auto-approve/hybrid-evaluator.ts";
-import { realPathOf } from "../auto-approve/realpath.ts";
-import { buildMatchInput, evaluatorInstructions, matchesAny, matchesAnyDeny, matchingInstructions } from "../auto-approve/rules.ts";
-import { requestGuidance } from "../shared/approval-guidance.ts";
-import type { UsageReporter } from "../shared/background-usage.ts";
-import { ensureSmallModel } from "../shared/small-model.ts";
+import { loadConfig } from "../../auto-approve/config.ts";
+import { evaluateSafety } from "../../auto-approve/evaluator.ts";
+import { evaluateSafetyHybrid } from "../../auto-approve/hybrid-evaluator.ts";
+import { realPathOf } from "../../auto-approve/realpath.ts";
+import { buildMatchInput, evaluatorInstructions, matchesAny, matchesAnyDeny, matchingInstructions } from "../../auto-approve/rules.ts";
+import { requestGuidance } from "../../shared/approval-guidance.ts";
+import type { UsageReporter } from "../../shared/background-usage.ts";
+import { ensureSmallModel } from "../../shared/small-model.ts";
 import { normalizeVibeCall, type VibeCallVerdict } from "./vibe.ts";
 
 export async function evaluateVibeCall(

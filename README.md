@@ -26,7 +26,7 @@ extension's README lists its commands, agent tools, and usage requirements.
 | [session-memory](exts/session-memory/README.md) | Branch-aware session notes and todos |
 | [session-topic](exts/session-topic/README.md) | Automatic session titles and summaries |
 | [small-model](exts/small-model/README.md) | Shared background-model selection |
-| [subagents](exts/subagents/README.md) | Supervised Pi and Vibe children, background Bash jobs, and `/jobs` |
+| [background-tasks](exts/background-tasks/README.md) | Supervised Pi and Vibe children, background Bash jobs, and `/jobs` |
 | [web](exts/web/README.md) | Anonymous public-page fetching |
 
 ## Keyboard shortcuts
@@ -34,7 +34,7 @@ extension's README lists its commands, agent tools, and usage requirements.
 | Shortcut | Action | Extension |
 |---|---|---|
 | `Alt+L` | Repaint the screen | [redraw](exts/redraw/README.md) |
-| `Alt+J` | Toggle compact and detailed live status | [subagents](exts/subagents/README.md) |
+| `Alt+J` | Toggle compact and detailed live status | [background-tasks](exts/background-tasks/README.md) |
 | `Ctrl+Alt+A` | Cycle approval modes | [auto-approve](exts/auto-approve/README.md) |
 | `Ctrl+Alt+O` | Toggle the conversation-only snapshot | [conversation-only](exts/conversation-only/README.md) |
 | `Escape` or `Ctrl+C` | Close the conversation-only snapshot while it is open | [conversation-only](exts/conversation-only/README.md) |
@@ -66,7 +66,7 @@ Local installs load the checkout in place. Code edits take effect after `/reload
 or restart: no build, commit, push, or release is needed. After dependency changes,
 rerun `npm ci --ignore-scripts` and restart. Local dependency installation and
 updates are the checkout owner's responsibility. Limit tests/checks with
-`./scripts/test exts/auto-approve` or `./scripts/check exts/subagents`.
+`./scripts/test exts/auto-approve` or `./scripts/check exts/background-tasks`.
 
 The repo-local [auto-approve curation skill](.agents/skills/auto-approve-curation/SKILL.md)
 curates benchmark cases from private logs. Use `/skill:auto-approve-curation`

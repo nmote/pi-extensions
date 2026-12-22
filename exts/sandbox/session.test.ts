@@ -64,7 +64,7 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 	const modelRuntime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null, refreshOnCreate: false });
 	const loader = new DefaultResourceLoader({ cwd, agentDir: root, settingsManager,
 		noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
-		additionalExtensionPaths: ["auto-approve", "subagents"].map(name => join(import.meta.dirname, "..", name, "index.ts")),
+		additionalExtensionPaths: ["auto-approve", "background-tasks"].map(name => join(import.meta.dirname, "..", name, "index.ts")),
 	});
 	await loader.reload();
 	const { session } = await createAgentSession({ cwd, agentDir: root, settingsManager, resourceLoader: loader,

@@ -3,12 +3,12 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import type { BashJob } from "../background-bash/jobs.ts";
+import type { BashJob } from "./bash/jobs.ts";
 import type { SubagentCoordinator } from "./coordinator.ts";
-import type { SubagentSnapshot } from "./manager.ts";
+import type { SubagentSnapshot } from "./subagents/manager.ts";
 import {
 	formatActivity, formatContextUsage, formatCost, formatDuration, formatElapsedTime, formatExpandedMetadata, formatModel, formatResultHeading, progressText, statusIcon,
-} from "./status.ts";
+} from "./subagents/status.ts";
 
 const WIDGET_KEY = "subagents-live";
 
@@ -151,7 +151,7 @@ function renderWidget(
 	return [...header, ...lines];
 }
 
-export class SubagentWidget {
+export class BackgroundTaskWidget {
 	private readonly cwd: string;
 	private tasks: BackgroundTask[] = [];
 	private expanded = false;

@@ -32,7 +32,7 @@
       "./exts/session-memory/index.ts",
       "./exts/session-topic/index.ts",
       "./exts/small-model/index.ts",
-      "./exts/subagents/index.ts",
+      "./exts/background-tasks/index.ts",
       "./exts/web/index.ts"
     ]
   },

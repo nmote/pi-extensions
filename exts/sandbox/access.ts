@@ -39,6 +39,6 @@ export const SANDBOX_CHANNEL = "sandbox:supervisor";
 export function supervisor(pi: ExtensionAPI): Supervisor {
 	let service: Supervisor | undefined;
 	pi.events.emit(SANDBOX_CHANNEL, (value: Supervisor) => { service = value; });
-	if (!service) throw new Error("Sandbox policy unavailable. Load auto-approve and subagents together.");
+	if (!service) throw new Error("Sandbox policy unavailable. Load auto-approve and background-tasks together.");
 	return service;
 }

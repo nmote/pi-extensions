@@ -1,5 +1,5 @@
 import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createBashOperations } from "../background-bash/sandbox.ts";
+import { createBashOperations } from "../background-tasks/bash/sandbox.ts";
 import type { SandboxAccess } from "./access.ts";
 
 // Supervised Pi sessions have no job coordinator or background Bash tools.

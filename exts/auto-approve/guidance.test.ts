@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initTheme, type ExtensionUIContext, type Theme, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
-import { SubagentManager } from "../subagents/manager.ts";
+import { SubagentManager } from "../background-tasks/subagents/manager.ts";
 import { registerAutoApprove } from "./index.ts";
 import type { GuidanceGrants } from "../sandbox/guidance.ts";
 import { requestApprovalDialog, requestGuidance, guidanceFailure, decodeGuidanceResponse, GuidanceError, parseGuidanceRequest } from "../shared/approval-guidance.ts";
@@ -480,7 +480,7 @@ try {
 	let policyReads = 0;
 	const firstPolicyRead = deferred<void>();
 	const manager = new SubagentManager({
-		invocation: { command: process.execPath, argsPrefix: [fileURLToPath(new URL("../subagents/fixtures/fake-rpc-child.mjs", import.meta.url))] },
+		invocation: { command: process.execPath, argsPrefix: [fileURLToPath(new URL("../background-tasks/subagents/fixtures/fake-rpc-child.mjs", import.meta.url))] },
 		onGuidanceRequest: (request, ctx) => {
 			policyReads++;
 			firstPolicyRead.resolve();

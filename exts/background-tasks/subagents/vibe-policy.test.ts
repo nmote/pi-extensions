@@ -11,9 +11,9 @@ import {
 	type SessionStats,
 	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-import { getUsageCostBreakdown } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/usage-totals.js";
-import { APPROVAL_GUIDANCE_CHANNEL } from "../shared/approval-guidance.ts";
-import { createBestEffortUsageReporter, UsageLifecycle } from "../shared/background-usage.ts";
+import { getUsageCostBreakdown } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/usage-totals.js";
+import { APPROVAL_GUIDANCE_CHANNEL } from "../../shared/approval-guidance.ts";
+import { createBestEffortUsageReporter, UsageLifecycle } from "../../shared/background-usage.ts";
 import { evaluateVibeCall } from "./vibe-policy.ts";
 
 function sessionStats(session: SessionManager): SessionStats {

@@ -13,7 +13,7 @@ import {
 	type Theme,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { Launch, SandboxAccess } from "../sandbox/access.ts";
+import type { Launch, SandboxAccess } from "../../sandbox/access.ts";
 import { BashJobs, type BashJob } from "./jobs.ts";
 import { bashOutcomeMessage, renderBashOutcome } from "./render.ts";
 import { createBashOperations } from "./sandbox.ts";

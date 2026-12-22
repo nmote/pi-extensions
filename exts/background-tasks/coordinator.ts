@@ -12,13 +12,13 @@ import {
 	type SessionEntry,
 	type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
-import { BASH_INTERRUPTION_TYPE, BASH_STATE_ENTRY, bashState, nextBashId, restoreBashState, type BashDispatch } from "../background-bash/history.ts";
-import { BashJobs, type BashJob } from "../background-bash/jobs.ts";
-import { bashOutcomeMessage, bashOutcomeType, commandPreview } from "../background-bash/render.ts";
+import { BASH_INTERRUPTION_TYPE, BASH_STATE_ENTRY, bashState, nextBashId, restoreBashState, type BashDispatch } from "./bash/history.ts";
+import { BashJobs, type BashJob } from "./bash/jobs.ts";
+import { bashOutcomeMessage, bashOutcomeType, commandPreview } from "./bash/render.ts";
 import { latestAssistantId, readBackgroundReceipts, type BackgroundDispatch } from "../shared/background-delivery.ts";
-import type { SubagentManager, SubagentSnapshot, UsageTotals } from "./manager.ts";
-import { summarizePurpose } from "./purpose.ts";
-import { isInterrupted } from "./status.ts";
+import type { SubagentManager, SubagentSnapshot, UsageTotals } from "./subagents/manager.ts";
+import { summarizePurpose } from "./subagents/purpose.ts";
+import { isInterrupted } from "./subagents/status.ts";
 import {
 	OUTCOME_MAX_BYTES,
 	OUTCOME_MAX_LINES,
@@ -33,7 +33,7 @@ import {
 	type PendingSubagentUsage,
 	type PersistedSubagentRun,
 	type SubagentNotificationDetails,
-} from "./state.ts";
+} from "./subagents/state.ts";
 
 const INTERRUPTION_TYPE = "subagents-interrupted";
 export const SUBAGENT_NOTIFICATION_TYPE = "subagents-outcome";

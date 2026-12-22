@@ -1,7 +1,7 @@
 import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE, SUBAGENT_GUIDANCE } from "../shared/background-delivery.ts";
 import { createBestEffortUsageReporter, UsageLifecycle } from "../shared/background-usage.ts";
 import { BASH_STATUS_KEY, SUBAGENTS_STATUS_KEY } from "../shared/footer-status.ts";
-import { registerBashTools } from "../background-bash/tools.ts";
+import { registerBashTools } from "./bash/tools.ts";
 import { supervisor, type Supervisor } from "../sandbox/access.ts";
 import { registerFileTools } from "../sandbox/files.ts";
 import { registerChildBash } from "../sandbox/child-bash.ts";
@@ -36,20 +36,20 @@ import {
 } from "../shared/subagent-protocol.ts";
 import { requestApprovalDialog, requestGuidance } from "../shared/approval-guidance.ts";
 import { VIBE_MODELS_CHANNEL } from "../shared/vibe-models.ts";
-import { probeVibeAliases, type VibeInvocation } from "./vibe.ts";
-import { evaluateVibeCall } from "./vibe-policy.ts";
+import { probeVibeAliases, type VibeInvocation } from "./subagents/vibe.ts";
+import { evaluateVibeCall } from "./subagents/vibe-policy.ts";
 import {
 	type DispatchDefaults,
 	resolveSubagentTask,
 	type SubagentTaskInput,
-} from "./agents.ts";
+} from "./subagents/agents.ts";
 import { SubagentCoordinator } from "./coordinator.ts";
-import { registerOutcomeRenderer } from "./outcome.ts";
-import { renderReceipt } from "./receipt.ts";
-import { SubagentWidget } from "./widget.ts";
-import { SubagentManager, type SubagentSnapshot } from "./manager.ts";
-import { resolvePiInvocation } from "./rpc.ts";
-import { upgradeSubagentSnapshot } from "./state.ts";
+import { registerOutcomeRenderer } from "./subagents/outcome.ts";
+import { renderReceipt } from "./subagents/receipt.ts";
+import { BackgroundTaskWidget } from "./widget.ts";
+import { SubagentManager, type SubagentSnapshot } from "./subagents/manager.ts";
+import { resolvePiInvocation } from "./subagents/rpc.ts";
+import { upgradeSubagentSnapshot } from "./subagents/state.ts";
 import {
 	clearSubagentModel,
 	describeSubagentModelPolicy,
@@ -61,8 +61,8 @@ import {
 	THINKING_LEVELS,
 	pickSubagentModel,
 	type SubagentModelsConfig,
-} from "./model-config.ts";
-import { formatSpawnCall } from "./purpose.ts";
+} from "./subagents/model-config.ts";
+import { formatSpawnCall } from "./subagents/purpose.ts";
 import {
 	formatActivity,
 	formatExpandedMetadata,
@@ -70,7 +70,7 @@ import {
 	formatRunStatus,
 	formatStatusList,
 	progressText,
-} from "./status.ts";
+} from "./subagents/status.ts";
 
 interface SubagentDetails {
 	operation: "spawn" | "continue" | "status" | "cancel";
@@ -81,7 +81,7 @@ interface SubagentHistory {
 	ctx: ExtensionContext;
 	manager: SubagentManager;
 	coordinator: SubagentCoordinator;
-	widget?: SubagentWidget;
+	widget?: BackgroundTaskWidget;
 	stopping?: Promise<void>;
 }
 
@@ -329,7 +329,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			widget?.update();
 			refreshBashStatus(ctx, coordinator.jobs.activeCount());
 		});
-		const widget = ctx.mode === "tui" ? new SubagentWidget(ctx, coordinator) : undefined;
+		const widget = ctx.mode === "tui" ? new BackgroundTaskWidget(ctx, coordinator) : undefined;
 		const next = { ctx, manager, coordinator, widget };
 		history = next;
 		coordinator.restore();

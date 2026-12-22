@@ -11,8 +11,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE } from "../shared/background-delivery.ts";
-import type { SandboxAccess } from "../sandbox/access.ts";
+import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE } from "../../shared/background-delivery.ts";
+import type { SandboxAccess } from "../../sandbox/access.ts";
 import type { BashJobs } from "./jobs.ts";
 import { bashOutcomeType, commandPreview, jobSummary, renderBashOutcome, safeDisplay } from "./render.ts";
 import { createBashOperations } from "./sandbox.ts";

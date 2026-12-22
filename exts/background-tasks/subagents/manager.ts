@@ -20,16 +20,16 @@ import {
 	taskPolicyAck,
 	SUBAGENT_RUN_ID_ENV,
 	SUBAGENT_TOKEN_ENV,
-} from "../shared/subagent-protocol.ts";
+} from "../../shared/subagent-protocol.ts";
 import {
 	cancellableEditor, type ApprovalGuidance, type GuidanceRequest, isGuidanceTitle, parseGuidanceRequest, GuidanceError, guidanceFailure,
-} from "../shared/approval-guidance.ts";
+} from "../../shared/approval-guidance.ts";
 import type { ResolvedSubagentTask } from "./agents.ts";
 import { type PiInvocation, resolvePiInvocation, RpcProcess } from "./rpc.ts";
 import { needsRecovery } from "./status.ts";
 import type { PersistedSubagentRun } from "./state.ts";
 import { VibeRun, type EvaluateVibeCall, type VibeInvocation } from "./vibe.ts";
-import type { Supervisor } from "../sandbox/access.ts";
+import type { Supervisor } from "../../sandbox/access.ts";
 import { resolveVibeAcpCommand } from "./acp.ts";
 import type { SubagentModelsConfig } from "./model-config.ts";
 

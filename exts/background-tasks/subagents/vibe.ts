@@ -3,12 +3,12 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getAgentDir, loadSkillsFromDir, SettingsManager, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { appendAgentConfig, loadAgentConfig } from "../agent-config/index.ts";
-import { agentConfigPaths } from "../agent-config/config.ts";
-import { loadConfig } from "../auto-approve/config.ts";
-import { buildMatchInput, exactCallSignature, matchesAnyDeny } from "../auto-approve/rules.ts";
-import { ESCALATION_CHOICES, formatToolCallPreview, parseGuidanceRequest, type ApprovalGuidance, type GuidanceRequest } from "../shared/approval-guidance.ts";
-import type { AutoApproveStat } from "../shared/subagent-protocol.ts";
+import { appendAgentConfig, loadAgentConfig } from "../../agent-config/index.ts";
+import { agentConfigPaths } from "../../agent-config/config.ts";
+import { loadConfig } from "../../auto-approve/config.ts";
+import { buildMatchInput, exactCallSignature, matchesAnyDeny } from "../../auto-approve/rules.ts";
+import { ESCALATION_CHOICES, formatToolCallPreview, parseGuidanceRequest, type ApprovalGuidance, type GuidanceRequest } from "../../shared/approval-guidance.ts";
+import type { AutoApproveStat } from "../../shared/subagent-protocol.ts";
 import {
 	AcpClient, findConfigOption, outcomeForOptionId, findVibeAcpCommand, selectOptionValues,
 	type AcpConfigOption, type AcpPermissionRequest,

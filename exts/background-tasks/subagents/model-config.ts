@@ -9,9 +9,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { vibeModel } from "../shared/vibe-models.ts";
-import { pickModel } from "../shared/small-model.ts";
-import type { NamedModel } from "../shared/small-model-picker.ts";
+import { vibeModel } from "../../shared/vibe-models.ts";
+import { pickModel } from "../../shared/small-model.ts";
+import type { NamedModel } from "../../shared/small-model-picker.ts";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ThinkingLevel[];
 
