@@ -117,7 +117,6 @@ await test("active widget batches streamed updates, ticks elapsed time, and stop
 	const rpc = harness("rpc");
 	rpc.setRuns(snapshot());
 	rpc.widget.update();
-	rpc.widget.toggle();
 	await rpc.widget.inspect();
 	rpc.widget.dispose();
 	assert.deepEqual(rpc.counts(), { installs: 0, clears: 0, renders: 0, reads: 0, disposals: 0 });
@@ -151,14 +150,6 @@ await test("widget condenses whole runs before hiding them and prioritizes appro
 		assert.match(narrow[1]!, /^\x1b\[33m! waiting/);
 		assert.match(narrow[2]!, /^◐ agent-1/);
 		assert.equal(narrow[3]!, "3 hidden · /jobs");
-
-		h.terminal.rows = 52;
-		h.widget.toggle();
-		const expanded = stripTerminalSequences(h.render(125).join("\n"));
-		assert.match(expanded, /123 this task \/ 456 lifetime/);
-		assert.match(expanded, /Lifetime cost: \$0\.034/);
-		assert.match(expanded, /Recent: .*Approval arrived/);
-		assert.match(expanded, /◐ agent-1/);
 	} finally { h.widget.dispose(); }
 });
 
@@ -196,7 +187,7 @@ await test("inspection hides the widget, pages through live details, and restore
 	} finally { h.widget.dispose(); }
 });
 
-await test("bash jobs share chronological rows, expansion, and the live budget with subagents", async (t) => {
+await test("the inspector shows details for both Bash and subagents until Alt+J restores compact rows", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 10_000 });
 	const h = harness();
 	try {
@@ -214,13 +205,17 @@ await test("bash jobs share chronological rows, expansion, and the live budget w
 		]);
 		assert.equal(h.render(100).length, 5);
 
-		h.widget.toggle();
-		const expanded = h.render(100);
-		assert.deepEqual(expanded.slice(3, 5), ["  Recent output", "  first"]);
-		assert.match(expanded.at(-1)!, /^◐ abc123/);
+		h.terminal.rows = 60;
+		const inspected = h.widget.inspect();
+		const details = h.inspectRows(100).join("\n");
+		assert.match(details, /Recent output\n  first\n  編集中/);
+		assert.match(details, /123 this task \/ 456 lifetime/);
+		h.key("\x1bj");
+		await inspected;
 
-		h.terminal.rows = 14;
-		assert.equal(h.render(100).at(-1), "1 hidden · /jobs");
+		h.terminal.rows = 10;
+		assert.equal(h.render(100).length, 3);
+		assert.match(h.render(100)[2]!, /^◐ abc123/);
 	} finally { h.widget.dispose(); }
 });
 

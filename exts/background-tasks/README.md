@@ -59,7 +59,7 @@ Restoring a history adds one notice to the parent’s context for interrupted ta
 ## Interactive display
 
 - **Dispatch receipts** show which tasks were accepted. Expand with `Ctrl+O` for the full assignments.
-- **Live status** appears above the editor while tasks run. `Alt+J` toggles compact and detailed views. Use `/jobs` to inspect tasks that don't fit or see recent Bash output. Elapsed time advances every second; costs and context update as the backend reports them. `30.0%/200k` means 30% of a 200k context window; `?` means unavailable.
+- **Live status** appears above the editor while tasks run. `Alt+J` or `/jobs` opens the scrollable inspector for all tasks. Press `Alt+J` or `Esc` to close it. Elapsed time advances every second; costs and context update as the backend reports them. `30.0%/200k` means 30% of a 200k context window; `?` means unavailable.
 - **Outcome cards** show elapsed time and either Bash exit status or subagent usage. `Ctrl+O` expands captured output or child activity.
 - **Footer** counts active and retained idle children and running commands, for example `[subagents: 1 active · 0 idle] [bash: 2 running]`.
 

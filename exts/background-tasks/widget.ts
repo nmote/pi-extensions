@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
-	replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi,
+	Key, matchesKey, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { BashJob } from "./bash/jobs.ts";
 import type { SubagentCoordinator } from "./coordinator.ts";
@@ -11,6 +11,7 @@ import {
 } from "./subagents/status.ts";
 
 const WIDGET_KEY = "subagents-live";
+export const JOBS_SHORTCUT = Key.alt("j");
 
 type BackgroundTask = { run: SubagentSnapshot } | { job: BashJob; output: string[] };
 
@@ -57,27 +58,19 @@ function compact(run: SubagentSnapshot, width: number, cwd: string, theme: Theme
 		...(directory ? [theme.fg("dim", truncateToWidth(`  ${plain(directory)}`, width, "…"))] : [])];
 }
 
-function expanded(run: SubagentSnapshot, width: number, theme: Theme, preview: boolean): string[] {
+function agentDetails(run: SubagentSnapshot, width: number, theme: Theme): string[] {
 	const recent = activity(run);
 	const color = waiting(run) ? "warning" : "accent";
 	const title = `${waiting(run) ? "! " : ""}${heading(run)}`;
-	const task = preview ? truncateToWidth(plain(run.task).replace(/\s+/g, " ").trim(), width, "…") : run.task;
-	let metadata = formatExpandedMetadata({ ...run, task });
-	if (preview) metadata = metadata.replace(/\n- (Context|Lifetime cost):/g, " · $1:");
 	const lines = wrapped(title, width).map((line) => theme.fg(color, line));
-	if (preview && recent.length) {
-		lines.push(theme.fg("dim", truncateToWidth(`Recent: ${plain(recent.at(-1)!)}`, width, "…")));
-	}
-	for (const field of metadata.split(/\r\n|\r|\n/)) {
+	for (const field of formatExpandedMetadata(run).split(/\r\n|\r|\n/)) {
 		const text = field.startsWith("- ") ? `  ${field.slice(2)}` : `  ${field}`;
 		const fieldColor = waiting(run) && field === `- Phase: ${run.phase}` ? "warning" : "text";
 		lines.push(...wrapped(text, width).map((line) => theme.fg(fieldColor, line)));
 	}
-	if (!preview || recent.length > 1) {
-		lines.push(theme.fg("dim", truncateToWidth("  Recent activity", width, "…")));
-		for (const entry of (preview ? recent.slice(-4, -1) : recent.length ? recent : ["(none yet)"])) {
-			lines.push(...wrapped(`  ${entry}`, width).map((line) => theme.fg("dim", line)));
-		}
+	lines.push(theme.fg("dim", truncateToWidth("  Recent activity", width, "…")));
+	for (const entry of recent.length ? recent : ["(none yet)"]) {
+		lines.push(...wrapped(`  ${entry}`, width).map((line) => theme.fg("dim", line)));
 	}
 	return lines;
 }
@@ -99,50 +92,36 @@ function compactJob(job: BashJob, output: string[], width: number, theme: Theme,
 	return [theme.fg("accent", clip(`${label} — ${command}`)), theme.fg("dim", clip(`  ${timing} · ${recent ?? "(no output yet)"}`))];
 }
 
-function expandedTask(task: BackgroundTask, width: number, theme: Theme, now: number, preview: boolean): string[] {
-	if ("run" in task) return expanded(task.run, width, theme, preview);
+function taskDetails(task: BackgroundTask, width: number, theme: Theme, now: number): string[] {
+	if ("run" in task) return agentDetails(task.run, width, theme);
 	const { job, output } = task;
 	return [
-		...(preview ? compactJob(job, output, width, theme, now, false) : [
-			...wrapped(`bash (${job.id}) — ${job.status} · ${jobTiming(job, now)}`, width).map((line) => theme.fg("accent", line)),
-			...wrapped(`  Command: ${job.command}`, width).map((line) => theme.fg("text", line)),
-		]),
-		...(!preview || output.length > 1 ? [theme.fg("dim", truncateToWidth("  Recent output", width, "…"))] : []),
-		...(preview ? output.slice(-4, -1) : output.length ? output : ["(none yet)"])
+		...wrapped(`bash (${job.id}) — ${job.status} · ${jobTiming(job, now)}`, width).map((line) => theme.fg("accent", line)),
+		...wrapped(`  Command: ${job.command}`, width).map((line) => theme.fg("text", line)),
+		theme.fg("dim", truncateToWidth("  Recent output", width, "…")),
+		...(output.length ? output : ["(none yet)"])
 			.flatMap((line) => wrapped(`  ${line}`, width).map((line) => theme.fg("dim", line))),
 	];
 }
 
 function renderWidget(
-	tasks: BackgroundTask[], width: number, height: number, cwd: string, theme: Theme, isExpanded: boolean,
+	tasks: BackgroundTask[], width: number, height: number, cwd: string, theme: Theme,
 ): string[] {
 	if (width < 1 || height < 1 || !tasks.length) return [];
-	const budget = Math.max(1, Math.min(isExpanded ? 14 : 8, Math.floor(height * (isExpanded ? 0.4 : 0.3))));
+	const budget = Math.max(1, Math.min(8, Math.floor(height * 0.3)));
 	const header = budget >= 3 ? [theme.fg("dim", "─ Background tasks ".padEnd(width, "─").slice(0, width))] : [];
 	const maxRows = budget - header.length;
 	const needsUser = (task: BackgroundTask) => "run" in task && waiting(task.run);
 	const ordered = tasks.slice().sort((a, b) => Number(needsUser(b)) - Number(needsUser(a)));
 	const hint = (hidden: number) => {
-		const full = hidden ? `${hidden} hidden · /jobs` : "/jobs · more details";
-		const short = hidden ? `+${hidden} /jobs` : "/jobs";
+		const full = `${hidden} hidden · /jobs`;
+		const short = `+${hidden} /jobs`;
 		return theme.fg("dim", truncateToWidth(visibleWidth(full) <= width ? full : short, width, "…"));
 	};
 	const now = Date.now();
 	const renderTask = (task: BackgroundTask, summary: boolean) => "run" in task
 		? compact(task.run, width, cwd, theme, now, summary)
 		: compactJob(task.job, task.output, width, theme, now, summary);
-	if (isExpanded && maxRows > 1) {
-		const [first, ...rest] = ordered;
-		const details = expandedTask(first!, width, theme, now, true);
-		if (details.length + rest.length <= maxRows) {
-			return [...header, ...details, ...rest.flatMap((task) => renderTask(task, true))];
-		}
-		const visible = Math.max(0, maxRows - details.length - 1);
-		return [
-			...header, ...details.slice(0, maxRows - 1),
-			...rest.slice(0, visible).flatMap((task) => renderTask(task, true)), hint(rest.length - visible),
-		];
-	}
 	const totalRows = ordered.reduce((sum, task) => sum + ("run" in task && task.run.cwd !== cwd ? 3 : 2), 0);
 	if (totalRows <= maxRows) return [...header, ...ordered.flatMap((task) => renderTask(task, false))];
 	const visible = ordered.length <= maxRows ? ordered.length : maxRows - 1;
@@ -154,7 +133,6 @@ function renderWidget(
 export class BackgroundTaskWidget {
 	private readonly cwd: string;
 	private tasks: BackgroundTask[] = [];
-	private expanded = false;
 	private disposed = false;
 	private pending = false;
 	private requestWidgetRender?: () => void;
@@ -196,7 +174,7 @@ export class BackgroundTaskWidget {
 							const height = tui.terminal.rows;
 							if (!cache || cache.width !== width || cache.height !== height) {
 								cache = { width, height, lines: renderWidget(
-									this.tasks, width, height, this.cwd, this.ctx.ui.theme, this.expanded,
+									this.tasks, width, height, this.cwd, this.ctx.ui.theme,
 								) };
 							}
 							return cache.lines;
@@ -211,12 +189,6 @@ export class BackgroundTaskWidget {
 			}
 			this.inspector?.refresh();
 		});
-	}
-
-	toggle(): void {
-		if (this.ctx.mode !== "tui" || this.disposed) return;
-		this.expanded = !this.expanded;
-		this.requestWidgetRender?.();
 	}
 
 	private refresh(): void {
@@ -268,7 +240,7 @@ export class BackgroundTaskWidget {
 							const now = Date.now();
 							cache = {
 								width, title: progress ? `Background tasks · ${progress}` : "No active background tasks",
-								rows: this.tasks.flatMap((task, index) => [...(index ? [""] : []), ...expandedTask(task, width, theme, now, false)]),
+								rows: this.tasks.flatMap((task, index) => [...(index ? [""] : []), ...taskDetails(task, width, theme, now)]),
 							};
 						}
 						const { rows, title } = cache;
@@ -278,11 +250,11 @@ export class BackgroundTaskWidget {
 						return [
 							theme.fg("accent", truncateToWidth(title, width, "…")),
 							...rows.slice(offset, offset + page),
-							theme.fg("dim", truncateToWidth(`Esc close · ↑↓ / PgUp PgDn${range}`, width, "…")),
+							theme.fg("dim", truncateToWidth(`Esc/Alt+J close · ↑↓ / PgUp PgDn${range}`, width, "…")),
 						];
 					},
 					handleInput: (data) => {
-						if (keybindings.matches(data, "tui.select.cancel")) { done(); return; }
+						if (matchesKey(data, JOBS_SHORTCUT) || keybindings.matches(data, "tui.select.cancel")) { done(); return; }
 						if (keybindings.matches(data, "tui.select.up")) offset--;
 						else if (keybindings.matches(data, "tui.select.down")) offset++;
 						else if (keybindings.matches(data, "tui.select.pageUp")) offset -= page;

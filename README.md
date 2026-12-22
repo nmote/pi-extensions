@@ -34,7 +34,7 @@ extension's README lists its commands, agent tools, and usage requirements.
 | Shortcut | Action | Extension |
 |---|---|---|
 | `Alt+L` | Repaint the screen | [redraw](exts/redraw/README.md) |
-| `Alt+J` | Toggle compact and detailed live status | [background-tasks](exts/background-tasks/README.md) |
+| `Alt+J` | Toggle the background task inspector | [background-tasks](exts/background-tasks/README.md) |
 | `Ctrl+Alt+A` | Cycle approval modes | [auto-approve](exts/auto-approve/README.md) |
 | `Ctrl+Alt+O` | Toggle the conversation-only snapshot | [conversation-only](exts/conversation-only/README.md) |
 | `Escape` or `Ctrl+C` | Close the conversation-only snapshot while it is open | [conversation-only](exts/conversation-only/README.md) |

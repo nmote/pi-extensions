@@ -17,7 +17,7 @@ import {
 	type ToolRenderResultOptions,
 	truncateHead,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Container, Key, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { type Component, Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
 	AUTO_APPROVE_STATE_CHANNEL,
@@ -46,7 +46,7 @@ import {
 import { SubagentCoordinator } from "./coordinator.ts";
 import { registerOutcomeRenderer } from "./subagents/outcome.ts";
 import { renderReceipt } from "./subagents/receipt.ts";
-import { BackgroundTaskWidget } from "./widget.ts";
+import { BackgroundTaskWidget, JOBS_SHORTCUT } from "./widget.ts";
 import { SubagentManager, type SubagentSnapshot } from "./subagents/manager.ts";
 import { resolvePiInvocation } from "./subagents/rpc.ts";
 import { upgradeSubagentSnapshot } from "./subagents/state.ts";
@@ -527,9 +527,9 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		},
 	});
 
-	pi.registerShortcut(Key.alt("j"), {
-		description: "Toggle compact or expanded live job status",
-		handler: async () => { history?.widget?.toggle(); },
+	pi.registerShortcut(JOBS_SHORTCUT, {
+		description: "Toggle the background task inspector",
+		handler: async () => history?.widget?.inspect(),
 	});
 	pi.registerCommand("subagents", {
 		description: "Show status, inspect active tasks with /subagents live, or /subagents cancel <id|all>",
