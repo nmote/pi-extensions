@@ -1,6 +1,6 @@
 # Agent config
 
-Loads shared instructions with recursive `@path` imports.
+Loads shared instructions with recursive `@path` imports. Pi records them in sessions and exports as the `global_user_instructions` system prompt section.
 
 ## Slash commands
 

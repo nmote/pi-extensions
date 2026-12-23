@@ -69,8 +69,12 @@ export default function agentConfigExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("before_agent_start", (event) => {
-		const systemPrompt = appendAgentConfig(event.systemPrompt, state);
-		return systemPrompt === undefined ? undefined : { systemPrompt };
+		const { sections } = event.systemPromptOptions;
+		if (state.ok && state.content) {
+			sections.global_user_instructions = state.content.replace(/\r?\n$/, "");
+		} else {
+			delete sections.global_user_instructions;
+		}
 	});
 
 	pi.registerCommand("agent-config", {

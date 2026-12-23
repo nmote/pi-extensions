@@ -34,23 +34,26 @@ try {
 	const ctx = { hasUI: true, ui: { notify(message: string) { diagnostics = message; } } };
 	let diagnostics = "";
 	assert.deepEqual(handlers.get("input")!({}, ctx), { action: "continue" });
-	assert.equal(handlers.get("before_agent_start")!({ systemPrompt: "base" }).systemPrompt, "base");
+	const sections = { other: "preserved" };
+	const start = () => handlers.get("before_agent_start")!({ systemPromptOptions: { sections } });
+	assert.equal(start(), undefined);
+	assert.deepEqual(sections, { other: "preserved" });
 	await command.handler("", ctx);
 	assert.match(diagnostics, /status: absent \(optional\)/);
 
 	mkdirSync(join(temp, "agent"), { recursive: true });
 	writeFileSync(alternate.root, "instructions\n");
 	assert.deepEqual(handlers.get("input")!({}, ctx), { action: "continue" });
-	assert.equal(
-		handlers.get("before_agent_start")!({ systemPrompt: "base" }).systemPrompt,
-		"base\n\n<global_user_instructions>\ninstructions\n</global_user_instructions>",
-	);
+	assert.equal(start(), undefined);
+	assert.deepEqual(sections, { other: "preserved", global_user_instructions: "instructions" });
 	await command.handler("", ctx);
 	assert.match(diagnostics, /status: loaded/);
 
 	writeFileSync(alternate.root, "@./missing.md\n");
 	assert.deepEqual(handlers.get("input")!({}, ctx), { action: "handled" });
 	assert.match(diagnostics, /Agent config blocked/);
+	start();
+	assert.deepEqual(sections, { other: "preserved" });
 	await command.handler("", ctx);
 	assert.match(diagnostics, /status: blocked/);
 	const state = loadAgentConfig(alternate, home);
