@@ -272,11 +272,6 @@ async function main(): Promise<void> {
 			"reads of the Pi install dir and the running installation's docs/examples are approved without evaluation",
 			installDocResults.every((result) => result === undefined) && evaluatorRequests.length === 0,
 		);
-		check(
-			"@-prefixed absolute install-dir read is approved without evaluation",
-			(await gate({ toolName: "read", input: { path: `@${installDocReads[0]}` } }, ctx)) === undefined &&
-				evaluatorRequests.length === 0,
-		);
 		for (const metadata of [".git", ".hg"]) {
 			for (const path of [`${metadata}/config`, `/shared/x/${metadata}/config`]) {
 				check(

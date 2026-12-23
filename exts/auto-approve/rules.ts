@@ -275,11 +275,11 @@ function expandHomePath(path: string, homeDir?: string): string {
 
 /**
  * Absolute path a tool opens for `targetPath`, resolved lexically, or undefined
- * for an empty path. Tool-path `@` prefixes and `~` are expanded.
+ * for an empty path. Expands `~`.
  */
 export function absoluteToolPath(targetPath: string, executionCwd: string, homeDir?: string): string | undefined {
 	if (typeof targetPath !== "string") return undefined;
-	const path = expandHomePath(targetPath.startsWith("@") ? targetPath.slice(1) : targetPath, homeDir);
+	const path = expandHomePath(targetPath, homeDir);
 	if (path.length === 0) return undefined;
 	return isAbsolute(path) ? resolve(path) : resolve(executionCwd, path);
 }
@@ -311,10 +311,9 @@ function contains(root: string, abs: string): boolean {
 
 /**
  * True if `targetPath` resolves inside cwd or any of `roots`.
- * Relative targets resolve against executionCwd; relative roots resolve against
- * cwd. Tool-path `@` prefixes and `~` are expanded. Containment is checked
- * lexically and, given `realPath`, also between the symlink-resolved target and
- * roots; an unresolvable target is out of scope.
+ * Relative targets resolve against executionCwd; relative roots resolve against cwd.
+ * Check containment lexically and, given `realPath`, after resolving symlinks.
+ * An unresolvable target is out of scope.
  */
 export function isPathWithinRoots(
 	targetPath: string,

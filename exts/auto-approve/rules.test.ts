@@ -176,8 +176,8 @@ check(
 	isAgentSkillRead(skillRead("~/.pi/agent/skills/logs/SKILL.md"), agentDir, "/workspace", home),
 );
 check(
-	"allow @-prefixed global skill read",
-	isAgentSkillRead(skillRead("@~/.pi/agent/skills/logs/SKILL.md"), agentDir, "/workspace", home),
+	"@~ is a literal directory, not the global skills root",
+	!isAgentSkillRead(skillRead("@~/.pi/agent/skills/logs/SKILL.md"), agentDir, "/workspace", home),
 );
 check(
 	"reject global skill sibling",
@@ -200,7 +200,7 @@ check("absolute path in cwd in scope", isPathWithinRoots("/workspace/current/a.t
 check("@-prefixed path in cwd in scope", isPathWithinRoots("@src/a.ts", cwd, []));
 check("parent escape out of scope", !isPathWithinRoots("../secret", cwd, []));
 check("absolute outside out of scope", !isPathWithinRoots("/etc/passwd", cwd, []));
-check("@-prefixed absolute path outside is out of scope", !isPathWithinRoots("@/etc/passwd", cwd, []));
+check("@/ is relative to cwd", isPathWithinRoots("@/etc/passwd", cwd, []));
 check("home-relative path outside is out of scope", !isPathWithinRoots("~/secret", cwd, [], cwd, home));
 check("extra write root in scope", isPathWithinRoots("/tmp/build/x", cwd, ["/tmp/build"]));
 check("relative write root resolves against cwd", isPathWithinRoots("../build/x", cwd, ["../build"]));
@@ -239,7 +239,7 @@ check(
 check("detect .git path", isVersionControlMetadataPath(".git/config", cwd, home));
 check("detect .hg path", isVersionControlMetadataPath("src/.hg/store", cwd, home));
 check("detect absolute metadata path", isVersionControlMetadataPath(`${cwd}/.git/index`, cwd, home));
-check("detect @-prefixed metadata path", isVersionControlMetadataPath("@.hg/hgrc", cwd, home));
+check("@.hg is not metadata", !isVersionControlMetadataPath("@.hg/hgrc", cwd, home));
 check("resolve traversal into metadata", isVersionControlMetadataPath("src/../.git/config", cwd, home));
 check("allow similarly named directory", !isVersionControlMetadataPath(".github/workflows/ci.yml", cwd, home));
 check("allow path resolving out of metadata", !isVersionControlMetadataPath(".git/../src/a.ts", cwd, home));
