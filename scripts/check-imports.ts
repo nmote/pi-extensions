@@ -79,7 +79,7 @@ export function runtimeSpecifiers(fileName: string, source: string): Array<{ lin
 function extensionSources(directory: string): string[] {
 	const files: string[] = [];
 	for (const entry of readdirSync(directory, { withFileTypes: true })) {
-		if (entry.name === "node_modules") continue;
+		if (entry.name === "node_modules" || entry.name === ".worktrees") continue;
 		const path = join(directory, entry.name);
 		if (entry.isDirectory()) files.push(...extensionSources(path));
 		else if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) files.push(path);

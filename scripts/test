@@ -31,7 +31,7 @@ if [ ! -x "$tsx" ]; then
     exit 1
 fi
 
-test_files=$(find "$target" -type f -name '*.test.ts' -not -path '*/node_modules/*' | LC_ALL=C sort)
+test_files=$(find "$target" -type d \( -name node_modules -o -name .worktrees \) -prune -o -type f -name '*.test.ts' -print | LC_ALL=C sort)
 if [ -z "$test_files" ]; then
     echo "no tests found under $scope" >&2
     exit 1
