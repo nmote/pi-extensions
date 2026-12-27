@@ -11,11 +11,11 @@ const ESCAPE = "autonomy_escape";
 const ERROR_LIMIT = "two consecutive provider errors";
 type State = { id: string; armed?: true; previousError?: true; stopped?: string; errorLimit?: true };
 
-function nudge(id: string) {
+function nudge(id: string, content?: string) {
 	return {
 		customType: NUDGE,
 		details: { id },
-		content: `Autonomous mode is active for backlog item ${id}. Read the item and continue authorized work until it is done. This grants no additional approvals. A progress summary is not a stopping point. If blocked, pursue other authorized work on the objective. Only if none can proceed, use autonomy_escape and explain the blocker.`,
+		content: content ?? `Autonomous mode is active for backlog item ${id}. Read the item and continue authorized work until it is done. This grants no additional approvals. A progress summary is not a stopping point. If blocked, pursue other authorized work on the objective. Only if none can proceed, use autonomy_escape and explain the blocker.`,
 		display: true,
 	};
 }
@@ -128,6 +128,13 @@ export default function autonomous(pi: ExtensionAPI) {
 		},
 	});
 
+	pi.on("session_compact", () => {
+		if (!state || state.stopped || state.armed) return;
+		const checkpoint = "Before resuming work, step back and reconsider your approach in light of the original objective. " +
+			"Are recent changes making subsequent progress easier, or accumulating more work of the same kind? " +
+			"Would you choose this approach if starting fresh today? Continue with the current approach if it remains the best one.";
+		pi.sendMessage(nudge(state.id, checkpoint), { deliverAs: "steer" });
+	});
 	pi.on("input", (event) => {
 		userPrompt = event.source !== "extension";
 	});

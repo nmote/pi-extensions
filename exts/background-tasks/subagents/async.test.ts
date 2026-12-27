@@ -239,7 +239,11 @@ try {
 		const nudge = requests[1]!.at(-1);
 		assert.ok(nudge?.role === "user");
 		assert.match(contentText(nudge.content), /abc123.*autonomy_escape/);
+		session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+		await session.compact();
+		assert.equal(requests.length, 3, "compaction does not wake the waiting agent");
 		await settled(session.prompt("Also check the docs"), "new prompt while waiting on a child");
+		assert.equal(requests[3]!.filter((m) => m.role === "user" && contentText(m.content).includes("original objective")).length, 1);
 		assert.ok(session.getActiveToolNames().includes("autonomy_escape"));
 		await session.prompt("/pause");
 		await session.reload();
@@ -255,6 +259,9 @@ try {
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 	}, (pi) => {
 		autonomous(pi);
+		pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
+			compaction: { summary: "Waiting on a child", firstKeptEntryId, tokensBefore },
+		}));
 		pi.on("turn_end", async () => { if (completing) await objective("done"); });
 	});
 	console.log("  ok  autonomy nudges once, yields to a child, and stops on pause, escape or completion");

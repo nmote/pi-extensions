@@ -10,4 +10,6 @@ After Pi finishes its own retries, one provider error allows the usual nudge. A 
 
 `/pause` stops nudges without cancelling current work or background result delivery. Steering messages, queued follow-ups and new prompts while idle keep autonomy active. Aborts stop nudges immediately. The agent can call `autonomy_escape` when a blocker prevents all authorized progress.
 
+While autonomy is active, each successful compaction prompts the agent to reconsider its approach against the original objective. This nudge doesn’t start a turn on its own.
+
 Compaction and `/reload` preserve the mode. Reopening, forking or navigating session history restores the objective paused. Restoration never sends a nudge on its own.
