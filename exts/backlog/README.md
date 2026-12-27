@@ -2,6 +2,8 @@
 
 Tracks repository-labeled work across sessions, with parent/child plans, dependencies, and lifecycle status. Ask the agent to record longer-lived work here rather than in session notes or todos.
 
+The footer shows `open · in progress` counts, including blocked items.
+
 ## Slash commands
 
 - `/backlog [repository path|all|item ID]` — List active items for the current repository, another repository, or all repositories; an item ID shows its full contents.

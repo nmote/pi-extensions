@@ -61,7 +61,7 @@ try {
 	await handlers.get("session_start")!({}, ctx);
 	assert.equal(statuses.at(-1), undefined);
 	await tool.execute("add", { operations: [{ action: "add", title: "Test" }] }, undefined, undefined, ctx);
-	assert.deepEqual(statuses.at(-1), { color: "dim", text: "[backlog: 1 open]" });
+	assert.deepEqual(statuses.at(-1), { color: "dim", text: "1 · 0" });
 	const graph = completions.get("backlog-graph")!;
 	const [item] = (await graph(""))!;
 	assert.equal(item.description, "Test");

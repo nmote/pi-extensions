@@ -371,9 +371,10 @@ async function main(): Promise<void> {
 		const legacyItem = parseItem(ship, `${legacy}\nMarked approved.\n`);
 		check("legacy approval is history, not a writable status", legacyItem.status === "open" && legacyItem.body.endsWith("Marked approved.") &&
 			await rejects(runBacklogOperations(deps, [{ action: "update", id: ship, status: "approved" }], context), /status must be/));
-		const snapshot = await deps.load();
-		check("footer separates blocked items", statusSummary(snapshot, "~/repos/project") === "1 open · 1 blocked" &&
-			statusSummary(snapshot, "~/other") === undefined);
+		const footer = async () => statusSummary(await deps.load(), "~/repos/project");
+		check("footer counts blocked open items", await footer() === "2 · 0");
+		await runBacklogOperations(deps, [build, ship].map(id => ({ action: "update", id, status: "in_progress" })), context);
+		check("footer counts blocked work in progress", await footer() === "0 · 2");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

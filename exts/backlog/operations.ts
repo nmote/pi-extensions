@@ -170,16 +170,14 @@ function blockers(snapshot: StoreSnapshot, item: BacklogItem): string[] {
 	return (item.dependsOn ?? []).filter((id) => snapshot.items.get(id)?.item.status !== "done");
 }
 
-/** Counts of `repo`'s active items, e.g. "2 open · 1 blocked"; blocked items count only as blocked. */
 export function statusSummary(snapshot: StoreSnapshot, repo: string): string | undefined {
-	const counts = new Map<string, number>(["open", "in progress", "blocked"].map((label) => [label, 0]));
+	let open = 0, working = 0;
 	for (const { item } of snapshot.items.values()) {
-		if (!ACTIVE_STATUSES.includes(item.status) || !item.repos.includes(repo)) continue;
-		const label = blockers(snapshot, item).length ? "blocked" : item.status.replace("_", " ");
-		counts.set(label, counts.get(label)! + 1);
+		if (!item.repos.includes(repo)) continue;
+		if (item.status === "open") open++;
+		if (item.status === "in_progress") working++;
 	}
-	const parts = [...counts].filter(([, count]) => count > 0).map(([label, count]) => `${count} ${label}`);
-	return parts.length ? parts.join(" · ") : undefined;
+	return open || working ? `${open} · ${working}` : undefined;
 }
 
 function summary(snapshot: StoreSnapshot, item: BacklogItem): string {
