@@ -109,12 +109,13 @@ export async function provision(repo: Repository, name: string) {
 	} else if (!validName.test(key)) throw new Error("Use a simple worktree name or # followed by a backlog ID");
 	const parent = join(repo.root, ".worktrees", backlog ? "backlog" : "named");
 	const path = join(parent, key);
+	const destination = { cwd: path, backlogId: backlog ? key : undefined };
 	const existing = repo.trees.find(t => t.path === path);
 	if (existing) {
 		if (existing.managed?.name !== name || (await ownership(repo.root, path))?.token !== existing.managed.token) {
 			throw new Error(`Not a managed worktree: ${path}`);
 		}
-		return path;
+		return destination;
 	}
 	const base = backlog ? await baseBranch(repo.root) : "HEAD";
 	if (await git(repo.root, "ls-files", "--", ".worktrees")) throw new Error(".worktrees contains tracked files");
@@ -131,7 +132,7 @@ export async function provision(repo: Repository, name: string) {
 	}
 	const admin = await git(path, "rev-parse", "--absolute-git-dir");
 	await writeFile(join(admin, marker), `${name}\n${randomUUID()}`, { flag: "wx" });
-	return path;
+	return destination;
 }
 
 export async function checkedPath(repo: Repository, tree: Worktree) {

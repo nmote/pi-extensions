@@ -260,18 +260,11 @@ function listItems(snapshot: StoreSnapshot, operation: BacklogOperation): string
 			else childrenByParent.set(item.parent, [item]);
 		}
 		rendered = [];
-		for (const p of parents) {
-			rendered.push(itemLine(snapshot, p, allRepos || p.repos.length > 1));
-			const children = childrenByParent.get(p.id);
-			if (children) {
-				for (const child of children) {
-					rendered.push(`  ${itemLine(snapshot, child, allRepos || child.repos.length > 1)}`);
-				}
-			}
+		function render(item: BacklogItem, indent: string) {
+			rendered.push(indent + itemLine(snapshot, item, allRepos || item.repos.length > 1));
+			for (const child of childrenByParent.get(item.id) ?? []) render(child, indent + "  ");
 		}
-		for (const orphan of orphans) {
-			rendered.push(itemLine(snapshot, orphan, allRepos || orphan.repos.length > 1));
-		}
+		for (const root of [...parents, ...orphans]) render(root, "");
 	}
 	const lines = rendered.length
 		? [`backlog items for ${scope} (${items.length}):`, ...rendered]

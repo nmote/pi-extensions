@@ -6,7 +6,10 @@ The footer shows `open · in progress` counts, including blocked items.
 
 ## Slash commands
 
-- `/backlog [repository path|all|item ID]` — List active items for the current repository, another repository, or all repositories; an item ID shows its full contents.
+- `/backlog [repository path|all]` — List active items. `▶` marks the session’s item.
+- `/backlog ID` — Associate and display an item. `/backlog clear` removes the association. Use `/pause` first if autonomy is armed or active.
+
+The footer shows `#ID` across reloads, tree navigation and resumes. Association does not assign work or change status.
 - `/backlog-graph <item ID> [--only] [--depth n] [--html|--svg|--png]` — Save and open the item's connected graph (HTML wrapper with themed background by default, or raw SVG/PNG with `--svg`/`--png`; flags may precede the ID). Requires Graphviz `dot` and macOS `open` or Linux `xdg-open`; the notification reports the saved path even if opening fails.
 
 ## Agent tools

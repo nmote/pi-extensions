@@ -13,6 +13,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import autonomous from "../../autonomous/index.ts";
+import { associatedItem, ASSOCIATION_ENTRY } from "../../backlog/association.ts";
+import backlog from "../../backlog/index.ts";
 import { formatItem } from "../../backlog/store.ts";
 import { registerSubagents } from "../index.ts";
 
@@ -127,6 +129,18 @@ async function inSession(
 	}
 }
 
+function withAutonomy(pi: ExtensionAPI) {
+	backlog(pi);
+	autonomous(pi);
+}
+
+async function associate(session: AgentSession) {
+	initTheme("dark");
+	if (!session.extensionRunner.hasUI()) session.extensionRunner.setUIContext(session.extensionRunner.getUIContext(), "rpc");
+	await session.prompt("/backlog abc123");
+	assert.equal(associatedItem(session.sessionManager), "abc123");
+}
+
 function acknowledgedChild(request: Request, index: number): string {
 	const result = request.find((message) => message.role === "toolResult" && message.toolCallId === "dispatch");
 	assert.ok(result?.role === "toolResult" && !result.isError, "dispatch acknowledgment is in model context");
@@ -144,6 +158,31 @@ try {
 		id: "abc123", title: "Test", status, repos: [root], created: "today", updated: "today", body: "",
 	}));
 	await objective("open");
+	await inSession("rpc", () => text("Unexpected turn"), async (session) => {
+		const notifications: string[] = [];
+		session.extensionRunner.setUIContext({
+			...session.extensionRunner.getUIContext(),
+			notify(message) { notifications.push(message); },
+		}, "rpc");
+		await session.prompt("/autonomous");
+		assert.match(notifications.at(-1)!, /\/backlog/);
+		await associate(session);
+		await session.prompt("/autonomous abc123");
+		assert.match(notifications.at(-1)!, /no arguments/);
+		assert.ok(!session.sessionManager.getEntries().some(e => e.type === "custom" && e.customType === "autonomous"));
+		await session.prompt("/autonomous");
+		await session.prompt("/backlog clear");
+		assert.match(notifications.at(-1)!, /\/pause/);
+		assert.equal(associatedItem(session.sessionManager), "abc123");
+		// A stale persisted objective must not survive a reload.
+		session.sessionManager.appendCustomEntry(ASSOCIATION_ENTRY, { id: "def456", sessionId: session.sessionManager.getSessionId() });
+		await session.reload();
+		const last = session.sessionManager.getBranch().reverse().find(e => e.type === "custom" && e.customType === "autonomous");
+		assert.ok(last?.type === "custom");
+		assert.deepEqual(last.data, { id: "abc123", stopped: "backlog association changed" });
+	}, withAutonomy);
+	console.log("  ok  autonomy requires an association and guards it while armed");
+
 	for (const reason of ["two consecutive provider errors", "interrupted"]) {
 		const interrupt = reason === "interrupted";
 		const expected = interrupt ? 2 : 4;
@@ -151,12 +190,13 @@ try {
 			if (number === 2 || number === 5) return text("Progress summary");
 			return new Error(number === 4 ? "Monthly usage limit reached" : "Policy rejection");
 		}, async (session, requests) => {
+			await associate(session);
 			let footer: string | undefined;
 			session.extensionRunner.setUIContext({
 				...session.extensionRunner.getUIContext(),
 				setStatus(key, value) { if (key === "autonomous") footer = value; },
 			});
-			await session.prompt("/autonomous abc123");
+			await session.prompt("/autonomous");
 			await settled(session.prompt("Start"), `autonomy stop: ${reason}`);
 			assert.equal(requests.length, expected);
 			for (const request of requests.slice(1)) {
@@ -174,7 +214,7 @@ try {
 			assert.deepEqual(last.data, { id: "abc123", stopped: reason, ...(!interrupt && { errorLimit: true }) });
 			assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 		}, (pi) => {
-			autonomous(pi);
+			withAutonomy(pi);
 			let turns = 0;
 			pi.on("turn_end", (_, ctx) => {
 				turns++;
@@ -186,7 +226,8 @@ try {
 	console.log("  ok  autonomy resets after success and stops on consecutive errors or interruption");
 
 	await inSession("rpc", () => new Error("Policy rejection"), async (session, requests) => {
-		await session.prompt("/autonomous abc123");
+		await associate(session);
+		await session.prompt("/autonomous");
 		await settled(session.prompt("Start"), "abort during the second error boundary");
 		assert.equal(requests.length, 2);
 		const last = session.sessionManager.getBranch().reverse().find((entry) =>
@@ -194,7 +235,7 @@ try {
 		assert.ok(last?.type === "custom");
 		assert.deepEqual(last.data, { id: "abc123", stopped: "interrupted" });
 	}, (pi) => {
-		autonomous(pi);
+		withAutonomy(pi);
 		let boundaries = 0;
 		pi.on("agent_before_settle", (_, ctx) => { if (++boundaries === 2) ctx.abort(); });
 	});
@@ -208,7 +249,8 @@ try {
 		if (number === 6) return [call("escape", "autonomy_escape", { reason: "Unexpected retry" })];
 		return new Error("Provider failure");
 	}, async (session, requests) => {
-		await session.prompt("/autonomous abc123");
+		await associate(session);
+		await session.prompt("/autonomous");
 		await settled(session.prompt("Delegate"), "error while waiting for a child");
 		await until(() => !!decide, "child dialog");
 		assert.equal(requests.length, 2);
@@ -217,7 +259,7 @@ try {
 		assert.ok(sees(requests[2]!, "user decision: Approve once"));
 		assert.equal(requests.length, 5);
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
-	}, autonomous, () => new Promise((resolve) => { decide = resolve; }));
+	}, withAutonomy, () => new Promise((resolve) => { decide = resolve; }));
 	console.log("  ok  a child result resumes autonomy after an error without a duplicate nudge");
 
 	let completing = false;
@@ -226,7 +268,8 @@ try {
 		if (number === 5) return [call("escape", "autonomy_escape", { reason: "Need a decision" })];
 		return text("Progress summary");
 	}, async (session, requests) => {
-		await session.prompt("/autonomous abc123");
+		await associate(session);
+		await session.prompt("/autonomous");
 		assert.ok(session.isIdle && requests.length === 0, "arming does not start a turn");
 		await session.reload();
 		await settled(session.prompt("Prioritize the tests"), "autonomy waiting on a child");
@@ -245,20 +288,26 @@ try {
 		await settled(session.prompt("Also check the docs"), "new prompt while waiting on a child");
 		assert.equal(requests[3]!.filter((m) => m.role === "user" && contentText(m.content).includes("original objective")).length, 1);
 		assert.ok(session.getActiveToolNames().includes("autonomy_escape"));
+		session.extensionRunner.setUIContext(session.extensionRunner.getUIContext(), "rpc");
+		await session.prompt("/backlog clear");
+		assert.equal(associatedItem(session.sessionManager), "abc123");
 		await session.prompt("/pause");
+		await session.prompt("/backlog clear");
+		assert.equal(associatedItem(session.sessionManager), undefined);
 		await session.reload();
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
-		await session.prompt("/autonomous abc123");
+		await associate(session);
+		await session.prompt("/autonomous");
 		await settled(session.prompt("Resume"), "escape and final explanation");
 		assert.equal(requests.length, 6);
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 		completing = true;
-		await session.prompt("/autonomous abc123");
+		await session.prompt("/autonomous");
 		await settled(session.prompt("Finish"), "completed objective");
 		assert.equal(requests.length, 7);
 		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
 	}, (pi) => {
-		autonomous(pi);
+		withAutonomy(pi);
 		pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
 			compaction: { summary: "Waiting on a child", firstKeptEntryId, tokensBefore },
 		}));

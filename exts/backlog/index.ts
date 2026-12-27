@@ -1,4 +1,5 @@
 import { type Choice, complete, completeWord } from "../shared/completions.ts";
+import { associatedItem, ASSOCIATION_ENTRY, AUTONOMY_PROBE } from "./association.ts";
 import { backlogItems, itemChoices } from "./completions.ts";
 import { BACKLOG_STATUS_KEY } from "../shared/footer-status.ts";
 import {
@@ -130,11 +131,24 @@ export function parseGraphArgs(args: string): ({ id: string; format: GraphFormat
 export default function backlog(pi: ExtensionAPI): void {
 	const store = new BacklogStore(backlogDir());
 
+	let selection = 0;
+	pi.on("session_shutdown", () => { selection++; });
+
+	function associate(ctx: ExtensionContext, id: string | null) {
+		if (associatedItem(ctx.sessionManager) === (id ?? undefined)) return;
+		let busy = false;
+		pi.events.emit(AUTONOMY_PROBE, () => { busy = true; });
+		if (busy) throw new Error("Use /pause before changing the backlog item.");
+		pi.appendEntry(ASSOCIATION_ENTRY, { id, sessionId: ctx.sessionManager.getSessionId() });
+	}
+
 	async function refreshStatus(ctx: ExtensionContext): Promise<void> {
 		if (!ctx.hasUI) return;
 		try {
 			const summary = statusSummary(await store.load(), currentRepo(operationContext(ctx)));
-			ctx.ui.setStatus(BACKLOG_STATUS_KEY, summary ? ctx.ui.theme.fg("dim", summary) : undefined);
+			const id = associatedItem(ctx.sessionManager);
+			const label = [id && `#${id}`, summary].filter(Boolean).join("  ");
+			ctx.ui.setStatus(BACKLOG_STATUS_KEY, label ? ctx.ui.theme.fg("dim", label) : undefined);
 		} catch {
 			ctx.ui.setStatus(BACKLOG_STATUS_KEY, ctx.ui.theme.fg("warning", "[backlog: unreadable]"));
 		}
@@ -215,21 +229,33 @@ export default function backlog(pi: ExtensionAPI): void {
 		async getArgumentCompletions(prefix) {
 			const items = await backlogItems(store);
 			const repos = new Set(items.flatMap(item => item.repos));
-			return complete(prefix, [[ALL_REPOS, "List all repositories"], ...repos, ...itemChoices(items)]);
+			return complete(prefix, [["clear", "Clear session association"], [ALL_REPOS, "List all repositories"], ...repos, ...itemChoices(items)]);
 		},
-		description: `List backlog items for the current repository, a repository path, or "${ALL_REPOS}"; or show one item by ID`,
+		description: "List backlog items [repo|all], associate and show an ID, or clear the association",
 		handler: async (args, ctx) => {
 			if (!ctx.hasUI) return;
 			const argument = args.trim();
 			try {
-				if (isItemId(argument)) {
+				if (argument === "clear") {
+					selection++;
+					associate(ctx, null);
+					ctx.ui.notify("Backlog association cleared.", "info");
+				} else if (isItemId(argument)) {
+					const request = ++selection;
 					const lines = await runBacklogOperations(store, [{ action: "read", id: argument }], operationContext(ctx));
+					if (request !== selection) return;
+					associate(ctx, argument);
 					ctx.ui.notify(output([...lines, `file: ${abbreviateHome(store.itemPath(argument))}`]), "info");
-					return;
+				} else {
+					const [list] = await runBacklogOperations(store, [{ action: "list", repo: argument || undefined }], operationContext(ctx));
+					const id = associatedItem(ctx.sessionManager);
+					let text = output([list, `store: ${abbreviateHome(store.dir)}`]);
+					if (id) {
+						const row = new RegExp(`^( *)${id} `, "m");
+						text = row.test(text) ? text.replace(row, `$1▶ ${id} `) : `▶ #${id} (outside list)\n${text}`;
+					}
+					ctx.ui.notify(text, "info");
 				}
-				const operation: BacklogOperation = argument ? { action: "list", repo: argument } : { action: "list" };
-				const lines = await runBacklogOperations(store, [operation], operationContext(ctx));
-				ctx.ui.notify(output([...lines, `store: ${abbreviateHome(store.dir)}`]), "info");
 			} catch (error) {
 				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 			}

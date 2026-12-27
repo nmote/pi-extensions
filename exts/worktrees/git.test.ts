@@ -39,16 +39,21 @@ try {
 	await assert.rejects(provision(initial, "abc123"), /unrelated/);
 	assert.equal(readFileSync(exclude, "utf8"), "# keep me");
 	rmSync(unrelated);
-	const named = await provision(initial, "abc123");
+	const { cwd: named, backlogId } = await provision(initial, "abc123");
+	assert.equal(backlogId, undefined);
 	assert.equal(named, join(root, ".worktrees/named/abc123"));
 	assert.equal(git(named, "rev-parse", "HEAD"), git(root, "rev-parse", "topic"));
 	assert.equal(git(named, "branch", "--show-current"), "");
-	const task = await provision(await repository(named), "#abc123");
+	const destination = await provision(await repository(named), "#abc123");
+	const task = destination.cwd;
+	assert.equal(destination.backlogId, "abc123");
 	assert.equal(task, join(root, ".worktrees/backlog/abc123"));
 	assert.equal(git(task, "rev-parse", "HEAD"), git(root, "rev-parse", "main"));
 	assert.equal(git(root, "status", "--porcelain"), "?? unfinished");
 	assert.equal(readFileSync(exclude, "utf8"), "# keep me\n/.worktrees/\n");
-	assert.equal(await provision(await repository(task), "abc123"), named);
+	const current = await repository(task);
+	assert.equal((await provision(current, "abc123")).cwd, named);
+	assert.deepEqual(await provision(current, "#abc123"), destination);
 
 	const external = join(root, ".worktrees/named/foreign");
 	git(root, "worktree", "add", "--detach", external);

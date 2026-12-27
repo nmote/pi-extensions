@@ -25,7 +25,7 @@ async function pick(ctx: ExtensionCommandContext, repo: Repository) {
 	}
 	const tree = repo.trees[choices.indexOf(choice)];
 	if (tree.managed) return provision(repo, tree.managed.name);
-	return checkedPath(repo, tree);
+	return { cwd: await checkedPath(repo, tree) };
 }
 
 async function command(args: string, ctx: ExtensionCommandContext) {

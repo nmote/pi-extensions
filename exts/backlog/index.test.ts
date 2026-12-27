@@ -40,7 +40,10 @@ try {
 	let tool: any;
 	const statuses: Array<{ color: string; text: string } | undefined> = [];
 	const notifications: Array<{ message: string; level: string }> = [];
+	const entries: unknown[] = [];
 	backlog({
+		events: { emit() {} },
+		appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
 		on: (name: string, handler: any) => handlers.set(name, handler),
 		registerTool: (value: any) => { tool = value; },
 		registerCommand: (name: string, command: any) => {
@@ -51,7 +54,7 @@ try {
 	const ctx = {
 		cwd: temp,
 		hasUI: true,
-		sessionManager: { getSessionId: () => "test" },
+		sessionManager: { getSessionId: () => "test", getEntries: () => entries },
 		ui: {
 			theme: { fg: (color: string, text: string) => ({ color, text }) },
 			setStatus: (_key: string, value: any) => statuses.push(value),
@@ -65,6 +68,17 @@ try {
 	const graph = completions.get("backlog-graph")!;
 	const [item] = (await graph(""))!;
 	assert.equal(item.description, "Test");
+	const command = handlers.get("backlog")!;
+	await command(item.value, ctx);
+	assert.match(notifications.at(-1)!.message, /\[open\] Test/);
+	await handlers.get("session_start")!({ reason: "resume" }, ctx);
+	assert.equal(statuses.at(-1)?.text, `#${item.value}  1 · 0`);
+	await command("", ctx);
+	assert.ok(notifications.at(-1)?.message.includes(`▶ ${item.value} [open] Test`));
+	const pending = command(item.value, ctx);
+	await command("clear", ctx);
+	await pending;
+	assert.equal(statuses.at(-1)?.text, "1 · 0");
 	assert.deepEqual((await graph(`${item.value} --svg --only --`))?.map(choice => choice.value), [`${item.value} --svg --only --depth`]);
 	assert.equal(await graph(`${item.value} --depth `), null);
 	rmSync(process.env.PI_BACKLOG_DIR, { recursive: true });

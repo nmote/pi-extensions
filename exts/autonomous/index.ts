@@ -1,8 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { complete } from "../shared/completions.ts";
-import { backlogItems, itemChoices } from "../backlog/completions.ts";
+import { associatedItem, AUTONOMY_PROBE } from "../backlog/association.ts";
 import { backlogDir, BacklogStore, isItemId } from "../backlog/store.ts";
 
 const STATE = "autonomous";
@@ -48,9 +47,13 @@ export default function autonomous(pi: ExtensionAPI) {
 	let userPrompt = false;
 	let outstanding = () => false;
 	const unsubscribe = pi.events.on("subagents:work-probe", (probe) => { outstanding = probe as () => boolean; });
+	const unsubscribeAutonomy = pi.events.on(AUTONOMY_PROBE, (probe) => {
+		if (state && !state.stopped) (probe as () => void)();
+	});
 	pi.on("session_shutdown", () => {
 		startRequest++;
 		unsubscribe();
+		unsubscribeAutonomy();
 	});
 
 	function refresh(ctx: ExtensionContext) {
@@ -79,27 +82,23 @@ export default function autonomous(pi: ExtensionAPI) {
 		state = entry?.type === "custom" ? entry.data as State : undefined;
 		if (state && !isItemId(state.id)) state = undefined;
 		if (state && !state.stopped && !reload) stop(ctx, "session restored");
+		else if (state && !state.stopped && associatedItem(ctx.sessionManager) !== state.id) stop(ctx, "backlog association changed");
 		else refresh(ctx);
 	}
 	pi.on("session_start", (event, ctx) => restore(ctx, event.reason === "reload"));
 	pi.on("session_tree", (_, ctx) => restore(ctx, false));
 
 	pi.registerCommand("autonomous", {
-		async getArgumentCompletions(prefix) {
-			const items = (await backlogItems()).filter(item => item.status !== "done" && item.status !== "dropped");
-			return complete(prefix, itemChoices(items));
-		},
-		description: "Enable autonomy for the current run or your next prompt: /autonomous <id>",
+		description: "Enable autonomy for the associated backlog item on this run or your next prompt",
 		async handler(args, ctx) {
-			const id = args.trim();
-			if (!isItemId(id)) {
-				const status = state ? `${state.id}: ${state.stopped ?? (state.armed ? "armed" : "active")}` : "inactive";
-				return ctx.ui.notify(`Autonomy ${status}. Usage: /autonomous <id>`, "info");
-			}
+			if (args.trim()) return ctx.ui.notify("/autonomous takes no arguments. Use /backlog <id> to associate an item.", "error");
+			const id = associatedItem(ctx.sessionManager);
+			if (!id) return ctx.ui.notify("No backlog item associated with this session. Use /backlog <id> first.", "error");
 			const idle = ctx.isIdle();
 			const request = ++startRequest;
 			const reason = await stopReason(id);
 			if (request !== startRequest) return;
+			if (associatedItem(ctx.sessionManager) !== id) return ctx.ui.notify("Backlog association changed. Retry /autonomous.", "warning");
 			if (reason) return ctx.ui.notify(`Cannot start autonomy for ${id}: ${reason}`, "warning");
 			if (ctx.hasPendingMessages()) return ctx.ui.notify("Wait for queued messages before enabling autonomy.", "warning");
 			if (idle !== ctx.isIdle() || (!idle && (!ctx.signal || ctx.signal.aborted))) {
@@ -143,6 +142,7 @@ export default function autonomous(pi: ExtensionAPI) {
 		const armed = state;
 		const reason = await stopReason(armed.id);
 		if (state !== armed) return;
+		if (associatedItem(ctx.sessionManager) !== armed.id) return stop(ctx, "backlog association changed");
 		if (reason) return stop(ctx, reason);
 		state = { id: armed.id };
 		pi.appendEntry(STATE, state);
@@ -170,6 +170,7 @@ export default function autonomous(pi: ExtensionAPI) {
 		const current = state;
 		const reason = await stopReason(current.id);
 		if (state !== current || ctx.signal?.aborted) return;
+		if (associatedItem(ctx.sessionManager) !== current.id) return stop(ctx, "backlog association changed");
 		if (reason) return stop(ctx, reason);
 		if (failed !== !!state.previousError) {
 			state = failed ? { id: current.id, previousError: true } : { id: current.id };
