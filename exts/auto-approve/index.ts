@@ -28,6 +28,7 @@
  * Config: ~/.pi/agent/extensions/auto-approve.json (global only).
  */
 
+import { completeWord } from "../shared/completions.ts";
 import { AUTO_APPROVE_STATUS_KEY, AUTO_APPROVE_EVAL_STATUS_KEY } from "../shared/footer-status.ts";
 import { createBestEffortUsageReporter, UsageLifecycle } from "../shared/background-usage.ts";
 import { randomUUID } from "node:crypto";
@@ -903,6 +904,19 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 	}
 
 	pi.registerCommand("auto", {
+		getArgumentCompletions: prefix => completeWord(prefix, words => {
+			switch (words.join(" ")) {
+				case "": return [...MODES, ["guidance", "Manage session guidance"], ["effort", "Evaluator reasoning effort"],
+					["evaluator", "Choose evaluator backend"], ["stats", "Show statistics"], ["test", "Evaluate a command or tool call"]];
+				case "effort": return EFFORTS;
+				case "evaluator": return BACKENDS;
+				case "guidance": return ["clear", "save", "load", "delete"];
+				case "guidance load":
+				case "guidance delete":
+					try { return listGuidancePresets(); } catch { return []; }
+				default: return [];
+			}
+		}),
 		description: "Auto-approval: /auto [manual|auto|yolo|guidance [clear|save <name>|load [name]|delete <name>]|effort [low|medium|high]|evaluator [chat|jev]|stats|test <cmd>]",
 		handler: async (args, ctx) => {
 			const trimmed = (args ?? "").trim();

@@ -1,3 +1,4 @@
+import { complete } from "../shared/completions.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -129,6 +130,7 @@ export class SandboxSession implements Supervisor {
 	registerCommand(onEnable: (ctx: ExtensionContext) => Promise<void>): void {
 		if (this.token) return;
 		this.pi.registerCommand("sandbox", {
+			getArgumentCompletions: prefix => complete(prefix, ["on", "off", ["show", "Show sandbox status"]]),
 			description: "Filesystem sandbox: /sandbox [on|off|show]",
 			handler: async (args, ctx) => {
 				let action = args.trim();

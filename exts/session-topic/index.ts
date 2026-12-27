@@ -1,3 +1,4 @@
+import { complete } from "../shared/completions.ts";
 import { randomUUID } from "node:crypto";
 import type { Model } from "@earendil-works/pi-ai";
 import { UsageLifecycle } from "../shared/background-usage.ts";
@@ -969,6 +970,7 @@ export function registerSessionTopic(
 	});
 
 	pi.registerCommand("topic", {
+		getArgumentCompletions: prefix => complete(prefix, ["auto", "off", ["refresh", "Regenerate the session topic"]]),
 		description: "Manage automatic session topics: /topic [auto|off|refresh]",
 		handler: async (args, ctx) => {
 			const command = args.trim();

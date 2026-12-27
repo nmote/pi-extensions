@@ -130,6 +130,7 @@ function harness(entries: Entry[] = [], parent?: { pi: any; ctx: any }, token = 
 		gate: (id: string, toolName = "linear_update", input = { id } as Record<string, unknown>) =>
 			handlers.get("tool_call")({ toolName, input }, ctx),
 		command: (args: string) => commands.get("auto").handler(args, ctx),
+		complete: (prefix: string) => commands.get("auto").getArgumentCompletions(prefix),
 		policy: () => requestGuidance(pi as any, ctx as any, { action: "get" }),
 		escalate: async (id: string, signal?: AbortSignal) => {
 			const rejection = await handlers.get("tool_call")({ toolName: "linear_update", input: { id } }, ctx);
@@ -266,6 +267,8 @@ try {
 	check("empty guidance cannot become a preset", presets.notices.at(-1)!.includes("empty guidance"));
 	await presets.command("guidance");
 	await presets.command("guidance save pr-review");
+	check("preset completion preserves the subcommand and leaves new names free-form",
+		presets.complete("guidance load pr")?.[0].value === "guidance load pr-review" && presets.complete("guidance save pr") === null);
 	await presets.command("guidance save");
 	check("unnamed save defaults to the last saved preset without a load", presets.notices.at(-1) === "Saved guidance preset pr-review");
 	const presetPath = join(temp, "extensions/auto-approve-guidance/pr-review.txt");

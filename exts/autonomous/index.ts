@@ -1,6 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { complete } from "../shared/completions.ts";
+import { backlogItems, itemChoices } from "../backlog/completions.ts";
 import { backlogDir, BacklogStore, isItemId } from "../backlog/store.ts";
 
 const STATE = "autonomous";
@@ -83,6 +85,10 @@ export default function autonomous(pi: ExtensionAPI) {
 	pi.on("session_tree", (_, ctx) => restore(ctx, false));
 
 	pi.registerCommand("autonomous", {
+		async getArgumentCompletions(prefix) {
+			const items = (await backlogItems()).filter(item => item.status !== "done" && item.status !== "dropped");
+			return complete(prefix, itemChoices(items));
+		},
 		description: "Enable autonomy for the current run or your next prompt: /autonomous <id>",
 		async handler(args, ctx) {
 			const id = args.trim();

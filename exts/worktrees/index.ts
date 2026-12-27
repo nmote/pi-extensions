@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { repoLabel } from "../backlog/repo.ts";
-import { backlogDir, BacklogStore } from "../backlog/store.ts";
+import { backlogItems, itemChoices } from "../backlog/completions.ts";
+import { complete } from "../shared/completions.ts";
 import { cleanup } from "./cleanup.ts";
 import { checkedPath, dirty, provision, repository, type Repository } from "./git.ts";
 import { startSession } from "./sessions.ts";
@@ -55,13 +56,10 @@ export default function worktrees(pi: ExtensionAPI) {
 				for (const tree of repo.trees) if (tree.managed) names.set(tree.managed.name, tree.branch ?? "Detached");
 				if (prefix.startsWith("#")) {
 					const label = repoLabel(repo.root, repo.root);
-					const { items } = await new BacklogStore(backlogDir()).load();
-					for (const { item } of items.values()) {
-						if (item.repos.includes(label)) names.set(`#${item.id}`, item.title);
-					}
+					const items = (await backlogItems()).filter(item => item.repos.includes(label));
+					for (const [name, title] of itemChoices(items, "#")) names.set(name, title);
 				}
-				const matches = [...names].filter(([name]) => name.startsWith(prefix));
-				return matches.length ? matches.map(([value, description]) => ({ value, label: value, description })) : null;
+				return complete(prefix, names);
 			} catch { return null; }
 		},
 		async handler(args, ctx) {

@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { complete } from "../shared/completions.ts";
 import {
 	applyNoteOperations,
 	applyTodoOperations,
@@ -199,6 +200,7 @@ export function registerSessionMemory(pi: ExtensionAPI): void {
 	);
 
 	pi.registerCommand("notes", {
+		getArgumentCompletions: prefix => complete(prefix, [...state.notes.keys()].sort()),
 		description: "List session note keys, optionally filtered by a prefix",
 		handler: async (args, ctx) => {
 			if (ctx.mode !== "tui") return;

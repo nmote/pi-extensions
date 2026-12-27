@@ -1,5 +1,6 @@
 import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type ProviderRequestRecord, RequestIdCapture } from "./capture.ts";
+import { complete } from "../shared/completions.ts";
 import { DEFAULT_LIMIT, formatReport } from "./report.ts";
 
 const RECORD_ENTRY = "provider-request-id";
@@ -49,6 +50,7 @@ export function registerProviderIds(pi: ExtensionAPI): void {
 	});
 
 	pi.registerCommand("provider-ids", {
+		getArgumentCompletions: prefix => complete(prefix, [["all", "Show every request ID in this session"]]),
 		description: "Show provider request ids for this session (args: count, or 'all')",
 		handler: async (args, ctx) => {
 			if (ctx.mode !== "tui") return;

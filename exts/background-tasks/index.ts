@@ -47,7 +47,9 @@ import { SubagentCoordinator } from "./coordinator.ts";
 import { registerOutcomeRenderer } from "./subagents/outcome.ts";
 import { renderReceipt } from "./subagents/receipt.ts";
 import { BackgroundTaskWidget, JOBS_SHORTCUT } from "./widget.ts";
-import { SubagentManager, type SubagentSnapshot } from "./subagents/manager.ts";
+import { completeWord, type Choice } from "../shared/completions.ts";
+import { commandPreview } from "./bash/render.ts";
+import { canCancel, SubagentManager, type SubagentSnapshot } from "./subagents/manager.ts";
 import { resolvePiInvocation } from "./subagents/rpc.ts";
 import { upgradeSubagentSnapshot } from "./subagents/state.ts";
 import {
@@ -531,7 +533,25 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		description: "Toggle the background task inspector",
 		handler: async () => history?.widget?.inspect(),
 	});
+	function taskCompletions(prefix: string, command: "jobs" | "subagents") {
+		return completeWord(prefix, words => {
+			if (!words.length) return command === "jobs" ? ["cancel"] : ["live", "cancel"];
+			if (words.length !== 1 || words[0] !== "cancel" || !history || history.stopping) return [];
+			const { manager, coordinator } = history;
+			const choices: Choice[] = [];
+			const runs = command === "jobs" ? manager.activeSnapshots() : manager.status().filter(canCancel);
+			for (const run of runs) choices.push([run.id, `${run.status}: ${commandPreview(run.task)}`]);
+			if (command === "jobs") {
+				for (const job of coordinator.jobs.status()) {
+					if (job.status === "running") choices.push([job.id, commandPreview(job.command)]);
+				}
+			}
+			return [...choices, ["all", `Cancel all ${command}`]];
+		});
+	}
+
 	pi.registerCommand("subagents", {
+		getArgumentCompletions: prefix => taskCompletions(prefix, "subagents"),
 		description: "Show status, inspect active tasks with /subagents live, or /subagents cancel <id|all>",
 		handler: async (args, ctx) => {
 			const { manager, widget } = requireHistory(ctx);
@@ -547,6 +567,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	});
 
 	pi.registerCommand("jobs", {
+		getArgumentCompletions: prefix => taskCompletions(prefix, "jobs"),
 		description: "Inspect background jobs or cancel active work with /jobs cancel <id|all>",
 		handler: async (args, ctx) => {
 			const { coordinator: { jobs }, manager, widget } = requireHistory(ctx);
@@ -569,6 +590,12 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	});
 
 	pi.registerCommand("subagent-models", {
+		getArgumentCompletions: prefix => completeWord(prefix, words => {
+			if (!words.length) return ["execution", "judgment"];
+			if (words[0] !== "execution" && words[0] !== "judgment") return [];
+			if (words.length === 1) return [["clear", "Unset preferred model"], ["effort", "Set reasoning effort"]];
+			return words.length === 2 && words[1] === "effort" ? [...THINKING_LEVELS, "clear"] : [];
+		}),
 		description: "Show or set preferred subagent models and effort for execution and judgment",
 		handler: async (args, ctx) => {
 			const [slotRaw, action, level, ...extra] = (args ?? "").trim().split(/\s+/);

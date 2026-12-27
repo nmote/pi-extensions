@@ -34,6 +34,10 @@ import { resolveVibeAcpCommand } from "./acp.ts";
 import type { SubagentModelsConfig } from "./model-config.ts";
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
+
+export function canCancel(snapshot: SubagentSnapshot): boolean {
+	return !TERMINAL_STATUSES.has(snapshot.status) || (snapshot.status === "failed" && !!snapshot.recoverable);
+}
 export const MAX_ACTIVITY_ITEMS = 50;
 const MAX_RETAINED_RUNS = 32;
 const SESSION_ENV_VARS = new Set([
@@ -1189,10 +1193,7 @@ export class SubagentManager {
 	}
 
 	async cancel(id?: string): Promise<SubagentSnapshot[]> {
-		const runs = id ? [this.requireRun(id)] : [...this.runs.values()].filter((run) => {
-			const snapshot = run.snapshot();
-			return !TERMINAL_STATUSES.has(snapshot.status) || (snapshot.status === "failed" && !!snapshot.recoverable);
-		});
+		const runs = id ? [this.requireRun(id)] : [...this.runs.values()].filter(run => canCancel(run.snapshot()));
 		return Promise.all(runs.map((run) => run.cancel()));
 	}
 

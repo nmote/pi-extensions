@@ -1,3 +1,5 @@
+import { type Choice, complete, completeWord } from "../shared/completions.ts";
+import { backlogItems, itemChoices } from "./completions.ts";
 import { BACKLOG_STATUS_KEY } from "../shared/footer-status.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -177,6 +179,18 @@ export default function backlog(pi: ExtensionAPI): void {
 	);
 
 	pi.registerCommand("backlog-graph", {
+		async getArgumentCompletions(prefix) {
+			if (!/\s/.test(prefix)) return complete(prefix, itemChoices(await backlogItems(store)));
+			return completeWord(prefix, words => {
+				const parsed = parseGraphArgs(words.join(" "));
+				if (!parsed) return [];
+				const flags: Choice[] = [];
+				if (!parsed.only) flags.push(["--only", "Show only this subtree"]);
+				if (!parsed.depth) flags.push(["--depth", "Limit hierarchy levels"]);
+				if (!GRAPH_FLAGS.some(flag => words.includes(flag))) flags.push(...GRAPH_FLAGS);
+				return flags;
+			});
+		},
 		description: "Open a backlog graph (--only for subtree, --depth n for hierarchy levels; HTML by default, or --svg/--png)",
 		handler: async (args, ctx) => {
 			if (!ctx.hasUI) return;
@@ -201,6 +215,11 @@ export default function backlog(pi: ExtensionAPI): void {
 	});
 
 	pi.registerCommand("backlog", {
+		async getArgumentCompletions(prefix) {
+			const items = await backlogItems(store);
+			const repos = new Set(items.flatMap(item => item.repos));
+			return complete(prefix, [[ALL_REPOS, "List all repositories"], ...repos, ...itemChoices(items)]);
+		},
 		description: `List backlog items for the current repository, a repository path, or "${ALL_REPOS}"; or show one item by ID`,
 		handler: async (args, ctx) => {
 			if (!ctx.hasUI) return;

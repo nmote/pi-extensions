@@ -36,13 +36,17 @@ const previous = process.env.PI_BACKLOG_DIR;
 try {
 	process.env.PI_BACKLOG_DIR = join(temp, "backlog");
 	const handlers = new Map<string, (event: unknown, ctx: any) => Promise<void>>();
+	const completions = new Map<string, (prefix: string) => Promise<{ value: string; description?: string }[] | null>>();
 	let tool: any;
 	const statuses: Array<{ color: string; text: string } | undefined> = [];
 	const notifications: Array<{ message: string; level: string }> = [];
 	backlog({
 		on: (name: string, handler: any) => handlers.set(name, handler),
 		registerTool: (value: any) => { tool = value; },
-		registerCommand: (name: string, command: any) => handlers.set(name, command.handler),
+		registerCommand: (name: string, command: any) => {
+			handlers.set(name, command.handler);
+			completions.set(name, command.getArgumentCompletions);
+		},
 	} as any);
 	const ctx = {
 		cwd: temp,
@@ -58,8 +62,14 @@ try {
 	assert.equal(statuses.at(-1), undefined);
 	await tool.execute("add", { operations: [{ action: "add", title: "Test" }] }, undefined, undefined, ctx);
 	assert.deepEqual(statuses.at(-1), { color: "dim", text: "[backlog: 1 open]" });
+	const graph = completions.get("backlog-graph")!;
+	const [item] = (await graph(""))!;
+	assert.equal(item.description, "Test");
+	assert.deepEqual((await graph(`${item.value} --svg --only --`))?.map(choice => choice.value), [`${item.value} --svg --only --depth`]);
+	assert.equal(await graph(`${item.value} --depth `), null);
 	rmSync(process.env.PI_BACKLOG_DIR, { recursive: true });
 	writeFileSync(process.env.PI_BACKLOG_DIR, "not a directory");
+	assert.equal(await graph(""), null);
 	await handlers.get("agent_end")!({}, ctx);
 	assert.deepEqual(statuses.at(-1), { color: "warning", text: "[backlog: unreadable]" });
 	await handlers.get("backlog-graph")!("aa0001 --unknown", ctx);
