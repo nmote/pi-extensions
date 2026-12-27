@@ -68,7 +68,7 @@ try {
 	git(task, "commit", "-m", "detached work");
 	await assert.rejects(remove(root, original, []), /changed/);
 	const detached = (await repository(root)).trees.find(t => t.path === task)!;
-	await assert.rejects(remove(root, detached, []), /without a local branch/);
+	await assert.rejects(remove(root, detached, []), new RegExp(`no local branch contains commit ${detached.head.slice(0, 8)}`));
 	git(task, "switch", "-c", "keep-me");
 	const saved = (await repository(root)).trees.find(t => t.path === task)!;
 	assert.equal((await safety(repo, saved, [])).status, "branch preserved");

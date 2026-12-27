@@ -172,7 +172,8 @@ export async function safety(repo: Repository, tree: Worktree, protectedPaths: s
 		const merged = base && !await git(path, "rev-list", "-1", `${base}..HEAD`);
 		// Removal also drops the linked checkout's HEAD reflog, not just its current tip.
 		const heads = (await git(path, "reflog", "show", "--format=%H", "HEAD")).split("\n").filter(Boolean);
-		if (await git(path, "rev-list", "-1", "HEAD", ...new Set(heads), "--not", "--branches")) return { blocked: "commits without a local branch" };
+		const orphan = await git(path, "rev-list", "-1", "HEAD", ...new Set(heads), "--not", "--branches");
+		if (orphan) return { blocked: `no local branch contains commit ${orphan.slice(0, 8)}` };
 		return { status: merged ? "merged" : tree.branch ? "branch preserved" : "detached, commits preserved" };
 	} catch { return { blocked: "cannot verify safety" }; }
 }
