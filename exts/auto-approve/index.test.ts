@@ -623,6 +623,13 @@ async function main(): Promise<void> {
 
 			let dialogs = deferredDialogs();
 			select = dialogs.select;
+			const denied = call("headless-escalation");
+			const rejection = await gate(denied, headless);
+			const requestId = /requestId "([^"]+)"/.exec(rejection.reason)?.[1];
+			const unavailable = await approvalTool.execute("headless", { requestId, justification: "needed" }, undefined, undefined, headless);
+			check("headless escalation cannot authorize a rejected call", rejection.block && unavailable.content[0].text.includes("unavailable") &&
+				(await gate(denied, headless))?.block && dialogs.opened.length === 0);
+
 			const requests = await Promise.all(["fifo-once", "fifo-deny", "fifo-third"].map(request));
 			const results = requests.map((params) => escalate(params));
 			await flushDialogs();
