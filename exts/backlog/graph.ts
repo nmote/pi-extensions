@@ -35,7 +35,6 @@ const LIGHT: Theme = {
 	missing: "#ffcccc",
 	statuses: {
 		open: { leaf: "#e6f2ff", parents: ["#dcecff", "#ecf5ff"] },
-		approved: { leaf: "#d6f5db", parents: ["#c9efcf", "#e0f8e4"] },
 		in_progress: { leaf: "#fff1c2", parents: ["#ffecad", "#fff4cf"] },
 		done: { leaf: "#e8e8e8", parents: ["#dedede", "#eeeeee"] },
 		dropped: { leaf: "#f7dddd", parents: ["#f2d0d0", "#fae5e5"] },
@@ -54,7 +53,6 @@ const DARK: Theme = {
 	missing: "#5c2a2a",
 	statuses: {
 		open: { leaf: "#1e3a5f", parents: ["#1a2f4a", "#243b5e"] },
-		approved: { leaf: "#1e3d2a", parents: ["#183222", "#244a32"] },
 		in_progress: { leaf: "#3b2e5a", parents: ["#30264a", "#4a3d6b"] },
 		done: { leaf: "#333333", parents: ["#2b2b2b", "#3a3a3a"] },
 		dropped: { leaf: "#4a2020", parents: ["#3d1a1a", "#552525"] },

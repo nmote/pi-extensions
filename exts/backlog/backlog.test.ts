@@ -222,17 +222,17 @@ async function main(): Promise<void> {
 		const startedResults = await runBacklogOperations(
 			advice,
 			[
-				{ action: "update", id: adviceBuild, status: "approved" },
+				{ action: "update", id: adviceBuild, status: "done" },
 				{ action: "add", title: "Publish", parent: advicePlan, status: "in_progress" },
 			],
 			context,
 		);
 		check(
-			"approved and in_progress children start their open parent only once per batch",
+			"done and in_progress children start their open parent only once per batch",
 			startedResults.filter((line) => line.startsWith(`Marked parent ${advicePlan} in_progress`)).length === 1 &&
 				parseItem(advicePlan, readFileSync(advice.itemPath(advicePlan), "utf8")).status === "in_progress",
 		);
-		for (const status of ["approved", "in_progress", "done", "dropped"] as const) {
+		for (const status of ["in_progress", "done", "dropped"] as const) {
 			const results = await runBacklogOperations(
 				advice,
 				[
@@ -248,7 +248,7 @@ async function main(): Promise<void> {
 			advice,
 			[
 				{ action: "update", id: advicePlan, status: "open" },
-				{ action: "update", id: adviceBuild, status: "approved" },
+				{ action: "update", id: adviceBuild, status: "in_progress" },
 				{ action: "update", id: adviceBuild, status: "open" },
 			],
 			context,
@@ -272,14 +272,13 @@ async function main(): Promise<void> {
 		const progressResults = await runBacklogOperations(
 			advice,
 			[{ action: "add", title: "Working task", parent: progressPlan, status: "in_progress" }],
-			{ ...context, subagent: true },
+			context,
 		);
 		const progressParent = parseItem(progressPlan, readFileSync(advice.itemPath(progressPlan), "utf8"));
 		check(
-			"a subagent's in_progress child starts its parent without granting approval",
+			"an in_progress child starts its parent and logs the trigger",
 			progressResults.length === 2 && progressParent.status === "in_progress" &&
-				progressParent.body.includes(`descendant ${addedId(progressResults[0])} is in_progress`) &&
-				!progressParent.body.includes("Marked approved."),
+				progressParent.body.includes(`descendant ${addedId(progressResults[0])} is in_progress`),
 		);
 		const appendContext = { ...context, now: new Date("2026-01-01T00:00:00Z") };
 		const logOverhead = Buffer.byteLength(`\n\n## Log\n\n### 2026-01-01T00:00:00Z (session ${context.sessionId})\n\n`);
@@ -307,7 +306,7 @@ async function main(): Promise<void> {
 		);
 
 		const ancestors = new BacklogStore(join(root, "ancestors"));
-		for (const middleStatus of ["open", "approved", "in_progress", "done", "dropped"] as const) {
+		for (const middleStatus of ["open", "in_progress", "done", "dropped"] as const) {
 			const top = addedId((await runBacklogOperations(ancestors, [{ action: "add", title: "Top" }], context))[0]);
 			const middle = addedId((await runBacklogOperations(ancestors,
 				[{ action: "add", title: "Middle", parent: top, status: middleStatus }], context))[0]);
@@ -368,68 +367,13 @@ async function main(): Promise<void> {
 				(await rejects(runBacklogOperations(deps, [{ action: "delete", id: build }], context), /has dependents/)),
 		);
 
-		const approval = new BacklogStore(join(root, "approval"));
-		const at = (minute: number): OperationContext => ({ ...context, now: new Date(Date.UTC(2026, 0, 1, 0, minute)) });
-		const [draftLine, approvedLine] = await runBacklogOperations(
-			approval,
-			[
-				{ action: "add", title: "Draft" },
-				{ action: "add", title: "Approved", body: "Plan.", status: "approved" },
-			],
-			at(0),
-		);
-		const [draft, approved] = [addedId(draftLine), addedId(approvedLine)];
-		const waiting = addedId(
-			(await runBacklogOperations(approval, [{ action: "add", title: "Waiting", status: "approved", dependsOn: [draft] }], at(1)))[0],
-		);
-		const [approvalList, startable] = await runBacklogOperations(
-			approval,
-			[
-				{ action: "list" },
-				{ action: "list", statuses: ["approved"], blocked: false },
-			],
-			context,
-		);
-		const approvalItem = (itemId: string) => parseItem(itemId, readFileSync(approval.itemPath(itemId), "utf8"));
-		check(
-			"approved items are logged, listed as active, and filterable to unblocked ones",
-			approvalItem(approved).body === "Plan.\n\n## Log\n\n### 2026-01-01T00:00:00Z (session session-1)\n\nMarked approved." &&
-				approvalList ===
-					`backlog items for ~/repos/project (3):\n${approved} [approved] Approved\n${waiting} [approved, blocked by ${draft}] Waiting\n${draft} [open] Draft` &&
-				startable === `backlog items for ~/repos/project (1):\n${approved} [approved] Approved`,
-		);
-		const approvalSnapshot = await approval.load();
-		check(
-			"footer summary counts blocked items only as blocked",
-			statusSummary(approvalSnapshot, "~/repos/project") === "1 open · 1 approved · 1 blocked" &&
-				statusSummary(approvalSnapshot, "~/other") === undefined,
-		);
-
-		const [readApproved] = await runBacklogOperations(approval, [{ action: "read", id: approved }], context);
-		const approvedRevision = /^revision: (\S+)$/m.exec(readApproved ?? "")?.[1];
-		const edited = await runBacklogOperations(
-			approval,
-			[
-				{ action: "update", id: approved, body: "Revised plan.", revision: approvedRevision },
-				{ action: "update", id: waiting, title: "Waiting longer", status: "approved" },
-				{ action: "append", id: waiting, text: "Note." },
-			],
-			context,
-		);
-		check(
-			"changing an approved plan reopens it unless the update sets status",
-			edited[1] === `${approved} was approved, but its plan changed, so it is now open. Set it to approved only after the user approves the revised plan.` &&
-				approvalItem(approved).status === "open" &&
-				approvalItem(waiting).status === "approved" &&
-				approvalItem(waiting).body.match(/Marked approved/g)?.length === 1,
-		);
-		check(
-			"subagents cannot approve items",
-			await rejects(
-				runBacklogOperations(approval, [{ action: "update", id: approved, status: "approved" }], { ...context, subagent: true }),
-				/subagents cannot set approved/,
-			),
-		);
+		const legacy = readFileSync(deps.itemPath(ship), "utf8").replace("status: open", "status: approved");
+		const legacyItem = parseItem(ship, `${legacy}\nMarked approved.\n`);
+		check("legacy approval is history, not a writable status", legacyItem.status === "open" && legacyItem.body.endsWith("Marked approved.") &&
+			await rejects(runBacklogOperations(deps, [{ action: "update", id: ship, status: "approved" }], context), /status must be/));
+		const snapshot = await deps.load();
+		check("footer separates blocked items", statusSummary(snapshot, "~/repos/project") === "1 open · 1 blocked" &&
+			statusSummary(snapshot, "~/other") === undefined);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

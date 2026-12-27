@@ -20,7 +20,7 @@ export const MAX_BODY_BYTES = 50_000;
 export const MAX_REPOS = 10;
 export const MAX_DEPENDENCIES = 20;
 export const ALL_REPOS = "all";
-export const ACTIVE_STATUSES: readonly BacklogStatus[] = ["open", "approved", "in_progress"];
+export const ACTIVE_STATUSES: readonly BacklogStatus[] = ["open", "in_progress"];
 const TERMINAL_STATUSES: readonly BacklogStatus[] = ["done", "dropped"];
 
 export interface BacklogOperation {
@@ -43,8 +43,6 @@ export interface BacklogOperation {
 export interface OperationContext {
 	cwd: string;
 	sessionId?: string;
-	/** Subagents cannot approve items: a supervisor's task is not user approval. */
-	subagent?: boolean;
 	now?: Date;
 	home?: string;
 }
@@ -58,7 +56,7 @@ const FIELDS: Record<string, readonly string[]> = {
 	delete: ["id"],
 };
 
-const STATUS_ORDER: Record<BacklogStatus, number> = { in_progress: 0, approved: 1, open: 2, done: 3, dropped: 4 };
+const STATUS_ORDER: Record<BacklogStatus, number> = { in_progress: 0, open: 1, done: 2, dropped: 3 };
 
 function assert(condition: unknown, message: string): asserts condition {
 	if (!condition) throw new Error(message);
@@ -174,7 +172,7 @@ function blockers(snapshot: StoreSnapshot, item: BacklogItem): string[] {
 
 /** Counts of `repo`'s active items, e.g. "2 open · 1 blocked"; blocked items count only as blocked. */
 export function statusSummary(snapshot: StoreSnapshot, repo: string): string | undefined {
-	const counts = new Map<string, number>(["open", "approved", "in progress", "blocked"].map((label) => [label, 0]));
+	const counts = new Map<string, number>(["open", "in progress", "blocked"].map((label) => [label, 0]));
 	for (const { item } of snapshot.items.values()) {
 		if (!ACTIVE_STATUSES.includes(item.status) || !item.repos.includes(repo)) continue;
 		const label = blockers(snapshot, item).length ? "blocked" : item.status.replace("_", " ");
@@ -312,7 +310,7 @@ function appendLog(
 	text: string,
 	now: string,
 	sessionId: string | undefined,
-	action: "append" | "add" | "update",
+	action: "append" | "update",
 ): string {
 	const log = /^## Log$/m.test(body) ? body : `${body}${body ? "\n\n" : ""}## Log`;
 	const heading = `### ${now}${sessionId ? ` (session ${sessionId})` : ""}`;
@@ -321,8 +319,7 @@ function appendLog(
 	const available = MAX_BODY_BYTES - bytes(prefix);
 	if (bytes(entry) > available) {
 		let recovery = "Read the item and `update` the body to summarize older logs.";
-		if (action === "add") recovery = "Shorten the body and retry.";
-		else if (action === "append" && available > 0) {
+		if (action === "append" && available > 0) {
 			recovery = `Append at most ${available} UTF-8 bytes, or \`read\` the item and \`update\` the body to summarize older logs.`;
 		}
 		throw new Error(
@@ -341,10 +338,6 @@ export async function runBacklogOperations(
 ): Promise<string[]> {
 	assert(operations.length > 0 && operations.length <= MAX_BATCH_SIZE, `operations must contain 1-${MAX_BATCH_SIZE} items`);
 	for (const operation of operations) validateOperation(operation);
-	assert(
-		!context.subagent || !operations.some((operation) => operation.status === "approved"),
-		"subagents cannot set approved; only the user can approve a plan",
-	);
 	const resolved = operations.map((operation) => resolveRepos(operation, context));
 	const current = currentRepo(context);
 	const mutating = operations.some((operation) => operation.action !== "list" && operation.action !== "read");
@@ -397,9 +390,6 @@ export async function runBacklogOperations(
 			assert(!reaches(ids, item.id, dependenciesOf), `${item.id} cannot depend on itself or on items that depend on it`);
 			item.dependsOn = ids;
 		};
-		const logApproval = (item: BacklogItem, action: "add" | "update"): void => {
-			item.body = appendLog(item, "Marked approved.", now, context.sessionId, action);
-		};
 
 		for (const operation of resolved) {
 			switch (operation.action) {
@@ -423,9 +413,8 @@ export async function runBacklogOperations(
 					};
 					if (operation.parent !== undefined) setParent(item, operation.parent as string);
 					if (operation.dependsOn !== undefined) setDependsOn(item, operation.dependsOn as string[]);
-					if (item.status === "approved") logApproval(item, "add");
 					if (isTerminal(item)) terminalTransitions.add(id);
-					if (item.status === "approved" || item.status === "in_progress" || item.status === "done") startedChildren.add(id);
+					if (item.status === "in_progress" || item.status === "done") startedChildren.add(id);
 					lines.push(`added ${id} (revision ${save(item)})`);
 					break;
 				}
@@ -438,22 +427,13 @@ export async function runBacklogOperations(
 					const item = { ...stored.item, updated: now };
 					if (operation.title !== undefined) item.title = (operation.title as string).trim();
 					if (operation.body !== undefined) item.body = (operation.body as string).trim();
-					const planChanged = item.title !== stored.item.title || item.body !== stored.item.body;
-					const unapproved = operation.status === undefined && item.status === "approved" && planChanged;
 					if (operation.status !== undefined) item.status = operation.status as BacklogStatus;
-					if (unapproved) item.status = "open";
 					if (operation.repos !== undefined) item.repos = operation.repos as string[];
 					if (operation.parent !== undefined) setParent(item, operation.parent as string);
 					if (operation.dependsOn !== undefined) setDependsOn(item, operation.dependsOn as string[]);
-					if (stored.item.status !== "approved" && item.status === "approved") logApproval(item, "update");
 					if (!isTerminal(stored.item) && isTerminal(item)) terminalTransitions.add(item.id);
-					if (operation.status === "approved" || operation.status === "in_progress" || operation.status === "done") startedChildren.add(item.id);
+					if (operation.status === "in_progress" || operation.status === "done") startedChildren.add(item.id);
 					lines.push(`updated ${item.id} (revision ${save(item)})`);
-					if (unapproved) {
-						lines.push(
-							`${item.id} was approved, but its plan changed, so it is now open. Set it to approved only after the user approves the revised plan.`,
-						);
-					}
 					break;
 				}
 				case "append": {
@@ -484,7 +464,7 @@ export async function runBacklogOperations(
 
 		for (const id of startedChildren) {
 			const child = snapshot.items.get(id)?.item;
-			if (!child || !["approved", "in_progress", "done"].includes(child.status)) continue;
+			if (!child || !["in_progress", "done"].includes(child.status)) continue;
 			const seen = new Set([child.id]);
 			let parentId = child.parent;
 			while (parentId) {

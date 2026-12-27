@@ -140,10 +140,10 @@ const subagentUsage = (session: AgentSession) => session.sessionManager.getEntri
 	entry.type === "usage" && entry.kind === "subagent" ? [entry.usage.totalTokens] : []);
 
 try {
-	const objective = (status: "approved" | "done") => writeFile(join(root, "abc123.md"), formatItem({
+	const objective = (status: "open" | "done") => writeFile(join(root, "abc123.md"), formatItem({
 		id: "abc123", title: "Test", status, repos: [root], created: "today", updated: "today", body: "",
 	}));
-	await objective("approved");
+	await objective("open");
 	for (const reason of ["two consecutive provider errors", "interrupted"]) {
 		const interrupt = reason === "interrupted";
 		const expected = interrupt ? 2 : 4;

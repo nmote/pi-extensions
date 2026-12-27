@@ -11,7 +11,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { SUBAGENT_RUN_ID_ENV } from "../shared/subagent-protocol.ts";
 import {
 	ACTIVE_STATUSES,
 	ALL_REPOS,
@@ -42,7 +41,7 @@ const operationSchema = Type.Object(
 		),
 		text: Type.Optional(Type.String({ description: "Log entry appended to the item body" })),
 		status: Type.Optional(
-			Type.Enum(BACKLOG_STATUSES, { type: "string", description: "Item status; approved requires the user's explicit approval of the current plan" }),
+			Type.Enum(BACKLOG_STATUSES, { type: "string", description: "Item lifecycle status" }),
 		),
 		repos: Type.Optional(
 			Type.Array(Type.String(), { description: "Repository paths for add or update; add defaults to the current repository" }),
@@ -92,7 +91,7 @@ function output(lines: readonly string[]): string {
 }
 
 function operationContext(ctx: ExtensionContext): OperationContext {
-	return { cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), subagent: Boolean(process.env[SUBAGENT_RUN_ID_ENV]) };
+	return { cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId() };
 }
 
 const GRAPH_FLAGS = ["--png", "--svg", "--html"] as const;
@@ -155,9 +154,7 @@ export default function backlog(pi: ExtensionAPI): void {
 				"Add backlog items only when the user asks, or after proposing the title and scope and receiving the user's agreement.",
 				"Write backlog item bodies so a fresh session can act on them: context, relevant files, and what done means.",
 				"For work spanning multiple sessions, record the overall plan in a parent item and add session-sized child items with parent set to its ID. Set dependsOn when an item must wait for others to be done.",
-				"Set a backlog item to approved only after the user explicitly approves its current plan; a detailed body or casual acknowledgment is not approval. First make the body self-contained: context, plan, authorized actions such as commit, push, or PR creation, Done criteria, and a suggested model slot (execution for well-specified, verifiable work; judgment for ambiguity, risks, or tradeoffs).",
-				"When asked to work on an approved backlog item, start its plan and authorized actions without asking for plan approval again. Approval covers only that item's documented scope and does not waive other permission requirements; approving a parent does not approve its children, and a blocked item waits for its dependencies.",
-				"If an approved plan proves materially wrong or incomplete, stop, append your findings, and set the item to open.",
+				"Backlog status does not authorize work. Respect dependencies and the user's scope and permissions.",
 				"When working on a backlog item, set it to in_progress and append its outcome and any remaining work.",
 				"Mark a backlog item done after its scoped work is committed and validated; do not wait for separate user confirmation. If no commit applies, mark it done once its Done criteria are met. Leave it in_progress when committed work remains incomplete or the item explicitly requires follow-up such as pushing, PR creation, review, merging, or user verification.",
 				"Set a backlog item to dropped only with the user's agreement.",

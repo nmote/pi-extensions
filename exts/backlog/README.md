@@ -1,6 +1,6 @@
 # Backlog
 
-Tracks repository-labeled work across sessions, with parent/child plans, dependencies, and approval status. Ask the agent to record longer-lived work here rather than in session notes or todos.
+Tracks repository-labeled work across sessions, with parent/child plans, dependencies, and lifecycle status. Ask the agent to record longer-lived work here rather than in session notes or todos.
 
 ## Slash commands
 
@@ -9,9 +9,9 @@ Tracks repository-labeled work across sessions, with parent/child plans, depende
 
 ## Agent tools
 
-- `backlog` — List, read, add, update, append to, or delete items in atomic batches of up to 20 operations. Supports repository/status/text filters, parent links, dependencies, and revision-checked updates; `approved` requires your explicit approval of the current plan.
+- `backlog` — List, read, add, update, append to, or delete items in atomic batches of up to 20 operations. Supports repository/status/text filters, parent links, dependencies, and revision-checked updates. Legacy `approved` items read as `open`; status grants no permissions.
 
-Setting a child to `approved`, `in_progress`, or `done` automatically moves every `open` ancestor to `in_progress` and logs the triggering descendant. Other ancestor statuses are preserved. This tracks progress without approving additional work. Parent completion remains manual; the tool prompts a Done-criteria check when all children are `done` or `dropped`.
+Setting a child to `in_progress` or `done` automatically moves every `open` ancestor to `in_progress` and logs the triggering descendant. Other ancestor statuses are preserved. This tracks progress without approving additional work. Parent completion remains manual; the tool prompts a Done-criteria check when all children are `done` or `dropped`.
 
 ## Repository labels
 

@@ -46,7 +46,7 @@ function errorOf(fn: () => unknown): string {
 const connected = snapshot(
 	[
 		item("aa0001", { dependsOn: ["bb0002"] }),
-		item("bb0002", { parent: "aa0001", status: "approved", dependsOn: ["cc0003", "gg0007"] }),
+		item("bb0002", { parent: "aa0001", status: "open", dependsOn: ["cc0003", "gg0007"] }),
 		item("cc0003", { title: 'Quote "hello" \\N <x>', status: "done", repos: ["~/two"] }),
 		item("dd0004", { dependsOn: ["bb0002", "jj0009"], status: "in_progress", repos: ["~/one", "~/two"] }),
 		item("ee0005", { dependsOn: ["cc0003"], status: "dropped" }),
@@ -134,7 +134,7 @@ for (const theme of ["light", "dark"] as const) {
 }
 
 const hierarchy = [
-	item("aa0001", { title: 'Parent "title"', status: "approved", repos: ["~/one", "~/two"], dependsOn: ["dd0004"] }),
+	item("aa0001", { title: 'Parent "title"', status: "open", repos: ["~/one", "~/two"], dependsOn: ["dd0004"] }),
 	item("bb0002", { parent: "aa0001", dependsOn: ["aa0001", "ee0005"] }),
 	item("cc0003", { parent: "bb0002", dependsOn: ["bb0002"] }),
 	item("dd0004", { dependsOn: ["bb0002"] }),
@@ -145,7 +145,7 @@ check(
 	"nests parent boxes with complete metadata and emits each item once",
 	nested.dot.includes('    subgraph "cluster_bb0002" {') &&
 		nested.dot.includes('      "cc0003" [label=') &&
-		nested.dot.includes('label="aa0001 [approved]\\nParent \\"title\\"\\nRepos: ~/one, ~/two"') &&
+		nested.dot.includes('label="aa0001 [open]\\nParent \\"title\\"\\nRepos: ~/one, ~/two"') &&
 		(nested.dot.match(/label="aa0001/g) ?? []).length === 1 &&
 		nested.count === 5,
 );

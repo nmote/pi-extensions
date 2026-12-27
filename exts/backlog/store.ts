@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { expandHome } from "./repo.ts";
 
-export const BACKLOG_STATUSES = ["open", "approved", "in_progress", "done", "dropped"] as const;
+export const BACKLOG_STATUSES = ["open", "in_progress", "done", "dropped"] as const;
 export type BacklogStatus = (typeof BACKLOG_STATUSES)[number];
 
 export interface BacklogItem {
@@ -106,7 +106,8 @@ export function formatItem(item: BacklogItem): string {
 
 export function parseItem(id: string, content: string): BacklogItem {
 	const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(content);
-	const { title, status, repos, created, updated, createdInSession, parent, dependsOn } = frontmatter;
+	const { title, repos, created, updated, createdInSession, parent, dependsOn } = frontmatter;
+	const status = frontmatter.status === "approved" ? "open" : frontmatter.status;
 	if (typeof title !== "string" || !title.trim()) throw new Error("title must be a non-empty string");
 	if (!isBacklogStatus(status)) throw new Error(`status must be one of ${BACKLOG_STATUSES.join(", ")}`);
 	if (!Array.isArray(repos) || repos.length === 0 || !repos.every((repo) => typeof repo === "string" && repo)) {
