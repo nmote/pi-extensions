@@ -33,7 +33,8 @@
       "./exts/session-topic/index.ts",
       "./exts/small-model/index.ts",
       "./exts/background-tasks/index.ts",
-      "./exts/web/index.ts"
+      "./exts/web/index.ts",
+      "./exts/worktrees/index.ts"
     ]
   },
   "dependencies": {

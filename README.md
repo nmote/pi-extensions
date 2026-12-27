@@ -28,6 +28,7 @@ extension's README lists its commands, agent tools, and usage requirements.
 | [small-model](exts/small-model/README.md) | Shared background-model selection |
 | [background-tasks](exts/background-tasks/README.md) | Supervised Pi and Vibe children, background Bash jobs, and `/jobs` |
 | [web](exts/web/README.md) | Anonymous public-page fetching |
+| [worktrees](exts/worktrees/README.md) | Create, switch and clean up Git worktrees with `/wt` |
 
 ## Keyboard shortcuts
 

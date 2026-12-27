@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { repoLabel } from "../backlog/repo.ts";
+import { BacklogStore, formatItem } from "../backlog/store.ts";
+import { provision, remove, repository, safety } from "./git.ts";
+
+const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "pi-worktrees-")));
+const root = join(dir, "sample repo");
+const previous = { ...process.env };
+process.env.PI_BACKLOG_DIR = join(dir, "items");
+process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+function git(cwd: string, ...args: string[]) {
+	return execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.org", ...args], { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+}
+try {
+	mkdirSync(root);
+	git(root, "init", "-b", "main");
+	writeFileSync(join(root, ".gitignore"), "generated\n");
+	git(root, "add", ".gitignore");
+	git(root, "commit", "-m", "base");
+	git(root, "switch", "-c", "topic");
+	git(root, "commit", "--allow-empty", "-m", "topic");
+	mkdirSync(join(root, ".git/info"), { recursive: true });
+	const exclude = join(root, ".git/info/exclude");
+	writeFileSync(exclude, "# keep me");
+	writeFileSync(join(root, "unfinished"), "keep");
+	const store = new BacklogStore(process.env.PI_BACKLOG_DIR);
+	const item = (id: string, path: string) => formatItem({ id, title: id, status: "open", repos: [repoLabel(path, root)], body: "", created: "0", updated: "0" });
+	await store.commit(new Map([["abc123", item("abc123", root)], ["abc124", item("abc124", dir)]]), []);
+	const initial = await repository(root);
+	for (const name of [".", "..", "../outside", "#bad", "#abc124", "#abc125"]) await assert.rejects(provision(initial, name));
+	assert(!existsSync(join(root, ".worktrees")));
+	mkdirSync(join(root, ".worktrees"));
+	const unrelated = join(root, ".worktrees/notes");
+	writeFileSync(unrelated, "keep");
+	await assert.rejects(provision(initial, "abc123"), /unrelated/);
+	assert.equal(readFileSync(exclude, "utf8"), "# keep me");
+	rmSync(unrelated);
+	const named = await provision(initial, "abc123");
+	assert.equal(named, join(root, ".worktrees/named/abc123"));
+	assert.equal(git(named, "rev-parse", "HEAD"), git(root, "rev-parse", "topic"));
+	assert.equal(git(named, "branch", "--show-current"), "");
+	const task = await provision(await repository(named), "#abc123");
+	assert.equal(task, join(root, ".worktrees/backlog/abc123"));
+	assert.equal(git(task, "rev-parse", "HEAD"), git(root, "rev-parse", "main"));
+	assert.equal(git(root, "status", "--porcelain"), "?? unfinished");
+	assert.equal(readFileSync(exclude, "utf8"), "# keep me\n/.worktrees/\n");
+	assert.equal(await provision(await repository(task), "abc123"), named);
+
+	const external = join(root, ".worktrees/named/foreign");
+	git(root, "worktree", "add", "--detach", external);
+	const repo = await repository(root);
+	assert.equal(repo.trees.find(t => t.path === external)?.managed, undefined);
+	await assert.rejects(provision(repo, "foreign"), /Not a managed/);
+	const original = repo.trees.find(t => t.path === task)!;
+	await assert.rejects(remove(task, original, []), /in use/);
+	const nested = join(task, "generated/external");
+	git(root, "worktree", "add", "--detach", nested);
+	await assert.rejects(remove(root, original, []), /another worktree/);
+	git(root, "worktree", "remove", nested);
+	rmSync(join(task, "generated"), { recursive: true, force: true });
+	writeFileSync(join(task, "new"), "keep");
+	await assert.rejects(remove(root, original, []), /uncommitted/);
+	git(task, "add", "new");
+	git(task, "commit", "-m", "detached work");
+	await assert.rejects(remove(root, original, []), /changed/);
+	const detached = (await repository(root)).trees.find(t => t.path === task)!;
+	await assert.rejects(remove(root, detached, []), /without a local branch/);
+	git(task, "switch", "-c", "keep-me");
+	const saved = (await repository(root)).trees.find(t => t.path === task)!;
+	assert.equal((await safety(repo, saved, [])).status, "branch preserved");
+	writeFileSync(join(task, "generated"), "ignored");
+	await assert.rejects(remove(root, saved, [join(task, "generated")]), /Pi data/);
+	await remove(root, saved, []);
+	assert(!existsSync(task));
+	assert.equal(git(root, "show", "keep-me:new"), "keep");
+	assert(existsSync(external));
+
+	const parent = join(root, ".worktrees/backlog");
+	rmSync(parent, { recursive: true });
+	symlinkSync(dir, parent);
+	await assert.rejects(provision(await repository(root), "#abc123"), /ordinary directory/);
+	assert(!existsSync(join(dir, "abc123")));
+} finally {
+	process.env = previous;
+	rmSync(dir, { recursive: true, force: true });
+}
