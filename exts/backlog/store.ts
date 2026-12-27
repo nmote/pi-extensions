@@ -15,6 +15,7 @@ export interface BacklogItem {
 	created: string;
 	updated: string;
 	createdInSession?: string;
+	assignedTo?: string;
 	parent?: string;
 	dependsOn?: string[];
 	body: string;
@@ -50,6 +51,10 @@ export function backlogDir(env: NodeJS.ProcessEnv = process.env): string {
 
 export function isBacklogStatus(value: unknown): value is BacklogStatus {
 	return typeof value === "string" && (BACKLOG_STATUSES as readonly string[]).includes(value);
+}
+
+export function isAssignee(value: unknown): value is string {
+	return typeof value === "string" && !!value && value === value.trim() && !/[\x00-\x1f\x7f]/.test(value);
 }
 
 export function isItemId(value: unknown): value is string {
@@ -97,6 +102,7 @@ export function formatItem(item: BacklogItem): string {
 		`updated: ${JSON.stringify(item.updated)}`,
 	];
 	if (item.createdInSession) lines.push(`createdInSession: ${JSON.stringify(item.createdInSession)}`);
+	if (item.assignedTo) lines.push(`assignedTo: ${JSON.stringify(item.assignedTo)}`);
 	if (item.parent) lines.push(`parent: ${JSON.stringify(item.parent)}`);
 	if (item.dependsOn?.length) lines.push("dependsOn:", ...item.dependsOn.map((id) => `  - ${JSON.stringify(id)}`));
 	lines.push("---", "");
@@ -106,7 +112,7 @@ export function formatItem(item: BacklogItem): string {
 
 export function parseItem(id: string, content: string): BacklogItem {
 	const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(content);
-	const { title, repos, created, updated, createdInSession, parent, dependsOn } = frontmatter;
+	const { title, repos, created, updated, createdInSession, assignedTo, parent, dependsOn } = frontmatter;
 	const status = frontmatter.status === "approved" ? "open" : frontmatter.status;
 	if (typeof title !== "string" || !title.trim()) throw new Error("title must be a non-empty string");
 	if (!isBacklogStatus(status)) throw new Error(`status must be one of ${BACKLOG_STATUSES.join(", ")}`);
@@ -117,6 +123,7 @@ export function parseItem(id: string, content: string): BacklogItem {
 	if (createdInSession !== undefined && typeof createdInSession !== "string") {
 		throw new Error("createdInSession must be a string");
 	}
+	if (assignedTo !== undefined && !isAssignee(assignedTo)) throw new Error("assignedTo must be a non-empty single line");
 	if (parent !== undefined && !isItemId(parent)) throw new Error("parent must be a backlog item ID");
 	if (dependsOn !== undefined && !(Array.isArray(dependsOn) && dependsOn.every(isItemId))) {
 		throw new Error("dependsOn must be a list of backlog item IDs");
@@ -129,6 +136,7 @@ export function parseItem(id: string, content: string): BacklogItem {
 		created,
 		updated,
 		...(createdInSession ? { createdInSession } : {}),
+		...(assignedTo ? { assignedTo } : {}),
 		...(parent ? { parent } : {}),
 		...(dependsOn?.length ? { dependsOn } : {}),
 		body,

@@ -41,6 +41,7 @@ const operationSchema = Type.Object(
 			}),
 		),
 		text: Type.Optional(Type.String({ description: "Log entry appended to the item body" })),
+		assignedTo: Type.Optional(Type.String({ description: 'Assignee for add/update or exact list filter; "" means unassigned. New children default to their parent’s assignee.' })),
 		status: Type.Optional(
 			Type.Enum(BACKLOG_STATUSES, { type: "string", description: "Item lifecycle status" }),
 		),
@@ -168,7 +169,7 @@ export default function backlog(pi: ExtensionAPI): void {
 				"Add backlog items only when the user asks, or after proposing the title and scope and receiving the user's agreement.",
 				"Write backlog item bodies so a fresh session can act on them: context, relevant files, and what done means.",
 				"For work spanning multiple sessions, record the overall plan in a parent item and add session-sized child items with parent set to its ID. Set dependsOn when an item must wait for others to be done.",
-				"Backlog status does not authorize work. Respect dependencies and the user's scope and permissions.",
+				"Assign or unassign backlog items at the user's request. Neither assignment nor status authorizes work. Respect dependencies and the user's scope and permissions.",
 				"When working on a backlog item, set it to in_progress and append its outcome and any remaining work.",
 				"Mark a backlog item done after its scoped work is committed and validated; do not wait for separate user confirmation. If no commit applies, mark it done once its Done criteria are met. Leave it in_progress when committed work remains incomplete or the item explicitly requires follow-up such as pushing, PR creation, review, merging, or user verification.",
 				"Set a backlog item to dropped only with the user's agreement.",

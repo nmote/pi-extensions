@@ -118,6 +118,23 @@ async function main(): Promise<void> {
 				true,
 		);
 
+		const assignments = new BacklogStore(join(root, "assignments"));
+		const owner = addedId((await runBacklogOperations(assignments, [{ action: "add", title: "Plan", assignedTo: "Team A" }], context))[0]);
+		const [inherited, explicit, manual] = await runBacklogOperations(assignments, [
+			{ action: "add", title: "Inherit", parent: owner },
+			{ action: "add", title: "Override", parent: owner, assignedTo: "Nat" },
+			{ action: "add", title: "Manual", parent: owner, assignedTo: "" },
+			{ action: "update", id: owner, assignedTo: "Team B" },
+		], context);
+		const [mine, assigned, , free] = await runBacklogOperations(assignments, [
+			{ action: "list", assignedTo: "Team A" },
+			{ action: "read", id: addedId(explicit) },
+			{ action: "update", id: owner, assignedTo: "" },
+			{ action: "list", assignedTo: "" },
+		], context);
+		check("assignment is inherited once, independently of status", mine.endsWith(`(1):\n${addedId(inherited)} [open, assigned to Team A] Inherit`) &&
+			assigned.startsWith(`${addedId(explicit)} [open, assigned to Nat]`) && free.endsWith(`(2):\n${owner} [open] Plan\n  ${addedId(manual)} [open] Manual`));
+
 		const tree = new BacklogStore(join(root, "tree"));
 		const planId = addedId((await runBacklogOperations(tree, [{ action: "add", title: "Plan" }], context))[0]);
 		const [first, second] = await runBacklogOperations(

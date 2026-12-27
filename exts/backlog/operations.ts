@@ -5,6 +5,7 @@ import {
 	type BacklogStatus,
 	type BacklogStore,
 	formatItem,
+	isAssignee,
 	isBacklogStatus,
 	isItemId,
 	newItemId,
@@ -30,6 +31,7 @@ export interface BacklogOperation {
 	body?: unknown;
 	text?: unknown;
 	status?: unknown;
+	assignedTo?: unknown;
 	statuses?: unknown;
 	repos?: unknown;
 	repo?: unknown;
@@ -48,10 +50,10 @@ export interface OperationContext {
 }
 
 const FIELDS: Record<string, readonly string[]> = {
-	list: ["repo", "statuses", "query", "parent", "blocked"],
+	list: ["repo", "statuses", "query", "parent", "blocked", "assignedTo"],
 	read: ["id"],
-	add: ["title", "body", "repos", "status", "parent", "dependsOn"],
-	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision"],
+	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo"],
+	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo"],
 	append: ["id", "text"],
 	delete: ["id"],
 };
@@ -92,6 +94,9 @@ function validateOperation(operation: BacklogOperation): void {
 	if (operation.title !== undefined || action === "add") validateTitle(operation.title);
 	if (operation.body !== undefined) validateBody(operation.body, "body");
 	if (operation.status !== undefined) validateStatus(operation.status);
+	if (operation.assignedTo !== undefined) {
+		assert(operation.assignedTo === "" || isAssignee(operation.assignedTo), 'assignedTo must be a trimmed single line or ""');
+	}
 	if (operation.repos !== undefined) {
 		assert(
 			Array.isArray(operation.repos) &&
@@ -135,10 +140,11 @@ function validateOperation(operation: BacklogOperation): void {
 				operation.title !== undefined ||
 					operation.body !== undefined ||
 					operation.status !== undefined ||
+					operation.assignedTo !== undefined ||
 					operation.repos !== undefined ||
 					operation.parent !== undefined ||
 					operation.dependsOn !== undefined,
-				"update requires title, body, status, repos, parent, or dependsOn",
+				"update requires title, body, status, assignedTo, repos, parent, or dependsOn",
 			);
 			assert(operation.body === undefined || operation.revision !== undefined, "replacing body requires revision from read");
 			return;
@@ -183,7 +189,8 @@ export function statusSummary(snapshot: StoreSnapshot, repo: string): string | u
 function summary(snapshot: StoreSnapshot, item: BacklogItem): string {
 	const blocking = blockers(snapshot, item);
 	const status = blocking.length ? `${item.status}, blocked by ${blocking.join(", ")}` : item.status;
-	return `${item.id} [${status}] ${item.title}`;
+	const assignment = item.assignedTo ? `, assigned to ${item.assignedTo}` : "";
+	return `${item.id} [${status}${assignment}] ${item.title}`;
 }
 
 function itemLine(snapshot: StoreSnapshot, item: BacklogItem, showRepos: boolean): string {
@@ -240,6 +247,7 @@ function listItems(snapshot: StoreSnapshot, operation: BacklogOperation): string
 		(item) =>
 			(!repo || item.repos.includes(repo)) &&
 			statuses.includes(item.status) &&
+			(operation.assignedTo === undefined || (item.assignedTo ?? "") === operation.assignedTo) &&
 			(!parent || item.parent === parent) &&
 			(blocked === undefined || (blockers(snapshot, item).length > 0) === blocked) &&
 			(!query || item.title.toLowerCase().includes(query) || item.body.toLowerCase().includes(query)),
@@ -404,6 +412,8 @@ export async function runBacklogOperations(
 					};
 					if (operation.parent !== undefined) setParent(item, operation.parent as string);
 					if (operation.dependsOn !== undefined) setDependsOn(item, operation.dependsOn as string[]);
+					const assignee = operation.assignedTo ?? (item.parent && existing(item.parent).item.assignedTo);
+					if (assignee) item.assignedTo = assignee as string;
 					if (isTerminal(item)) terminalTransitions.add(id);
 					if (item.status === "in_progress" || item.status === "done") startedChildren.add(id);
 					lines.push(`added ${id} (revision ${save(item)})`);
@@ -419,6 +429,8 @@ export async function runBacklogOperations(
 					if (operation.title !== undefined) item.title = (operation.title as string).trim();
 					if (operation.body !== undefined) item.body = (operation.body as string).trim();
 					if (operation.status !== undefined) item.status = operation.status as BacklogStatus;
+					if (operation.assignedTo === "") delete item.assignedTo;
+					else if (operation.assignedTo !== undefined) item.assignedTo = operation.assignedTo as string;
 					if (operation.repos !== undefined) item.repos = operation.repos as string[];
 					if (operation.parent !== undefined) setParent(item, operation.parent as string);
 					if (operation.dependsOn !== undefined) setDependsOn(item, operation.dependsOn as string[]);
