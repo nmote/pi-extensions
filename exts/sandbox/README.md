@@ -27,6 +27,7 @@ Agent Bash and Vibe use a private `$TMPDIR/pi` directory with or without sandbox
 - Reads are allowed except home directories, common user mounts and `denyReadRoots`. Nonstandard mounts may need explicit denials.
 - The session cwd is writable, as is a child's approved cwd for that child. Auto-approve's configured read/write roots (including `/tmp` from `builtin:defaults`) also apply here. Pi installation resources, `<agent-dir>/bin` and global skills are readable.
 - Roots are literal files or directories, not globs. Write includes read. A grant reopens its scope inside a denied tree; a narrower denial protects that subtree. Unsupported combinations fail closed.
+- The backlog directory (`PI_BACKLOG_DIR` or `<agent-dir>/backlog`) is write-denied even under writable roots, including child working directories and guidance grants. Use the host `backlog` tool for mutations.
 - Sandbox grants don't authorize tool calls. Approval, including `/auto yolo`, doesn't bypass the sandbox. A configuration or startup error blocks covered calls. Fix and reload, or explicitly disable sandboxing.
 
 Pi shell and filesystem results include a note when macOS reports a filesystem denial for that invocation, even on success. The note lists up to 10 distinct paths when available. Calls don't wait for logs: late or missing events can leave denials unreported. This does not affect enforcement.
@@ -36,6 +37,8 @@ Pi shell and filesystem results include a note when macOS reports a filesystem d
 Requires macOS `sandbox-exec` and a Node installation of Pi with its tool modules available. Optional searches need existing `rg` or `fd`; helpers don't download binaries.
 
 On Linux, enabling the sandbox blocks covered calls. SRT cleanup can remove mount points that another running sandbox relies on. Leave sandboxing off for native execution.
+
+Auto-approve checks direct `write` and `edit` paths, including symlinks, even without sandboxing. These checks are not filesystem isolation: paths can change after approval, and unsandboxed shell commands can write the backlog.
 
 Sandboxed Git uses an empty `GIT_TEMPLATE_DIR` so `git init` skips sample hooks. Writable roots allow `.git/config` changes, including commands and `core.hooksPath` that can affect later Git invocations.
 

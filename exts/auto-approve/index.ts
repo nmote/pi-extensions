@@ -45,6 +45,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Key } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { effectiveGuidance, registerBacklogGuidance } from "./backlog-guidance.ts";
+import { protectsBacklog } from "./backlog-protection.ts";
 import { EVALUATOR_CACHE_ENTRY, EvaluatorCache } from "./cache.ts";
 import { ApprovalQueue } from "./approval-queue.ts";
 import { deleteGuidancePreset, listGuidancePresets, loadGuidancePreset, saveGuidancePreset, validatePresetName } from "./guidance-presets.ts";
@@ -287,6 +289,8 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		updateStatus(ctx);
 	}
 
+	if (!childToken) registerBacklogGuidance(pi, approvalQueue, () => guidance);
+
 	async function exchangeGuidance(request: GuidanceRequest, ctx: ExtensionContext): Promise<ApprovalGuidance> {
 		assertSession(ctx);
 		if (!isGuidanceRequest(request)) throw new GuidanceError("GUIDANCE_UNAVAILABLE", "Invalid session guidance request");
@@ -294,7 +298,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 			const check = guidanceGuard(ctx, false);
 			// Managed children route this exact token-marked request to their parent, not the user.
 			const response = await ctx.ui.input(guidanceTitle(childToken), JSON.stringify(request), {
-				signal: ctx.signal, ...(request.action === "get" ? { timeout: 10000 } : {}),
+				signal: ctx.signal, ...(request.action !== "set" ? { timeout: 10000 } : {}),
 			});
 			check();
 			let value: ApprovalGuidance;
@@ -307,11 +311,16 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 				}
 				throw error;
 			}
-			adoptGuidance(value, ctx);
+			if (request.action !== "effective") adoptGuidance(value, ctx);
 			if (request.action === "set" && request.presetName) lastUsedPreset = request.presetName;
 			return { ...value };
 		}
 		if (request.action === "get") return { ...guidance };
+		if (request.action === "effective") {
+			const policy = await effectiveGuidance(ctx, () => guidance);
+			assertSession(ctx);
+			return policy;
+		}
 		return queueGuidance({ ...request }, ctx);
 	}
 
@@ -757,6 +766,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		const key = approvalKey(toolName, rawInput, ctx.cwd);
 
 		// Deny list wins in every mode, including yolo and human approval.
+		if (protectsBacklog(toolName, rawInput, ctx.cwd)) return { block: true, reason: "Use the backlog tool; direct writes to backlog storage are prohibited." };
 		if (matchesAnyDeny(config.deny, input)) {
 			return { block: true, reason: "Auto-approve: matched deny list" };
 		}
@@ -831,7 +841,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		// Recheck the authoritative policy before accepting cached or in-flight verdicts.
 		try {
 			for (let attempt = 0; attempt < 3; attempt++) {
-				const policy = await exchangeGuidance({ action: "get" }, ctx);
+				const policy = await exchangeGuidance({ action: "effective" }, ctx);
 				const context = evaluatorContext(input, ctx.cwd);
 				const effort = config.evaluator.reasoningEffort;
 				const chat = config.evaluator.backend === "jev" ? await ensureSmallModel(ctx, { signal: ctx.signal }) : undefined;
@@ -860,7 +870,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 					result = evaluated.result;
 				}
 				// The final authoritative read is the authorization boundary, even if its RPC response is buffered.
-				const current = await exchangeGuidance({ action: "get" }, ctx);
+				const current = await exchangeGuidance({ action: "effective" }, ctx);
 				if (current.revision !== policy.revision || current.text !== policy.text || config.evaluator.reasoningEffort !== effort || evaluatorLabel() !== evaluator) {
 					if (evaluated) {
 						logEvaluation(ctx, "discarded", { toolName, rawInput, context, policy, effort, ...evaluated });
@@ -1077,7 +1087,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 				}
 				let policy: ApprovalGuidance;
 				try {
-					policy = await exchangeGuidance({ action: "get" }, ctx);
+					policy = await exchangeGuidance({ action: "effective" }, ctx);
 				} catch (error) {
 					ctx.ui.notify(`Auto-approve: ${error instanceof Error ? error.message : error}`, "warning");
 					return;
@@ -1087,6 +1097,12 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 				let evaluated: Awaited<ReturnType<typeof evaluateWithBackend>>;
 				try {
 					evaluated = await evaluateWithBackend(ctx, call.toolName, call.input, instructions, policy);
+					const current = await exchangeGuidance({ action: "effective" }, ctx);
+					if (current.revision !== policy.revision || current.text !== policy.text) {
+						return ctx.ui.notify("Evaluator guidance changed. Retry /auto test.", "warning");
+					}
+				} catch (error) {
+					return ctx.ui.notify(`Auto-approve: ${error instanceof Error ? error.message : error}`, "warning");
 				} finally {
 					ctx.ui.setStatus(AUTO_APPROVE_EVAL_STATUS_KEY, undefined);
 				}

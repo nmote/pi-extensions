@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { realPathOf } from "../auto-approve/realpath.ts";
+import { backlogDir } from "../backlog/store.ts";
 import type { SandboxConfig } from "./config.ts";
 
 export type Roots = { readRoots: string[]; writeRoots: string[] };
@@ -18,6 +19,7 @@ interface Inputs {
 	config: SandboxConfig;
 	grants: Roots;
 	runtime: Roots;
+	backlog?: string;
 	platform?: NodeJS.Platform;
 	home?: string;
 }
@@ -38,7 +40,7 @@ function contains(parent: string, path: string): boolean {
 
 const data = "/System/Volumes/Data";
 
-export function buildPolicy({ cwd, auto, config, grants, runtime, platform = process.platform, home = homedir() }: Inputs): Policy {
+export function buildPolicy({ cwd, auto, config, grants, runtime, backlog = backlogDir(), platform = process.platform, home = homedir() }: Inputs): Policy {
 	const targets: Policy["targets"] = new Map();
 	const lists: Record<PolicyList, Map<string, Set<string>>> = {
 		denyRead: new Map(), allowRead: new Map(), allowWrite: new Map(), denyWrite: new Map(),
@@ -61,7 +63,7 @@ export function buildPolicy({ cwd, auto, config, grants, runtime, platform = pro
 			targets.set(path, target);
 			for (const form of new Set([path, target ?? path])) {
 				add(list, form, source);
-				if (platform === "darwin" && list === "denyRead") {
+				if (platform === "darwin" && (list === "denyRead" || list === "denyWrite")) {
 					if (form.startsWith(`${data}/`)) add(list, form.slice(data.length), source);
 					else if (!form.startsWith("/System/")) add(list, data + form, source);
 				}
@@ -71,6 +73,8 @@ export function buildPolicy({ cwd, auto, config, grants, runtime, platform = pro
 	include("denyRead", platformRoots(platform), `platform:${platform}`);
 	include("denyRead", [home], "home");
 	include("denyRead", config.denyReadRoots, "config.denyReadRoots");
+	// SRT applies literal write denies after grants and pins their ancestors against moves.
+	include("denyWrite", [backlog], "backlog");
 	include("allowWrite", [cwd], "cwd");
 	for (const [name, roots] of Object.entries({ auto, config, grants, runtime })) {
 		include("allowRead", roots.readRoots, `${name}.readRoots`);

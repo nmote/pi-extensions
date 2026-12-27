@@ -592,12 +592,12 @@ try {
 	await recoveredCancellation.shutdown();
 
 	// Vibe-backend approval decisions feed the parent's auto-approve stats, mirroring pi-backend.
-	scenario([...call("c1", "printf auto allow"), ...done]);
+	scenario([...call("c1", "printf auto allow"), ...call("c2", "printf persistent", opts.slice(1)), ...done]);
 	let stats: string[] = [];
 	const evalAllow = manager(undefined, async () => ({ decision: "allow", reason: "fine", source: "evaluator" as const }), (stat) => { stats.push(stat); });
 	const [allowRun] = await evalAllow.start([task(undefined, "auto")], cwd, ctx);
-	check("auto-mode evaluator allow records evaluatorAllows", allowRun?.status === "idle"
-		&& outcomes().join() === "allow_once" && stats.join() === "evaluatorAllows");
+	check("auto-mode evaluator approvals are recorded and never persistent", allowRun?.status === "idle"
+		&& outcomes().join() === "allow_once,reject_once" && stats.includes("evaluatorAllows"));
 	await evalAllow.shutdown();
 
 	scenario([...call("c1", "printf auto list"), ...done]);

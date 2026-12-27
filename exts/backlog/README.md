@@ -8,9 +8,10 @@ The footer shows `open · in progress` counts, including blocked items.
 
 - `/backlog [repository path|all]` — List active items. `▶` marks the session’s item.
 - `/backlog ID` — Associate and display an item. `/backlog clear` removes the association. Use `/pause` first if autonomy is armed or active.
-
-The footer shows `#ID` across reloads, tree navigation and resumes. Association does not assign work or change status.
+- `/backlog-guidance ID` — Review inherited sources and edit local evaluator guidance, optionally starting from a preset. Clear the editor to remove local guidance. Requires auto-approve.
 - `/backlog-graph <item ID> [--only] [--depth n] [--html|--svg|--png]` — Save and open the item's connected graph (HTML wrapper with themed background by default, or raw SVG/PNG with `--svg`/`--png`; flags may precede the ID). Requires Graphviz `dot` and macOS `open` or Linux `xdg-open`; the notification reports the saved path even if opening fails.
+
+The footer shows `#ID` across reloads, tree navigation and resumes. Association does not assign work or change status. It applies [evaluator guidance](../auto-approve/README.md) from ancestors, the item, then the session.
 
 ## Agent tools
 
@@ -27,6 +28,8 @@ Worktrees share their main repository's label. Local filesystem remotes (paths o
 ## Storage and graphs
 
 Items live under `<agent-dir>/backlog` by default; `PI_BACKLOG_DIR` overrides it. `<agent-dir>` defaults to `~/.pi/agent`, or `PI_CODING_AGENT_DIR`.
+
+Only the human editor can change `guidance`. The tool rejects deletions and moves that change effective guidance. Keep the store private and outside agent-writable paths. Enable the [sandbox](../sandbox/README.md) for shell isolation; unsandboxed processes run with your file permissions. If `.lock` is overdue, remove it only after confirming all writers have stopped.
 
 `--only` selects the item and its descendants, excluding ancestors and external dependencies. `--depth n` displays the first n hierarchy levels (a positive integer), starting at the connected component's top-level parents, or at the given item with `--only`. Depth 1 shows only those roots. Dependencies on hidden descendants attach to their nearest displayed ancestors; duplicate arrows and self-loops are omitted, but cycles between distinct items are retained. The 200-item limit applies after filtering.
 

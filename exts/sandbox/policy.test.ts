@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { protectsBacklog } from "../auto-approve/backlog-protection.ts";
 import { buildPolicy, validatePolicy, type Roots } from "./policy.ts";
 
 const empty: Roots = { readRoots: [], writeRoots: [] };
@@ -11,7 +13,7 @@ function fixture(t: { after(fn: () => void): void }) {
 	t.after(() => rmSync(home, { recursive: true, force: true }));
 	const cwd = join(home, "project");
 	mkdirSync(cwd);
-	return { home, cwd, auto: empty, runtime: empty, grants: empty, config: { enabled: true, ...empty, denyReadRoots: [] }, platform: "darwin" as const };
+	return { home, cwd, backlog: join(home, "backlog"), auto: empty, runtime: empty, grants: empty, config: { enabled: true, ...empty, denyReadRoots: [] }, platform: "darwin" as const };
 }
 
 test("literal file grants, writable carve-outs and source labels", t => {
@@ -30,9 +32,45 @@ test("literal file grants, writable carve-outs and source labels", t => {
 test("equal grants reopen scope; narrower denies fail closed even for dot-prefixed names", t => {
 	const options = fixture(t);
 	const deny = (path: string) => buildPolicy({ ...options, config: { ...options.config, denyReadRoots: [path] } });
-	assert.deepEqual(deny(options.cwd).filesystem.denyWrite, []);
+	assert.ok(!deny(options.cwd).filesystem.denyWrite.some(entry => entry.path === options.cwd));
 	assert.throws(() => deny("..private"), /nested sandbox denial/);
 	assert.throws(() => deny("outer/inner"), /nested sandbox denial/);
+});
+
+test("backlog write denial covers aliases despite cwd, grants and child write roots", t => {
+	const options = fixture(t);
+	const target = join(options.cwd, "store");
+	mkdirSync(target);
+	symlinkSync(target, options.backlog);
+	const policy = buildPolicy({ ...options, grants: { ...empty, writeRoots: [target] },
+		runtime: { ...empty, writeRoots: [options.backlog] } });
+	for (const path of [target, options.backlog, `/System/Volumes/Data${target}`]) {
+		assert.ok(policy.filesystem.denyWrite.some(entry => entry.path === path && entry.literal));
+	}
+	rmSync(options.backlog);
+	assert.throws(() => validatePolicy(policy), /root changed/);
+});
+
+test("direct mutations protect Pi path spellings, symlinks and missing descendants", t => {
+	const { home, cwd } = fixture(t);
+	const store = join(home, "work items");
+	const saved = process.env.PI_BACKLOG_DIR;
+	process.env.PI_BACKLOG_DIR = store;
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_BACKLOG_DIR;
+		else process.env.PI_BACKLOG_DIR = saved;
+	});
+	assert.ok(protectsBacklog("write", { path: pathToFileURL(join(store, "new")).href }, cwd));
+	mkdirSync(store);
+	writeFileSync(join(store, "item"), "");
+	symlinkSync(store, join(cwd, "alias"));
+	symlinkSync(join(store, "missing"), join(cwd, "dangling"));
+	assert.ok(protectsBacklog("write", { path: "alias/new/item" }, cwd));
+	assert.ok(protectsBacklog("write", { path: "dangling" }, cwd));
+	assert.ok(protectsBacklog("edit", { path: "../work\u202fitems/item" }, cwd));
+	assert.ok(!protectsBacklog("write", { path: "../work\u202fitems/item" }, cwd));
+	assert.ok(!protectsBacklog("write", { path: "../work items-other/file" }, cwd));
+	assert.ok(!protectsBacklog("read", { path: "alias/item" }, cwd));
 });
 
 test("symlink changes invalidate prepared policies and cannot redirect restored grants", t => {

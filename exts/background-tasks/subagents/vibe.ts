@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { getAgentDir, loadSkillsFromDir, SettingsManager, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { appendAgentConfig, loadAgentConfig } from "../../agent-config/index.ts";
 import { agentConfigPaths } from "../../agent-config/config.ts";
+import { protectsBacklog } from "../../auto-approve/backlog-protection.ts";
 import { loadConfig } from "../../auto-approve/config.ts";
 import { buildMatchInput, exactCallSignature, matchesAnyDeny } from "../../auto-approve/rules.ts";
 import { ESCALATION_CHOICES, formatToolCallPreview, parseGuidanceRequest, type ApprovalGuidance, type GuidanceRequest } from "../../shared/approval-guidance.ts";
@@ -214,9 +215,9 @@ type RejectedCall = {
 	reason: "policy" | "user" | "dismissed" | "evaluator";
 };
 
-function isDenied(tool: string, rawInput?: Record<string, unknown>): boolean {
+function isDenied(cwd: string, tool: string, rawInput?: Record<string, unknown>): boolean {
 	const normalized = normalizeVibeCall(tool, rawInput ?? {});
-	return matchesAnyDeny(loadConfig().deny, buildMatchInput(normalized.tool, normalized.input));
+	return protectsBacklog(normalized.tool, normalized.input, cwd) || matchesAnyDeny(loadConfig().deny, buildMatchInput(normalized.tool, normalized.input));
 }
 
 export class VibeRun {
@@ -723,7 +724,7 @@ export class VibeRun {
 			this.rejections.push({ requestId: req.id, tool, rawInput: call?.name ? rawInput : undefined, reason });
 			return outcomeForOptionId(req.options, reject?.optionId);
 		};
-		if (isDenied(tool, rawInput)) return deny("policy");
+		if (isDenied(this.task.cwd, tool, rawInput)) return deny("policy");
 		const safeOptions = req.options.filter(({ optionId }) => !/^allow_(?:always_permanent|permanent|session_)/.test(optionId));
 		const allowOnce = safeOptions.find(({ kind }) => kind === "allow_once");
 		const autoAllow = allowOnce ?? safeOptions.find(({ kind }) => kind === "allow_always");
@@ -732,7 +733,8 @@ export class VibeRun {
 		if (this.task.autoApproveMode === "yolo" && key && autoAllow) {
 			return outcomeForOptionId(req.options, autoAllow.optionId);
 		}
-		if (this.task.autoApproveMode === "auto" && autoAllow) {
+		// A persistent ACP grant would bypass subsequent guidance checks.
+		if (this.task.autoApproveMode === "auto" && allowOnce) {
 			const ctx = this.sessionCtx;
 			// Without a parent context or an identifiable call there is nothing to evaluate;
 			// pi-backend always has both here, so this records no stat.
@@ -746,7 +748,7 @@ export class VibeRun {
 						this.reportStat("evaluatorAllows");
 						if (result.fallbackUsed) this.reportStat("jevChatFallbacks");
 					}
-					return outcomeForOptionId(req.options, autoAllow.optionId);
+					return outcomeForOptionId(req.options, allowOnce.optionId);
 				}
 				if (!result) {
 					// No evaluator verdict available: pi-backend records an evaluator failure.
@@ -800,7 +802,7 @@ export class VibeRun {
 		if (!this.active(conn) || !entry || !key) {
 			throw new Error("No rejected tool call in this run to escalate. Reconsider the action before attempting it again.");
 		}
-		if (entry.reason === "policy" || isDenied(entry.tool, entry.rawInput)) return "Denied by the approval policy. Do not retry this call.";
+		if (entry.reason === "policy" || isDenied(this.task.cwd, entry.tool, entry.rawInput)) return "Denied by the approval policy. Do not retry this call.";
 		// One dialog per exact call: if the agent escalates again after its call timed
 		// out, the repeat awaits the first decision instead of stacking dialogs.
 		const pending = this.pendingReviews.get(key);

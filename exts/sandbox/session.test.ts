@@ -33,7 +33,7 @@ test("a child must get current launch authorization even for a native dispatch",
 	const cwd = process.cwd();
 	child.start({ cwd, mode: "rpc", ui: { async input(title: string) {
 		assert.equal(title, sandboxTitle("fixture"));
-		return JSON.stringify({ cwd, generation, policy: generation === "before" ? null : { config: {} } });
+		return JSON.stringify({ cwd, generation, policy: generation === "before" ? null : { config: {}, backlog: join(cwd, "backlog") } });
 	} } } as unknown as ExtensionContext, empty);
 	const launch = await child.prepare(cwd, "true");
 	assert.equal(launch.sandboxed, false);
@@ -48,6 +48,7 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 	const saved = { ...process.env };
 	process.env.TMPDIR = root;
 	process.env.PI_CODING_AGENT_DIR = root;
+	process.env.PI_BACKLOG_DIR = join(root, "project", "store");
 	process.env.PI_OFFLINE = "1";
 	process.env.PATH = "/usr/bin:/bin";
 	t.after(() => {
@@ -86,7 +87,9 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 	mkdirSync(join(root, "bin"), { recursive: true });
 	writeFileSync(join(root, "bin", "tool"), "trusted");
 	writeFileSync(join(root, "private"), "denied");
-	writeFileSync(join(root, "extensions/sandbox.json"), JSON.stringify({ enabled: true, denyReadRoots: [root] }));
+	mkdirSync(join(cwd, "store"));
+	symlinkSync("store", join(cwd, "alias"));
+	writeFileSync(join(root, "extensions/sandbox.json"), JSON.stringify({ enabled: true, denyReadRoots: [root], writeRoots: ["alias"] }));
 	await session.reload();
 	assert.deepEqual(errors, []);
 	if (process.platform === "darwin") {
@@ -94,6 +97,7 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 		assert.deepEqual((await read("../bin/tool")).content, [{ type: "text", text: "trusted" }]);
 		await assert.rejects(read("../private"), /EPERM|EACCES|not permitted|denied/);
 		await bash('test -f "$TMPDIR/handoff" && mktemp "$TMPDIR/check.XXXXXXXX"');
+		await bash('touch allowed && ! touch store/item && ! touch alias/item && ! mv store renamed');
 		await bash(`set -e
 			git init -q _build/repo
 			cd _build/repo

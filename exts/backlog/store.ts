@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { expandHome } from "./repo.ts";
@@ -18,6 +18,7 @@ export interface BacklogItem {
 	assignedTo?: string;
 	parent?: string;
 	dependsOn?: string[];
+	guidance?: string;
 	body: string;
 }
 
@@ -105,6 +106,7 @@ export function formatItem(item: BacklogItem): string {
 	if (item.assignedTo) lines.push(`assignedTo: ${JSON.stringify(item.assignedTo)}`);
 	if (item.parent) lines.push(`parent: ${JSON.stringify(item.parent)}`);
 	if (item.dependsOn?.length) lines.push("dependsOn:", ...item.dependsOn.map((id) => `  - ${JSON.stringify(id)}`));
+	if (item.guidance) lines.push(`guidance: ${JSON.stringify(item.guidance)}`);
 	lines.push("---", "");
 	const frontmatter = lines.join("\n");
 	return item.body ? `${frontmatter}\n${item.body}\n` : frontmatter;
@@ -112,7 +114,7 @@ export function formatItem(item: BacklogItem): string {
 
 export function parseItem(id: string, content: string): BacklogItem {
 	const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(content);
-	const { title, repos, created, updated, createdInSession, assignedTo, parent, dependsOn } = frontmatter;
+	const { title, repos, created, updated, createdInSession, assignedTo, parent, dependsOn, guidance } = frontmatter;
 	const status = frontmatter.status === "approved" ? "open" : frontmatter.status;
 	if (typeof title !== "string" || !title.trim()) throw new Error("title must be a non-empty string");
 	if (!isBacklogStatus(status)) throw new Error(`status must be one of ${BACKLOG_STATUSES.join(", ")}`);
@@ -124,6 +126,7 @@ export function parseItem(id: string, content: string): BacklogItem {
 		throw new Error("createdInSession must be a string");
 	}
 	if (assignedTo !== undefined && !isAssignee(assignedTo)) throw new Error("assignedTo must be a non-empty single line");
+	if (guidance !== undefined && typeof guidance !== "string") throw new Error("guidance must be a string");
 	if (parent !== undefined && !isItemId(parent)) throw new Error("parent must be a backlog item ID");
 	if (dependsOn !== undefined && !(Array.isArray(dependsOn) && dependsOn.every(isItemId))) {
 		throw new Error("dependsOn must be a list of backlog item IDs");
@@ -139,6 +142,7 @@ export function parseItem(id: string, content: string): BacklogItem {
 		...(assignedTo ? { assignedTo } : {}),
 		...(parent ? { parent } : {}),
 		...(dependsOn?.length ? { dependsOn } : {}),
+		...(guidance ? { guidance } : {}),
 		body,
 	};
 }
@@ -182,12 +186,13 @@ export class BacklogStore {
 	}
 
 	/** Replaces each item file atomically, then removes deleted items. */
-	async commit(writes: ReadonlyMap<string, string>, deletes: Iterable<string>): Promise<void> {
+	async commit(writes: ReadonlyMap<string, string>, deletes: Iterable<string>, signal?: AbortSignal): Promise<void> {
 		await mkdir(this.dir, { recursive: true });
 		for (const [id, content] of writes) {
 			const temporary = join(this.dir, `.${id}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
 			try {
-				await writeFile(temporary, content, { flag: "wx" });
+				await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
+				signal?.throwIfAborted();
 				await rename(temporary, this.itemPath(id));
 			} catch (error) {
 				await rm(temporary, { force: true });
@@ -198,11 +203,12 @@ export class BacklogStore {
 	}
 
 	/** Serializes mutations across processes with a directory lock. */
-	async withLock<T>(fn: () => Promise<T>): Promise<T> {
+	async withLock<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
 		await mkdir(this.dir, { recursive: true });
 		const lock = join(this.dir, LOCK_DIR);
 		const deadline = Date.now() + LOCK_TIMEOUT_MS;
 		for (;;) {
+			signal?.throwIfAborted();
 			try {
 				await mkdir(lock);
 				break;
@@ -210,10 +216,9 @@ export class BacklogStore {
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			}
 			const stats = await stat(lock).catch(() => undefined);
-			// Mutations hold the lock for milliseconds, so an old lock belongs to a crashed process.
+			// A suspended writer could overwrite a guidance edit if we stole its lock.
 			if (stats && Date.now() - stats.mtimeMs > STALE_LOCK_MS) {
-				await rm(lock, { recursive: true, force: true });
-				continue;
+				throw new Error(`Backlog lock overdue: ${lock}. Check for a suspended writer before removing it.`);
 			}
 			if (Date.now() > deadline) throw new Error(`backlog store is locked: ${lock}`);
 			await new Promise((resolve) => setTimeout(resolve, 20 + randomInt(30)));
@@ -221,7 +226,7 @@ export class BacklogStore {
 		try {
 			return await fn();
 		} finally {
-			await rm(lock, { recursive: true, force: true });
+			await rmdir(lock);
 		}
 	}
 }

@@ -82,6 +82,7 @@ try {
 	};
 	let classifierCalls = 0;
 	const records: UsageRecord[] = [];
+	let policyText = "";
 	const pi = {
 		appendUsage(record: UsageRecord) {
 			records.push(record);
@@ -89,7 +90,7 @@ try {
 		},
 		events: {
 			emit(name: string, request: { respond: (value: Promise<unknown>) => void }) {
-				if (name === APPROVAL_GUIDANCE_CHANNEL) request.respond(Promise.resolve({ text: "", revision: 0 }));
+				if (name === APPROVAL_GUIDANCE_CHANNEL) request.respond(Promise.resolve({ text: policyText, revision: 0 }));
 			},
 		},
 	} as unknown as ExtensionAPI;
@@ -185,6 +186,9 @@ try {
 	assert.deepEqual(getUsageCostBreakdown(reopened.getEntries()), breakdown);
 	assert.equal(reopened.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "auto-approve").length, 4);
 
+	policyText = "inherited";
+	const stale = await evaluateVibeCall(pi, ctx, "bash", { command: "unmatched" }, "/workspace", () => { policyText = ""; });
+	assert.equal(stale.decision, "reject", "revocation during evaluation invalidates the verdict");
 	console.log("Vibe policy usage attribution, fencing, and real session-file checks passed");
 } finally {
 	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;

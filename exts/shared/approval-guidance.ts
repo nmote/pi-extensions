@@ -111,7 +111,7 @@ export interface ApprovalGuidance {
 	revision: number;
 }
 
-export type GuidanceRequest = { action: "get" } | GuidanceEdit;
+export type GuidanceRequest = { action: "get" } | { action: "effective" } | GuidanceEdit;
 export interface GuidanceEdit {
 	action: "set";
 	text: string;
@@ -130,7 +130,7 @@ export function isGuidanceRequest(request: unknown): request is GuidanceRequest 
 	if (!request || typeof request !== "object") return false;
 	const value = request as Record<string, unknown>;
 	const keys = Object.keys(value);
-	if (value.action === "get") return keys.length === 1 && keys[0] === "action";
+	if (value.action === "get" || value.action === "effective") return keys.length === 1 && keys[0] === "action";
 	return value.action === "set" && typeof value.text === "string" &&
 		typeof value.expectedRevision === "number" && Number.isSafeInteger(value.expectedRevision) && value.expectedRevision >= 0 &&
 		(value.presetName === undefined || typeof value.presetName === "string") &&

@@ -365,18 +365,27 @@ export async function runBacklogOperations(
 			deletes.delete(item.id);
 			return revision;
 		};
-		const setParent = (item: BacklogItem, parent: string): void => {
-			if (!parent) {
-				delete item.parent;
-				return;
+		const guidanceSources = (id: string | undefined, child?: string): string[] => {
+			const seen = new Set<string>();
+			const sources: string[] = [];
+			while (id) {
+				assert(id !== child, `parent of ${child} cannot be itself or one of its descendants`);
+				assert(!seen.has(id), `parent cycle involving backlog item ${id}`);
+				seen.add(id);
+				const { item } = existing(id);
+				if (item.guidance) sources.push(id);
+				id = item.parent;
 			}
-			existing(parent);
-			const parentOf = (id: string) => {
-				const found = snapshot.items.get(id)?.item.parent;
-				return found ? [found] : [];
-			};
-			assert(!reaches([parent], item.id, parentOf), `parent of ${item.id} cannot be itself or one of its descendants`);
-			item.parent = parent;
+			return sources;
+		};
+		const setParent = (item: BacklogItem, parent: string): void => {
+			const sources = guidanceSources(parent, item.id);
+			// Changing this prefix also changes it for every descendant.
+			if (snapshot.items.has(item.id)) {
+				assert(sources.join() === guidanceSources(item.parent).join(), `cannot change inherited guidance for ${item.id}`);
+			}
+			if (parent) item.parent = parent;
+			else delete item.parent;
 		};
 		const setDependsOn = (item: BacklogItem, dependsOn: readonly string[]): void => {
 			const ids = [...new Set(dependsOn)];
@@ -455,8 +464,8 @@ export async function runBacklogOperations(
 						!dependents.length,
 						`backlog item ${id} has dependents (${dependents.join(", ")}); delete them or remove ${id} from their dependsOn first`,
 					);
+					assert(!guidanceSources(id).length, `cannot delete backlog item ${id} with guidance`);
 					snapshot.items.delete(id);
-					snapshot.errors.delete(id);
 					writes.delete(id);
 					deletes.add(id);
 					lines.push(`deleted ${id}`);

@@ -113,9 +113,8 @@ async function main(): Promise<void> {
 		const old = new Date(Date.now() - 60_000);
 		utimesSync(join(store.dir, ".lock"), old, old);
 		check(
-			"stale locks from crashed processes are recovered",
-			(await runBacklogOperations(store, [{ action: "update", id, status: "in_progress" }], context))[0]?.startsWith(`updated ${id}`) ===
-				true,
+			"an overdue lock cannot be stolen from a suspended writer",
+			await rejects(runBacklogOperations(store, [{ action: "update", id, status: "in_progress" }], context), /lock overdue/),
 		);
 
 		const assignments = new BacklogStore(join(root, "assignments"));

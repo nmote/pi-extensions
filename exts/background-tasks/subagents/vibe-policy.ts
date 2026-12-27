@@ -22,7 +22,7 @@ export async function evaluateVibeCall(
 	if (matchesAnyDeny(config.deny, input)) return { decision: "reject", reason: "deny list", source: "list" };
 	if (matchesAny(config.allow, input)) return { decision: "allow", reason: "allow list", source: "list" };
 
-	const policy = await requestGuidance(pi, ctx, { action: "get" });
+	const policy = await requestGuidance(pi, ctx, { action: "effective" });
 	ctx.signal?.throwIfAborted();
 	const model = await ensureSmallModel(ctx, { signal: ctx.signal });
 	ctx.signal?.throwIfAborted();
@@ -45,6 +45,10 @@ export async function evaluateVibeCall(
 		result = await evaluateSafetyHybrid(classifier, model, evalContext, input.tool, input.raw, config.evaluator, instructions, policy);
 	} else {
 		result = await evaluateSafety(model, evalContext, input.tool, input.raw, config.evaluator, instructions, policy);
+	}
+	const current = await requestGuidance(pi, ctx, { action: "effective" });
+	if (current.revision !== policy.revision || current.text !== policy.text) {
+		return { decision: "reject", reason: "Evaluator guidance changed; retry", source: "evaluator", evaluatorFailure: true };
 	}
 	return {
 		decision: result.decision === "allow" ? "allow" : "reject",

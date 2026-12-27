@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { initTheme, type ExtensionUIContext, type Theme, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
 import { SubagentManager } from "../background-tasks/subagents/manager.ts";
+import { ASSOCIATION_ENTRY } from "../backlog/association.ts";
+import { formatItem } from "../backlog/store.ts";
 import { registerAutoApprove } from "./index.ts";
 import type { GuidanceGrants } from "../sandbox/guidance.ts";
 import { requestApprovalDialog, requestGuidance, guidanceFailure, decodeGuidanceResponse, GuidanceError, parseGuidanceRequest } from "../shared/approval-guidance.ts";
@@ -130,6 +132,7 @@ function harness(entries: Entry[] = [], parent?: { pi: any; ctx: any }, token = 
 		gate: (id: string, toolName = "linear_update", input = { id } as Record<string, unknown>) =>
 			handlers.get("tool_call")({ toolName, input }, ctx),
 		command: (args: string) => commands.get("auto").handler(args, ctx),
+		backlog: (id: string) => commands.get("backlog-guidance").handler(id, ctx),
 		complete: (prefix: string) => commands.get("auto").getArgumentCompletions(prefix),
 		policy: () => requestGuidance(pi as any, ctx as any, { action: "get" }),
 		escalate: async (id: string, signal?: AbortSignal) => {
@@ -158,7 +161,10 @@ for (const response of ['{"text":"legacy","revision":0}', "not json"]) {
 
 const temp = mkdtempSync(join(tmpdir(), "pi-guidance-test-"));
 const previousDir = process.env.PI_CODING_AGENT_DIR;
+const previousBacklog = process.env.PI_BACKLOG_DIR;
 try {
+	process.env.PI_BACKLOG_DIR = join(temp, "backlog");
+	mkdirSync(process.env.PI_BACKLOG_DIR);
 	process.env.PI_CODING_AGENT_DIR = temp;
 	mkdirSync(join(temp, "extensions"));
 	writeFileSync(join(temp, "extensions/small-model.json"), JSON.stringify({ provider: "test", model: "small" }));
@@ -192,6 +198,44 @@ try {
 	const saved = join(temp, "extensions/auto-approve-guidance/sandbox-test.json");
 	check("grant presets are versioned and private", JSON.parse(readFileSync(saved, "utf8")).grants.readRoots[0] === literal &&
 		(statSync(saved).mode & 0o777) === 0o600);
+
+	const parent = "abc123", item = "def456";
+	for (const id of [parent, item]) writeFileSync(join(process.env.PI_BACKLOG_DIR, `${id}.md`), formatItem({
+		id, title: id, status: "open", created: "now", updated: "now", repos: [temp], body: "untrusted plan",
+		parent: id === item ? parent : undefined,
+	}));
+	const associated = harness([{ type: "custom", customType: ASSOCIATION_ENTRY, data: { id: item, sessionId: "guidance-test" } }]);
+	const editor = harness();
+	await associated.start();
+	await editor.start();
+	await editor.toggle(true);
+	editor.controls.choice = "Load preset";
+	editor.controls.preset = "sandbox-test";
+	editor.controls.editor = async prefill => `${prefill} (ancestor)`;
+	await editor.backlog(parent);
+	editor.controls.choice = "Edit local guidance";
+	editor.controls.editor = async () => "local policy";
+	await editor.backlog(item);
+	check("backlog presets expose inherited sources without applying sandbox grants", editor.selections.at(-1)!.includes(`#${parent}: Allow Linear updates in project X (ancestor)`) && !editor.grants());
+	associated.controls.editor = async () => "session only";
+	await associated.command("guidance");
+	const worker = harness([], associated);
+	await worker.start();
+	const permits = async (prompt: string) => verdict(prompt.includes("(ancestor)") ? "allow" : "review");
+	worker.controls.evaluate = permits;
+	await worker.gate("cached");
+	const prompt = worker.prompts.at(-1)!;
+	check("child evaluators combine ancestor, local and session text without copying it into editable policy",
+		/\(ancestor\)[\s\S]*local policy[\s\S]*session only/.test(prompt) && !prompt.includes("untrusted plan") && (await associated.policy()).text === "session only");
+	associated.controls.evaluate = async text => {
+		if (text.includes("(ancestor)")) {
+			editor.controls.editor = async () => "";
+			await editor.backlog(parent);
+		}
+		return permits(text);
+	};
+	check("ancestor revocation discards in-flight and cached child allows across sessions",
+		(await associated.gate("pending"))?.block && (await worker.gate("cached"))?.block && associated.prompts.length === 2 && worker.prompts.length === 2);
 
 	sandboxed.controls.infer = async () => { inferences++; throw new Error("inference failed"); };
 	await sandboxed.command("guidance");
@@ -409,8 +453,8 @@ try {
 	await cancel.escalate("cancelled");
 	check("cancelling the guidance editor neither saves nor approves", (await cancel.policy()).revision === 0 && (await cancel.gate("cancelled"))?.block === true);
 
-	const editor = deferred<string | undefined>();
-	cancel.controls.editor = async () => editor.promise;
+	const pendingEditor = deferred<string | undefined>();
+	cancel.controls.editor = async () => pendingEditor.promise;
 	const first = cancel.escalate("queued-first");
 	await flush();
 	const selectionsBefore = cancel.selections.length;
@@ -418,7 +462,7 @@ try {
 	await flush();
 	check("the editor holds the approval queue through the complete interaction", cancel.selections.length === selectionsBefore);
 	cancel.controls.choice = "Deny";
-	editor.resolve("Allow Linear updates in project Z");
+	pendingEditor.resolve("Allow Linear updates in project Z");
 	await Promise.all([first, second]);
 	check("session guidance cannot override an explicit human denial", (await cancel.gate("queued-second"))?.reason.includes("user denied"));
 
@@ -524,6 +568,8 @@ try {
 		await manager.shutdown();
 	}
 } finally {
+	if (previousBacklog === undefined) delete process.env.PI_BACKLOG_DIR;
+	else process.env.PI_BACKLOG_DIR = previousBacklog;
 	if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = previousDir;
 	rmSync(temp, { recursive: true, force: true });

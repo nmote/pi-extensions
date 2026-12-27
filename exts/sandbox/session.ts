@@ -1,3 +1,4 @@
+import { backlogDir } from "../backlog/store.ts";
 import { complete } from "../shared/completions.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
@@ -74,7 +75,7 @@ export class SandboxSession implements Supervisor {
 		if (this.token) return; // Managed children consult their parent on every launch.
 		try {
 			const config = loadSandboxConfig();
-			this.inputs = { config, auto: { readRoots: auto.readRoots, writeRoots: auto.writeRoots }, grants, runtime: empty };
+			this.inputs = { config, backlog: backlogDir(), auto: { readRoots: auto.readRoots, writeRoots: auto.writeRoots }, grants, runtime: empty };
 			const override = ctx.sessionManager.getEntries().slice().reverse().find(e => e.type === "custom" && e.customType === overrideEntry);
 			const data = override?.type === "custom" ? override.data as { session?: string; enabled?: boolean } : undefined;
 			const enabled = data && data.session === ctx.sessionManager.getSessionId() && typeof data.enabled === "boolean" ? data.enabled : config.enabled;
@@ -176,7 +177,7 @@ export class SandboxSession implements Supervisor {
 		const value = await ctx.ui.input(sandboxTitle(this.token), "", { timeout: 15_000 });
 		const reply = JSON.parse(value || "null");
 		if (ctx !== this.ctx || !reply || typeof reply.generation !== "string" || typeof reply.cwd !== "string" ||
-			(reply.policy !== null && !reply.policy?.config)) throw new Error("Missing supervisor sandbox policy");
+			(reply.policy !== null && (!reply.policy?.config || !reply.policy.backlog))) throw new Error("Missing supervisor sandbox policy");
 		return reply;
 	}
 
