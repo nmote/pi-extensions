@@ -58,7 +58,7 @@ export default function (pi: ExtensionAPI) {
 				role: "assistant", provider: model.provider, model: model.id, api: model.api,
 				content: [], stopReason: "pending", timestamp: Date.now(),
 				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+					cost: { input: 0.125, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.125 } },
 			};
 			void (async () => {
 				try {

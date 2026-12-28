@@ -16,6 +16,7 @@ export interface Run extends Dispatch {
 	ended?: number;
 	model?: string;
 	tokens: number;
+	cost?: number;
 	activity: Activity[];
 	outcome?: string;
 }

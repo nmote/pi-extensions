@@ -12,7 +12,9 @@ import { workspace } from "./workspace.ts";
 export function activity(run: Run, event: Record<string, any>) {
 	const { message, assistantMessageEvent: delta, toolCallId: id, toolName: name } = event;
 	const entries = run.activity;
-	if (event.type === "message_end" && message.role === "user") {
+	if (event.type === "session_cost") {
+		run.cost = Number.isFinite(event.cost) ? event.cost : undefined;
+	} else if (event.type === "message_end" && message.role === "user") {
 		const text = typeof message.content === "string" ? message.content : message.content.map((part: any) => part.text).join("\n");
 		entries.push({ kind: "bakery", text: text.slice(-2_000) });
 	} else if (event.type === "message_end" && message.role === "assistant") {

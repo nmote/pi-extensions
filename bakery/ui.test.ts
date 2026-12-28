@@ -82,7 +82,11 @@ try {
 	const last = (await store.load()).items.get(child.id)?.item.bakery?.threads?.[0].messages.at(-1);
 	assert.equal(last?.author, "human");
 	assert.equal(last?.text, "q");
-	assert.match(await press("\t"), /test-model · 42 tokens/);
+	assert.match(await press("\t"), /test-model · 42 tokens · cost n\/a/);
+	activity(run, { type: "session_cost", cost: 0 });
+	assert.match(frame(), /42 tokens · \$0\.000/);
+	activity(run, { type: "session_cost", cost: 1.234 });
+	assert.match(frame(), /42 tokens · \$1\.234/);
 	start("a", "read");
 	start("b", "read");
 	end("b", "read", "second");

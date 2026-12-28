@@ -19,7 +19,7 @@ const fixture = {
 	extension: join(import.meta.dirname, "fixtures/provider.ts"),
 };
 
-async function run(count: number) {
+async function run(count: number, liveCosts?: Set<number>) {
 	const app = new Bakery(store, opts => {
 		// Force Git's shared metadata write to fail without changing sandbox policy.
 		if (opts.id === "cccccc") writeFileSync(join(git(opts.cwd, "rev-parse", "--absolute-git-dir"), "index.lock"), "", { flag: "wx" });
@@ -29,7 +29,8 @@ async function run(count: number) {
 		await new Promise<void>((done, fail) => {
 			const timer = setTimeout(() => fail(new Error(JSON.stringify([app.view().notice, app.view().recent, app.view().active]))), 90_000);
 			app.subscribe(() => {
-				const { recent, notice } = app.view();
+				const { recent, notice, active } = app.view();
+				if (active?.cost !== undefined) liveCosts?.add(active.cost);
 				if (notice || recent.length >= count || recent.some(r => r.id !== "cccccc" && app.view().errors.has(r.id))) {
 					clearTimeout(timer);
 					if (notice) fail(new Error(notice));
@@ -85,6 +86,7 @@ try {
 	const runs = await run(5);
 	assert.deepEqual(runs.map(r => r.id), ["aaaaaa", "cccccc", "bbbbbb", "dddddd", "eeeeee"], JSON.stringify(runs));
 	assert.equal(runs[0].outcome, "suspended");
+	assert.equal(runs[0].cost, 0.375);
 	assert.match(runs[1].outcome!, /index\.lock/);
 	assert.equal(git(first, "rev-parse", "bakery-cccccc"), git(first, "rev-parse", "main"));
 	assert.equal(runs[4].outcome, "suspended", JSON.stringify(runs[4]));
@@ -96,8 +98,11 @@ try {
 	assert.equal(waiting.wait?.until, "question_answered");
 	assert.equal(waiting.sessions?.length, 1);
 	await mutateTask(store, "aaaaaa", (_, snapshot) => respond(snapshot, "aaaaaa", waiting.threads![0].id, 1, "human", "answer", "blue"));
-	const resumed = await run(1);
+	const liveCosts = new Set<number>();
+	const resumed = await run(1, liveCosts);
+	assert.ok(liveCosts.has(0.375) && liveCosts.has(0.5));
 	assert.equal(resumed[0].outcome, "finished", JSON.stringify(resumed));
+	assert.equal(resumed[0].cost, 0.75);
 	const after = await store.load();
 	assert.deepEqual(after.items.get("aaaaaa")!.item.bakery!.sessions, waiting.sessions);
 	for (const id of ["aaaaaa", "bbbbbb", "dddddd"]) {

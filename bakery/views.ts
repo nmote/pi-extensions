@@ -94,7 +94,8 @@ export function workers(view: View): Row[] {
 		const { id, mode, started, ended, model, tokens, outcome } = run;
 		const seconds = Math.max(0, Math.floor(((ended ?? Date.now()) - started) / 1000));
 		const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-		const label = `#${id}  ${mode} · ${elapsed} · ${outcome ?? "running"} · ${model ?? "…"} · ${tokens} tokens`;
+		const cost = run.cost === undefined ? "cost n/a" : `$${run.cost.toFixed(3)}`;
+		const label = `#${id}  ${mode} · ${elapsed} · ${outcome ?? "running"} · ${model ?? "…"} · ${tokens} tokens · ${cost}`;
 		rows.push({ key: `${id}:${started}`, id, label, run,
 			detail: () => [view.snapshot.items.get(id)?.item.title ?? "", ...run.activity, "", label] });
 	}

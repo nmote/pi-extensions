@@ -75,7 +75,12 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		end(error instanceof Error ? error : new Error(String(error)));
 	}
 
-	function event(e: Record<string, any>) {
+	async function refreshCost() {
+		const stats = await rpc.send({ type: "get_session_stats" }, Math.min(timeout, 1_000)).catch(() => undefined);
+		if (!closed) opts.onEvent({ type: "session_cost", cost: stats?.data?.cost });
+	}
+
+	async function event(e: Record<string, any>) {
 		if (e.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(e.method)) {
 			rpc.sendUiResponse({ type: "extension_ui_response", id: e.id, cancelled: true });
 		}
@@ -98,6 +103,9 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 			}
 		}
 		if (e.type === "message_end" && e.message?.role === "assistant") providerError = e.message.errorMessage;
+		if ((e.type === "message_end" && e.message?.usage) || e.type === "compaction_end" || e.type === "agent_settled") {
+			await refreshCost();
+		}
 		if (e.type === "agent_settled") {
 			if (terminal) end(terminal);
 			else if (e.aborted) fail("Worker aborted unexpectedly");
@@ -135,6 +143,8 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 			throw new Error(`Unexpected Pi session: ${state?.sessionFile}`);
 		}
 		if (!state.model) throw new Error("Pi has no model configured");
+		await refreshCost();
+		if (closed) return;
 		if (opts.mode === "task") {
 			await command("/autonomous");
 			if (!armed) throw new Error("Pi failed to enable autonomy");
