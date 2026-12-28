@@ -1,3 +1,4 @@
+import { workerId } from "../backlog/task.ts";
 import { backlogDir } from "../backlog/store.ts";
 import { complete } from "../shared/completions.ts";
 import { randomUUID } from "node:crypto";
@@ -78,9 +79,17 @@ export class SandboxSession implements Supervisor {
 			this.inputs = { config, backlog: backlogDir(), auto: { readRoots: auto.readRoots, writeRoots: auto.writeRoots }, grants, runtime: empty };
 			const override = ctx.sessionManager.getEntries().slice().reverse().find(e => e.type === "custom" && e.customType === overrideEntry);
 			const data = override?.type === "custom" ? override.data as { session?: string; enabled?: boolean } : undefined;
-			const enabled = data && data.session === ctx.sessionManager.getSessionId() && typeof data.enabled === "boolean" ? data.enabled : config.enabled;
+			const enabled = !workerId() && data && data.session === ctx.sessionManager.getSessionId() && typeof data.enabled === "boolean" ? data.enabled : config.enabled;
 			this.activate(enabled);
 		} catch (e) { this.fail(e); }
+	}
+
+	async checkReady(): Promise<void> {
+		const mismatch = this.coverageError();
+		if (mismatch) throw new Error(mismatch);
+		if (this.token) return;
+		await this.ready;
+		this.snapshot(this.ctx!.cwd);
 	}
 
 	stop(): void {

@@ -5,7 +5,8 @@ import type { Roots } from "./policy.ts";
 export function denialNote({ deniedPaths }: Launch): string {
 	if (!deniedPaths) return "";
 	const paths = deniedPaths.length ? ` Paths: ${JSON.stringify(deniedPaths)}.` : "";
-	return `Sandbox: a filesystem operation was denied during this call.${paths} If access is needed, ask the user to review /auto guidance.`;
+	const next = process.env.BAKERY_ID ? "Report the blocker; evaluator guidance cannot grant filesystem access." : "If access is needed, ask the user to review /auto guidance.";
+	return `Sandbox: a filesystem operation was denied during this call.${paths} ${next}`;
 }
 
 export interface Launch {

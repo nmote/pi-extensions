@@ -23,6 +23,23 @@ test("tool temp reuse rejects shared directories and symlinks", t => {
 	assert.throws(() => toolTempDir(root), /private/);
 });
 
+test("Bakery preflight cannot restore a sandbox-off override over an unusable enabled policy", async t => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-bakery-sandbox-"));
+	const saved = { ...process.env };
+	t.after(() => { process.env = saved; rmSync(dir, { recursive: true, force: true }); });
+	process.env.PI_CODING_AGENT_DIR = dir;
+	process.env.BAKERY_ID = "abc123";
+	mkdirSync(join(dir, "extensions"));
+	writeFileSync(join(dir, "extensions/sandbox.json"), JSON.stringify({ enabled: true }));
+	const sandbox = new SandboxSession({ events: { on() {} }, getAllTools: () => [{ name: "bash" }] } as unknown as ExtensionAPI);
+	sandbox.start({ cwd: dir, ui: { notify() {} }, sessionManager: {
+		getSessionId: () => "fixture",
+		getEntries: () => [{ type: "custom", customType: "sandbox-override", data: { session: "fixture", enabled: false } }],
+	} } as unknown as ExtensionContext, empty);
+	await assert.rejects(sandbox.checkReady(), /cannot enforce bash/);
+	sandbox.stop();
+});
+
 test("a child must get current launch authorization even for a native dispatch", async () => {
 	const saved = process.env[SUBAGENT_TOKEN_ENV];
 	process.env[SUBAGENT_TOKEN_ENV] = "fixture";

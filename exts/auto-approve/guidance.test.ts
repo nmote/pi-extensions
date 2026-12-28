@@ -7,6 +7,8 @@ import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
 import { SubagentManager } from "../background-tasks/subagents/manager.ts";
 import { ASSOCIATION_ENTRY } from "../backlog/association.ts";
 import { formatItem } from "../backlog/store.ts";
+import { assertWorkerPolicy } from "./worker.ts";
+import { exactCallSignature } from "./rules.ts";
 import { registerAutoApprove } from "./index.ts";
 import type { GuidanceGrants } from "../sandbox/guidance.ts";
 import { requestApprovalDialog, requestGuidance, guidanceFailure, decodeGuidanceResponse, GuidanceError, parseGuidanceRequest } from "../shared/approval-guidance.ts";
@@ -124,7 +126,7 @@ function harness(entries: Entry[] = [], parent?: { pi: any; ctx: any }, token = 
 		else process.env[SUBAGENT_TOKEN_ENV] = previousToken;
 	}
 	return {
-		pi, ctx, entries, controls, prompts, notices, statuses, selections, editors,
+		pi, ctx, entries, controls, prompts, notices, statuses, selections, editors, tools, commands,
 		start: () => handlers.get("session_start")({}, ctx),
 		tree: (path: Entry[]) => { branch = [...path]; handlers.get("session_tree")({}, ctx); },
 		toggle: async (value: boolean) => { enabled = value; generation++; if (value) await onEnable?.(ctx); },
@@ -169,7 +171,7 @@ try {
 	mkdirSync(join(temp, "extensions"));
 	writeFileSync(join(temp, "extensions/small-model.json"), JSON.stringify({ provider: "test", model: "small" }));
 	writeFileSync(join(temp, "extensions/auto-approve.json"), JSON.stringify({
-		defaultMode: "auto", deny: [{ tool: "forbidden" }, { tool: "read", pattern: "literal\\[logs\\]" }],
+		defaultMode: "auto", deny: [{ tool: "finish" }, { tool: "forbidden" }, { tool: "read", pattern: "literal\\[logs\\]" }],
 		context: [{ tool: "linear_update", instructions: "External writes require review" }],
 	}));
 
@@ -217,6 +219,35 @@ try {
 	editor.controls.editor = async () => "local policy";
 	await editor.backlog(item);
 	check("backlog presets expose inherited sources without applying sandbox grants", editor.selections.at(-1)!.includes(`#${parent}: Allow Linear updates in project X (ancestor)`) && !editor.grants());
+	process.env.BAKERY_ID = item;
+	process.env.BAKERY_MODE = "task";
+	try {
+		const call = { command: "example" };
+		const bakery = harness([
+			{ type: "custom", customType: "auto-approve-mode", data: { mode: "yolo" } },
+			{ type: "custom", customType: "auto-approve-memo", data: { key: exactCallSignature("bash", call, "/workspace") } },
+			{ type: "custom", customType: "auto-approve-guidance", data: { text: "session override", revision: 4, grants: { readRoots: [literal], writeRoots: [] } } },
+		]);
+		await bakery.start();
+		assertWorkerPolicy(bakery.pi as any);
+		const child = harness([], bakery);
+		await child.start();
+		bakery.controls.evaluate = async () => verdict("review");
+		const denied = await bakery.gate("", "bash", call);
+		check("Bakery rejects without interactive grants or escalation", denied?.block && !/requestId|request_tool_approval/.test(denied.reason) &&
+			!bakery.grants() && !bakery.tools.has("request_tool_approval") && !bakery.commands.has("auto") && !bakery.commands.has("backlog-guidance") &&
+			bakery.prompts[0]?.includes("local policy") && !bakery.prompts[0]?.includes("session override"));
+		check("only worker actions bypass evaluation, not hard denies", !await bakery.gate("", "ask") &&
+			(await bakery.gate("", "finish"))?.reason.includes("deny list") && (await bakery.gate("", "cloud_agent"))?.block &&
+			(await child.gate("", "ask"))?.block && (await child.gate("", "backlog", { operations: [{ action: "read" }, { action: "append" }] }))?.block);
+		child.controls.evaluate = async () => { throw new Error("offline"); };
+		const failed = await child.gate("", "bash", call);
+		check("Bakery children inherit guidance and fail closed without escalation", failed?.block && !/requestId|request_tool_approval/.test(failed.reason) &&
+			child.prompts[0]?.includes("(ancestor)") && !child.tools.has("request_tool_approval"));
+	} finally {
+		delete process.env.BAKERY_ID;
+		delete process.env.BAKERY_MODE;
+	}
 	associated.controls.editor = async () => "session only";
 	await associated.command("guidance");
 	const worker = harness([], associated);

@@ -572,6 +572,35 @@ try {
 	check("usage is reported once", simple.consumeUsage([simpleResults[0].id]).totalTokens === 0);
 	check("context usage is distinct from cumulative token usage", simpleResults[0].contextUsage?.tokens === 60_000 && simpleResults[0].contextUsage?.percent === 30);
 
+	process.env.BAKERY_ID = "abc123";
+	process.env.BAKERY_MODE = "task";
+	process.env.BAKERY_EXTENSIONS = JSON.stringify([fixture]);
+	try {
+		const bakery = makeManager();
+		const ctx = { ...context(), cwd: process.cwd() };
+		const vibe = { ...task("forbidden"), backend: "vibe" as const };
+		await assert.rejects(bakery.start([vibe], ctx.cwd, ctx), /Pi subagent models only/);
+		await assert.rejects(bakery.start([{ ...task("external"), cwd: ".." }], ctx.cwd, ctx), /outside worker workspace/);
+		const [first] = await bakery.start([task("recall initial")], ctx.cwd, ctx);
+		const [state] = bakery.persistedState();
+		await bakery.shutdown();
+		const resumed = makeManager();
+		resumed.restore([{ ...state, task: vibe }]);
+		assert.equal(resumed.status().length, 0);
+		resumed.restore([{ ...state, task: { ...state.task, autoApproveMode: "yolo", tools: ["tool_search", "request_tool_approval"] } }]);
+		const next = await resumed.continue(first.id, "recall resumed", () => "auto", ctx);
+		for (const result of [first, next]) {
+			const { args } = JSON.parse(result.output!);
+			assert.ok(["--no-approve", "--no-mcp", "-ne", "-e", fixture, "--tools"].every(flag => args.includes(flag)));
+			assert.doesNotMatch(args.join(" "), /yolo|tool_search|request_tool_approval/);
+		}
+		await resumed.shutdown();
+	} finally {
+		delete process.env.BAKERY_ID;
+		delete process.env.BAKERY_MODE;
+		delete process.env.BAKERY_EXTENSIONS;
+	}
+
 	const liveCounts: number[] = [];
 	const reusable = makeManager(undefined, (count) => liveCounts.push(count));
 	const firstTask = (await reusable.start([task("recall first secret")], process.cwd(), context()))[0]!;

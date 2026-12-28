@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { workerId } from "../backlog/task.ts";
 import { associatedItem } from "../backlog/association.ts";
 import { backlogItems, itemChoices } from "../backlog/completions.ts";
 import { loadGuidance, saveGuidance, type GuidanceSource } from "../backlog/guidance.ts";
@@ -11,10 +12,10 @@ import { loadGuidancePreset } from "./guidance-presets.ts";
 
 /** Keep item policy out of editable session text, presets and sandbox grants. */
 export async function effectiveGuidance(ctx: ExtensionContext, session: () => ApprovalGuidance): Promise<ApprovalGuidance> {
-	const id = associatedItem(ctx.sessionManager);
+	const id = workerId() ?? associatedItem(ctx.sessionManager);
 	if (!id) return session();
 	const sources = await loadGuidance(new BacklogStore(backlogDir()), id);
-	if (id !== associatedItem(ctx.sessionManager)) throw new Error("Backlog association changed; retry");
+	if (id !== (workerId() ?? associatedItem(ctx.sessionManager))) throw new Error("Backlog association changed; retry");
 	const current = session();
 	const parts = sources.map(source => source.text).filter(Boolean);
 	if (!parts.length) return current;

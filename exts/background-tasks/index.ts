@@ -1,3 +1,5 @@
+import { assertWorkerPolicy, childTools } from "../auto-approve/worker.ts";
+import { workerId } from "../backlog/task.ts";
 import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE, SUBAGENT_GUIDANCE } from "../shared/background-delivery.ts";
 import { createBestEffortUsageReporter, UsageLifecycle } from "../shared/background-usage.ts";
 import { BASH_STATUS_KEY, SUBAGENTS_STATUS_KEY } from "../shared/footer-status.ts";
@@ -244,6 +246,11 @@ function registerChildLifecycle(pi: ExtensionAPI, token: string): void {
 			if (parent !== String(SUBAGENT_PROTOCOL_VERSION)) {
 				throw new Error(protocolMismatch(parent, String(SUBAGENT_PROTOCOL_VERSION)));
 			}
+			if (workerId()) {
+				assertWorkerPolicy(pi);
+				if (process.env.BAKERY_MODE !== "task" || realpathSync(ctx.cwd) !== process.env.PWD) throw new Error("Invalid Bakery child workspace");
+				pi.setActiveTools(childTools);
+			}
 			ctx.ui.notify(protocolAck(token, String(SUBAGENT_PROTOCOL_VERSION)), "info");
 		},
 	});
@@ -275,6 +282,7 @@ export default function subagents(pi: ExtensionAPI): void {
 }
 
 export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeInvocation | null, sandbox?: Supervisor): void {
+	const worker = workerId();
 	const childRunId = process.env[SUBAGENT_RUN_ID_ENV];
 	const childToken = process.env[SUBAGENT_TOKEN_ENV];
 	if (childRunId && childToken) {
@@ -383,7 +391,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		closing = false;
 		openHistory(ctx);
 		pi.events.emit("subagents:work-probe", () => history?.coordinator.hasOutstandingWork() ?? false);
-		if (vibeProbeInvocation === null) return;
+		if (worker || vibeProbeInvocation === null) return;
 		void probeVibeAliases(ctx.cwd, vibeProbeInvocation, probe.signal, sandbox).then((values) => {
 			if (closing || !values.length) return;
 			aliases = values;
@@ -435,11 +443,14 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	registerBashTools(pi, (ctx) => requireHistory(ctx).coordinator.jobs, sandbox);
 
 	function registerSubagentTool(config: SubagentModelsConfig): void {
+		if (worker) {
+			for (const slot of ["execution", "judgment"] as const) if (config[slot]?.provider === "vibe") delete config[slot];
+		}
 		const policy = describeSubagentModelPolicy(config);
 		pi.registerTool({
 			name: "subagent",
 			label: "Subagent",
-			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution. ${BACKGROUND_GUIDANCE} Use vibe/<alias> for Mistral Vibe. Successful children remain idle with their context. ${policy.text}`,
+			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution. ${BACKGROUND_GUIDANCE}${worker ? " Pi models only." : " Use vibe/<alias> for Mistral Vibe."} Successful children remain idle with their context. ${policy.text}`,
 			promptSnippet: "Delegate substantial, focused work to isolated supervised agents",
 			promptGuidelines: [
 				"Use subagent only when independent investigation has clear value over startup and context-transfer cost. Work directly on trivial, mechanical, narrowly scoped, or directly verifiable tasks.",
@@ -449,7 +460,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 				"Reuse an idle, failed, or cancelled subagent with a usable saved session via subagent_continue so it retains context; consider the interruption before retrying. Use subagent_cancel to end it when finished.",
 				SUBAGENT_GUIDANCE,
 				"When a subagent reports a blocking question, answer from context if possible; otherwise ask the user. Pass the answer and next step via subagent_continue.",
-				"Subagent runs outside the parent's working directory tree require direct user approval.",
+				worker ? "Keep subagents in the current working directory tree." : "Subagent runs outside the parent's working directory tree require direct user approval.",
 				"Keep delegated files reserved until the task finishes or is cancelled. Only parallelize writes in the same worktree if ownership is partitioned.",
 				...policy.guidelines,
 			],
@@ -495,7 +506,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.registerTool({
 		name: "subagent_continue",
 		label: "Continue Subagent",
-		description: `Give an idle, failed, or cancelled subagent with a usable saved session a related task or an answer to a blocking question. Returns acceptance immediately. ${BACKGROUND_GUIDANCE} Keeps its model, cwd and context, with the parent's current approval mode. Pi retains its thinking level and tools with current guidance and Fast preference; Vibe rereads slot effort. Loading a Vibe session may resume unfinished work; check for side effects before retrying. Protocol/approval-policy failures and missing sessions cannot be recovered.`,
+		description: `Give an idle, failed, or cancelled subagent with a usable saved session a related task or an answer to a blocking question. Returns acceptance immediately. ${BACKGROUND_GUIDANCE} Keeps its model, cwd and context, with the parent's current approval mode. Pi retains its thinking level and tools with current guidance and Fast preference${worker ? "." : "; Vibe rereads slot effort. Loading a Vibe session may resume unfinished work; check for side effects before retrying."} Protocol/approval-policy failures and missing sessions cannot be recovered.`,
 		parameters: Type.Object({
 			id: Type.String({ minLength: 1, description: "Idle, failed, or cancelled subagent ID with a usable saved session" }),
 			task: Type.String({ minLength: 1, description: "Follow-up task or answer and next step" }),

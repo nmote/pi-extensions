@@ -33,9 +33,10 @@ export interface ResolvedSubagentTask {
 export const VIBE_APPROVAL_SENTENCE = "If a tool call is rejected and no safer alternative exists, escalate it with request_human_review, explaining in the justification why the call is needed. If that escalation call itself times out, end your turn without retrying; after continuation, retry the exact call to be asked again.";
 const SUPERVISION_INTRO = "You are a subagent supervised by a parent coding agent. Complete only the delegated task and report a concise, concrete result.";
 const SUPERVISION_OUTRO = "You cannot spawn subagents. Follow all global and repository instructions loaded by Pi.";
-function supervisionPrompt(backend: ResolvedSubagentTask["backend"]): string {
+export function supervisionPrompt(backend: ResolvedSubagentTask["backend"]): string {
 	const backendInstructions = backend === "vibe"
 		? `Do not call ask_user_question; report the question in your final response. ${VIBE_APPROVAL_SENTENCE}`
+		: process.env.BAKERY_ID ? "Assist the Bakery worker only. Backlog access is read-only. Try safer alternatives to denied actions, then report blockers."
 		: "Never ask the parent to approve a tool call: attempt the call and let the policy extensions route any approval request directly to the user.";
 	return `${SUPERVISION_INTRO}
 

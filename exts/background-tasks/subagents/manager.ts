@@ -24,7 +24,9 @@ import {
 import {
 	cancellableEditor, type ApprovalGuidance, type GuidanceRequest, isGuidanceTitle, parseGuidanceRequest, GuidanceError, guidanceFailure,
 } from "../../shared/approval-guidance.ts";
-import type { ResolvedSubagentTask } from "./agents.ts";
+import { childTools } from "../../auto-approve/worker.ts";
+import { workerId } from "../../backlog/task.ts";
+import { type ResolvedSubagentTask, supervisionPrompt } from "./agents.ts";
 import { type PiInvocation, resolvePiInvocation, RpcProcess } from "./rpc.ts";
 import { needsRecovery } from "./status.ts";
 import type { PersistedSubagentRun } from "./state.ts";
@@ -184,6 +186,15 @@ async function canonicalDirectory(path: string, base: string): Promise<string> {
 	const info = await stat(candidate).catch(() => undefined);
 	if (!info?.isDirectory()) throw new Error(`Subagent working directory is not a directory: ${candidate}`);
 	return realpath(candidate);
+}
+
+function outside(parent: string, cwd: string): boolean {
+	const path = relative(parent, cwd);
+	return path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path);
+}
+
+function workerTaskAllowed(task: ResolvedSubagentTask): boolean {
+	return process.env.BAKERY_MODE === "task" && task.backend !== "vibe" && !task.model?.startsWith("vibe/") && !task.model?.startsWith("-");
 }
 
 export async function verifyCanonicalDirectories(paths: string[], base: string): Promise<void> {
@@ -442,6 +453,7 @@ class SubagentRun {
 
 	continue(task: string, getAutoApproveMode: () => string, hooks: OperationHooks): Promise<SubagentSnapshot> {
 		this.assertCanContinue();
+		if (workerId() && outside(realpathSync(hooks.ctx.cwd), this.task.cwd)) throw new Error("Bakery subagent outside worker workspace");
 		if (!task.trim()) throw new Error("Subagent task must not be blank");
 		const recovering = needsRecovery(this.status, this.failureKind);
 		if (recovering) this.previousFailure = { kind: this.failureKind ?? (this.status === "cancelled" ? "aborted" : "process"), message: this.error ?? "Previous attempt interrupted" };
@@ -686,10 +698,18 @@ class SubagentRun {
 		else args.push("--session-id", this.sessionId);
 		if (this.task.model) args.push("--model", this.task.model);
 		if (this.task.thinkingLevel) args.push("--thinking", this.task.thinkingLevel);
-		if (this.task.tools?.length) args.push("--tools", this.task.tools.join(","));
-		else if (this.task.tools) args.push("--no-tools");
-		if (!this.task.tools?.includes("tool_search")) args.push("--no-mcp");
-		if (this.task.autoApproveMode) args.push("--auto", this.task.autoApproveMode);
+		if (workerId()) {
+			const paths: unknown = JSON.parse(process.env.BAKERY_EXTENSIONS ?? "null");
+			if (!Array.isArray(paths) || !paths.length || !paths.every(path => typeof path === "string" && isAbsolute(path))) {
+				throw new Error("Missing trusted Bakery extensions");
+			}
+			args.push("--no-approve", "--no-mcp", "-ne", ...paths.flatMap(path => ["-e", path]), "--tools", childTools.join(","));
+		} else {
+			if (this.task.tools?.length) args.push("--tools", this.task.tools.join(","));
+			else if (this.task.tools) args.push("--no-tools");
+			if (!this.task.tools?.includes("tool_search")) args.push("--no-mcp");
+			if (this.task.autoApproveMode) args.push("--auto", this.task.autoApproveMode);
+		}
 		if (this.promptDir) args.push("--append-system-prompt", join(this.promptDir, "prompt.md"));
 		return args;
 	}
@@ -697,7 +717,7 @@ class SubagentRun {
 	private async preparePrompt(): Promise<void> {
 		this.promptDir = await mkdtemp(join(tmpdir(), "pi-subagent-"));
 		const promptPath = join(this.promptDir, "prompt.md");
-		await writeFile(promptPath, this.task.systemPrompt, { mode: 0o600 });
+		await writeFile(promptPath, workerId() ? supervisionPrompt("pi") : this.task.systemPrompt, { mode: 0o600 });
 	}
 
 	private async cleanupPrompt(): Promise<void> {
@@ -989,6 +1009,8 @@ export class SubagentManager {
 
 	restore(states: PersistedSubagentRun[]): void {
 		for (const state of states) {
+			if (workerId() && (!workerTaskAllowed(state.task) || state.snapshot.backend === "vibe" ||
+				state.sessionDir !== join(getAgentDir(), "subagents", state.sessionId))) continue;
 			const run = this.createRun(state.snapshot.id, state.task, state.parentCwd, state);
 			this.runs.set(run.id, run);
 		}
@@ -1087,6 +1109,7 @@ export class SubagentManager {
 		const startSignal = this.dispatchSignal(signal);
 		this.ensureCanStart(startSignal);
 		if (!tasks.length) throw new Error("At least one subagent task is required");
+		if (workerId() && !tasks.every(workerTaskAllowed)) throw new Error("Bakery accepts Pi subagent models only");
 		if (tasks.some((task) => !task.task.trim())) throw new Error("Subagent task must not be blank");
 		const [cwd, canonicalTasks] = await Promise.all([
 			canonicalDirectory(parentCwd, parentCwd),
@@ -1233,11 +1256,9 @@ export class SubagentManager {
 		ctx: ExtensionContext,
 		signal: AbortSignal,
 	): Promise<void> {
-		const externalTasks = tasks.filter((task) => {
-			const path = relative(parentCwd, task.cwd);
-			return path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path);
-		});
+		const externalTasks = tasks.filter(task => outside(parentCwd, task.cwd));
 		if (!externalTasks.length) return;
+		if (workerId()) throw new Error("Bakery subagent outside worker workspace");
 
 		const directories = [...new Set(externalTasks.map((task) => task.cwd))];
 		const directoryList = directories.map((path) => JSON.stringify(path)).join(", ");
@@ -1301,6 +1322,10 @@ export class SubagentManager {
 			} catch (error) {
 				respond({ type: "extension_ui_response", id: request.id, value: JSON.stringify(guidanceFailure(error)) });
 			}
+			return;
+		}
+		if (workerId() && isDialogRequest(request)) {
+			respond({ type: "extension_ui_response", id: request.id, cancelled: true });
 			return;
 		}
 		if (!isDialogRequest(request)) return this.routeUserUi(run, request, ctx, respond);

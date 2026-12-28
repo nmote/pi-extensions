@@ -45,6 +45,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Key } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { workerId } from "../backlog/task.ts";
+import { workerActions, workerTools } from "./worker.ts";
 import { effectiveGuidance, registerBacklogGuidance } from "./backlog-guidance.ts";
 import { protectsBacklog } from "./backlog-protection.ts";
 import { EVALUATOR_CACHE_ENTRY, EvaluatorCache } from "./cache.ts";
@@ -152,7 +154,7 @@ export default function autoApprove(pi: ExtensionAPI): void {
 	registerAutoApprove(pi, sandbox, inferGrants);
 }
 
-type GuidanceSandbox = Pick<SandboxSession, "start" | "stop" | "setGrants" | "registerCommand" | "enabled" | "generationId"> & Partial<Pick<SandboxSession, "coverageError">>;
+type GuidanceSandbox = Pick<SandboxSession, "start" | "stop" | "setGrants" | "registerCommand" | "enabled" | "generationId"> & Partial<Pick<SandboxSession, "coverageError" | "checkReady">>;
 
 export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, infer: InferGrants): void {
 	const agentDir = getAgentDir();
@@ -168,6 +170,8 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 	];
 	const homeDir = homedir();
 	const childToken = process.env[SUBAGENT_TOKEN_ENV];
+	const worker = workerId();
+	let workerError: string | undefined = "Bakery approval policy not initialized";
 	let config: AutoApproveConfig = loadConfig();
 	let mode: Mode = config.defaultMode;
 	// Session-scoped exact calls the user explicitly allowed or denied.
@@ -187,6 +191,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 	const usageLifecycle = new UsageLifecycle();
 
 	function restoreGuidance(ctx: ExtensionContext, moved = false): void {
+		if (worker) return;
 		const entry = ctx.sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === GUIDANCE_ENTRY).at(-1);
 		const data: unknown = entry?.type === "custom" ? entry.data : undefined;
 		const restored = isApprovalGuidance(data) ? data : { text: "", revision: 0 };
@@ -274,7 +279,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		return result;
 	}
 
-	sandbox.registerCommand(async (ctx) => {
+	if (!worker) sandbox.registerCommand(async (ctx) => {
 		if (childToken || !ctx.hasUI || !sandbox.enabled || !guidance.text.trim() || grants) return;
 		try {
 			await queueGuidance({ action: "set", text: guidance.text, expectedRevision: guidance.revision }, ctx);
@@ -289,7 +294,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		updateStatus(ctx);
 	}
 
-	if (!childToken) registerBacklogGuidance(pi, approvalQueue, () => guidance);
+	if (!worker && !childToken) registerBacklogGuidance(pi, approvalQueue, () => guidance);
 
 	async function exchangeGuidance(request: GuidanceRequest, ctx: ExtensionContext): Promise<ApprovalGuidance> {
 		assertSession(ctx);
@@ -396,7 +401,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 
 	pi.events.on(AUTO_APPROVE_STATE_CHANNEL, (data) => {
 		const request = data as { respond?: (state: { mode: Mode }) => void } | undefined;
-		request?.respond?.({ mode });
+		request?.respond?.({ mode, ...(worker && { workerReady: !workerError, workerError }) });
 	});
 
 	pi.events.on(AUTO_APPROVE_TASK_CHANNEL, (data) => {
@@ -404,6 +409,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		const token = process.env[SUBAGENT_TOKEN_ENV];
 		if (!token || request?.token !== token || !isMode(request.mode)) return;
 		resetApprovals();
+		if (worker && (workerError || request.mode !== "auto")) return;
 		setMode(request.mode, request.ctx, false);
 		request.respond();
 	});
@@ -621,6 +627,10 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 	): { block: true; reason: string } {
 		record("softRejections", ctx);
 		if (evaluatorFailure) record("evaluatorFailures", ctx);
+		if (worker) {
+			const next = childToken ? "Report any blocker to your parent." : "If policy must change, ask Nat for a guidance change.";
+			return { block: true, reason: `Auto-approve: ${evaluatorFailure ? "evaluation failed" : "rejected automatically"} — ${reason}\n\nPursue a safer approach. ${next}` };
+		}
 
 		const key = approvalKey(toolName, rawInput, ctx.cwd);
 		let id: string | undefined;
@@ -688,7 +698,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		return { block: true, reason: `Auto-approve: approval cancelled. ${reason}. Take a different approach or tell the user what is blocked.` };
 	}
 
-	pi.registerTool({
+	if (!worker) pi.registerTool({
 		name: APPROVAL_TOOL,
 		label: "Request Tool Approval",
 		description: "Ask the user to approve one exact tool call that auto-approve rejected. Use only the requestId from that rejection, and only when no safer approach works.",
@@ -769,6 +779,16 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		if (protectsBacklog(toolName, rawInput, ctx.cwd)) return { block: true, reason: "Use the backlog tool; direct writes to backlog storage are prohibited." };
 		if (matchesAnyDeny(config.deny, input)) {
 			return { block: true, reason: "Auto-approve: matched deny list" };
+		}
+
+		if (worker) {
+			if (workerError) return { block: true, reason: workerError };
+			if (!workerTools(!!childToken).includes(toolName)) return { block: true, reason: "Tool unavailable in this Bakery role" };
+			if (childToken && toolName === "backlog" && (!Array.isArray(rawInput.operations) ||
+				rawInput.operations.some(op => op?.action !== "list" && op?.action !== "read"))) {
+				return { block: true, reason: "Bakery subagents can only list and read backlog items" };
+			}
+			if (workerActions.has(toolName)) return undefined;
 		}
 
 		// The escalation tool only asks the user; it cannot execute the rejected call.
@@ -913,7 +933,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		return `auto-approve: invalid JSON arguments for ${match[1]}`;
 	}
 
-	pi.registerCommand("auto", {
+	if (!worker) pi.registerCommand("auto", {
 		getArgumentCompletions: prefix => completeWord(prefix, words => {
 			switch (words.join(" ")) {
 				case "": return [...MODES, ["guidance", "Manage session guidance"], ["effort", "Evaluator reasoning effort"],
@@ -1118,7 +1138,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		},
 	});
 
-	pi.registerShortcut(Key.ctrlAlt("a"), {
+	if (!worker) pi.registerShortcut(Key.ctrlAlt("a"), {
 		description: "Cycle auto-approval mode (manual → auto → yolo)",
 		handler: (ctx) => {
 			const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
@@ -1144,6 +1164,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		usageLifecycle.shutdown();
 		branchGeneration++;
 		sessionId = undefined;
+		workerError = "Bakery approval policy unavailable";
 		resetApprovals();
 		sandbox.stop();
 	});
@@ -1179,7 +1200,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		evaluatorCache.clear();
 		stats = emptyStats();
 		cachedEvaluatorIdentity = evaluatorLabel();
-		for (const e of entries) {
+		for (const e of worker ? [] : entries) {
 			if (e.type !== "custom") continue;
 			const data = e.data as { mode?: unknown; effort?: unknown; evaluator?: unknown; key?: unknown } | undefined;
 			if (e.customType === MODE_ENTRY && isMode(data?.mode)) mode = data.mode;
@@ -1192,9 +1213,26 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 			if (e.customType === STATS_ENTRY) stats = restoredStats(e.data) ?? stats;
 		}
 		const flag = pi.getFlag("auto");
-		if (typeof flag === "string" && isMode(flag)) mode = flag;
+		if (!worker && typeof flag === "string" && isMode(flag)) mode = flag;
 
 		sandbox.start(ctx, config, grants);
+		if (worker) {
+			try {
+				if (mode !== "auto") throw new Error("Bakery requires a valid auto-approve profile in auto mode");
+				if (!await ensureSmallModel({ ...ctx, hasUI: false })) throw new Error("Bakery requires an authenticated /small-model evaluator");
+				if (config.evaluator.backend === "jev") {
+					const { provider, model } = config.evaluator.jev;
+					if (!ctx.modelRegistry.findOfType("classifier", provider, model) || !ctx.modelRegistry.getProviderAuthStatus(provider).configured) {
+						throw new Error(`Bakery Jev evaluator unavailable: ${provider}/${model}`);
+					}
+				}
+				await sandbox.checkReady?.();
+				workerError = undefined;
+			} catch (error) {
+				workerError = `Bakery approval policy unavailable: ${error instanceof Error ? error.message : error}`;
+				ctx.ui.notify(workerError, "error");
+			}
+		}
 		updateStatus(ctx);
 	});
 }
