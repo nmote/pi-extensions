@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ProcessTerminal, stripTerminalSequences, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
+import { type BacklogItem, BacklogStore, formatItem } from "../exts/backlog/store.ts";
+import { mutateTask } from "../exts/backlog/task.ts";
+import { ask, respond } from "../exts/backlog/threads.ts";
+import { type App, schedule, type View } from "./model.ts";
+import { Dashboard } from "./ui.ts";
+
+const dir = await mkdtemp(join(tmpdir(), "bakery-ui-"));
+try {
+	const store = new BacklogStore(dir);
+	const root: BacklogItem = {
+		id: "aaaaaa", title: "Bread 🍞", repos: [dir], body: "plan", assignedTo: "bakery", status: "open",
+		created: "0", updated: "0", guidance: "inherited",
+	};
+	const child = { ...root, id: "bbbbbb", title: "Toast", parent: root.id, assignedTo: "other", guidance: "" };
+	const thread = ask(child, "Allow this?", "guidance_change");
+	await store.commit(new Map([[root.id, formatItem(root)], [child.id, formatItem(child)]]), []);
+	const snapshot = await store.load();
+	const errors = new Map<string, string>();
+	const view: View = { snapshot, errors, ...schedule(snapshot, errors), recent: [], stopping: false,
+		active: { id: root.id, mode: "task", model: "test-model", started: Date.now(), tokens: 42,
+			lines: ["tool \x1b]52;c;secret\x07result", "界".repeat(80)] } };
+	const actions: string[] = [];
+	const app: App = {
+		store, view: () => view, subscribe: () => () => {}, quit: async () => { actions.push("quit"); },
+		interrupt: () => actions.push("interrupt"), retry: id => actions.push(`retry ${id}`),
+	};
+	const tui = new TuiAltScreen(new class extends ProcessTerminal {
+		get rows() { return 24; }
+	}());
+	tui.requestRender = () => {};
+	const screen = new Dashboard(app, tui, () => void app.quit());
+	const frame = (width = 90) => {
+		const lines = screen.render(width);
+		assert(lines.every(s => visibleWidth(s) <= width && !s.includes("\x1b]52")));
+		return lines.map(s => stripTerminalSequences(s)).join("\n");
+	};
+	async function press(...keys: string[]) {
+		for (const key of keys) {
+			await screen.handleInput(key);
+			frame();
+		}
+		return frame();
+	}
+	assert.doesNotMatch(frame(), /Toast/);
+	assert.match(await press("l", "j"), /Toast.*other/);
+	assert.match(await press("\t", "e"), /Inherited from #aaaaaa/);
+	assert.match(await press("q", "\r", "y", "\x13"), /Reply separately/);
+	assert.equal((await store.load()).items.get(child.id)?.item.guidance, "q\ny");
+	await press("a", "n");
+	await mutateTask(store, child.id, (item, current) => {
+		respond(current, child.id, thread.id, 1, "human", "answer", "first");
+		ask(item, "Another?", "guidance_change", thread.id);
+	});
+	assert.match(await press("\x13"), /stale/);
+	view.snapshot = await store.load();
+	view.inbox = schedule(view.snapshot, errors).inbox;
+	await press("\x1b", "a", "\x1b[200~q\x1b[201~", "\x13");
+	const last = (await store.load()).items.get(child.id)?.item.bakery?.threads?.[0].messages.at(-1);
+	assert.equal(last?.author, "human");
+	assert.equal(last?.text, "q");
+	assert.match(await press("\t"), /test-model · 42 tokens/);
+	frame(15);
+	assert.match(await press("q", "x", "\r"), /Quit and stop/);
+	await press("n", "q", "\x1b");
+	assert.deepEqual(actions, []);
+	await press("x");
+	view.recent.push({ ...view.active!, outcome: "interrupted", ended: Date.now() });
+	view.active = undefined;
+	errors.set(root.id, "interrupted");
+	await press("r", "q", "y");
+	assert.deepEqual(actions, ["interrupt", "retry aaaaaa", "quit"]);
+} finally {
+	await rm(dir, { recursive: true, force: true });
+}

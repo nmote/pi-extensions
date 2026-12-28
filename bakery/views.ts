@@ -1,0 +1,104 @@
+import type { BacklogItem } from "../exts/backlog/store.ts";
+import type { Pending } from "../exts/backlog/threads.ts";
+import type { Run, View } from "./model.ts";
+
+export interface Row {
+	key: string;
+	id: string;
+	label: string;
+	detail: () => string[];
+	parent?: string;
+	branch?: boolean;
+	question?: Pending;
+	run?: Run;
+}
+
+function state(view: View, item: BacklogItem): string {
+	const { id, status, assignedTo } = item;
+	const active = view.active?.id === id ? `running ${view.active.mode}` : undefined;
+	const blocker = view.blockers.get(id);
+	const error = view.errors.get(id);
+	const owner = assignedTo === "bakery" ? undefined : assignedTo ?? "unassigned";
+	const queued = !owner && !active && !blocker && !error && (status === "open" || status === "in_progress");
+	return [status, owner, active, queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
+}
+
+function taskDetail(view: View, item: BacklogItem): string[] {
+	const lines = [`#${item.id} ${item.title}`, state(view, item), item.repos.join(", ")];
+	if (item.dependsOn?.length) lines.push(`Depends on: ${item.dependsOn.join(", ")}`);
+	for (const d of [...(item.bakery?.deliveries ?? [])].reverse()) {
+		lines.push("", `Delivered ${d.at} · ${d.repo}`, [d.branch, d.commit].filter(Boolean).join(" "), d.summary,
+			`Validation: ${d.validation}`, d.integration ?? "");
+	}
+	return [...lines, "", item.body];
+}
+
+export function tasks(view: View, expanded: Set<string>): Row[] {
+	const { items } = view.snapshot;
+	const children = new Map<string, BacklogItem[]>();
+	const roots: BacklogItem[] = [];
+	for (const { item } of items.values()) {
+		if (item.parent) {
+			if (!children.has(item.parent)) children.set(item.parent, []);
+			children.get(item.parent)!.push(item);
+		}
+		if (item.assignedTo !== "bakery") continue;
+		let parent = item.parent;
+		const seen = new Set<string>();
+		while (parent && !seen.has(parent) && items.get(parent)?.item.assignedTo !== "bakery") {
+			seen.add(parent);
+			parent = items.get(parent)?.item.parent;
+		}
+		if (!parent || seen.has(parent)) roots.push(item);
+	}
+	const rows: Row[] = [];
+	const visited = new Set<string>();
+	function visit(item: BacklogItem, depth: number) {
+		const { id } = item;
+		if (visited.has(id)) return;
+		visited.add(id);
+		const branch = children.has(id);
+		const open = expanded.has(id);
+		const prefix = "  ".repeat(depth) + (branch ? open ? "▾" : "▸" : "·");
+		rows.push({ key: id, id, parent: depth ? item.parent : undefined, branch,
+			label: `${prefix} #${id}  ${item.title}  ·  ${state(view, item)}`, detail: () => taskDetail(view, item) });
+		if (open) for (const child of children.get(id) ?? []) visit(child, depth + 1);
+	}
+	const terminal = (item: BacklogItem) => Number(item.status === "done" || item.status === "dropped");
+	for (const root of roots.sort((a, b) => terminal(a) - terminal(b))) visit(root, 0);
+	for (const [id, error] of view.snapshot.errors) {
+		rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [error] });
+	}
+	return rows;
+}
+
+export function inbox(view: View): Row[] {
+	return view.inbox.filter(q => q.recipient === "human").map(question => {
+		const { origin: id, thread } = question;
+		const title = view.snapshot.items.get(id)?.item.title ?? "";
+		const kind = thread.kind === "guidance_change" ? "! GUIDANCE" : "Question";
+		return {
+			key: `${id}:${thread.id}`, id, question,
+			label: `${kind}  #${id}  ${title} · ${thread.messages.at(-1)?.text ?? ""}`,
+			detail: () => [`${kind} · #${id} ${title} · ${thread.id}`,
+				...thread.messages.flatMap(m => ["", `${m.author} · ${m.action} · ${m.at}`, m.text])],
+		};
+	});
+}
+
+export function workers(view: View): Row[] {
+	const rows: Row[] = [];
+	const runs = view.active ? [view.active, ...view.recent] : view.recent;
+	for (const run of runs) {
+		const { id, mode, started, ended, model, tokens, outcome } = run;
+		const seconds = Math.max(0, Math.floor(((ended ?? Date.now()) - started) / 1000));
+		const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+		const label = `#${id}  ${mode} · ${elapsed} · ${outcome ?? "running"} · ${model ?? "…"} · ${tokens} tokens`;
+		rows.push({ key: `${id}:${started}`, id, label, run,
+			detail: () => [view.snapshot.items.get(id)?.item.title ?? "", ...run.lines, label] });
+	}
+	for (const [id, error] of view.errors) {
+		if (!runs.some(run => run.id === id)) rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [error] });
+	}
+	return rows;
+}

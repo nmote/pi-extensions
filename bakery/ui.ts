@@ -1,0 +1,229 @@
+import {
+	Editor, matchesKey, ProcessTerminal, TuiAltScreen, truncateToWidth, wrapTextWithAnsi,
+	type Component, type Focusable, type TUI,
+} from "@earendil-works/pi-tui";
+import { loadGuidance, saveGuidance } from "../exts/backlog/guidance.ts";
+import { mutateTask } from "../exts/backlog/task.ts";
+import { respond } from "../exts/backlog/threads.ts";
+import type { App } from "./model.ts";
+import { inbox, type Row, tasks, workers } from "./views.ts";
+
+const tabs = ["Tasks", "Inbox", "Workers"] as const;
+const accent = (s: string) => `\x1b[1;36m${s}\x1b[0m`;
+const warning = (s: string) => `\x1b[1;33m${s}\x1b[0m`;
+const muted = (s: string) => `\x1b[2m${s}\x1b[0m`;
+// Backlog and worker output may contain terminal commands, including OSC clipboard writes.
+const plain = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
+const editorTheme = { borderColor: accent, selectList: {
+	selectedPrefix: accent, selectedText: accent, description: muted, scrollInfo: muted, noMatch: muted,
+} };
+
+interface Draft {
+	editor: Editor;
+	id: string;
+	context: string[];
+	guidance?: boolean;
+	save(text: string): Promise<void>;
+}
+
+export class Dashboard implements Component, Focusable {
+	focused = false;
+	readonly capturesViewportInput = true;
+	private tab = 0;
+	private selections: (string | undefined)[] = [];
+	private expanded = new Set<string>();
+	private rows: Row[] = [];
+	private offset = 0;
+	private page = 1;
+	private draft?: Draft;
+	private confirm = false;
+	private busy = false;
+	private message = "";
+
+	constructor(private app: App, private tui: TUI, private quit: () => void) {}
+
+	invalidate() { this.draft?.editor.invalidate(); }
+
+	private get index() {
+		return Math.max(0, this.rows.findIndex(row => row.key === this.selections[this.tab]));
+	}
+
+	private async edit(row: Row, guidance: boolean) {
+		const { id, question } = row;
+		if (!question) return;
+		const editor = new Editor(this.tui, editorTheme);
+		editor.disableSubmit = true;
+		const context = row.detail();
+		const version = question.thread.messages.length;
+		const store = this.app.store;
+		if (guidance) {
+			const sources = await loadGuidance(store, id);
+			for (const source of sources.slice(0, -1)) {
+				if (source.text) context.push("", `Inherited from #${source.id}`, source.text);
+			}
+			const text = sources.at(-1)!.text;
+			if (text.split(/\r?\n|\t/).some(line => line !== plain(line))) throw new Error("Unsafe control characters in guidance");
+			editor.setText(text);
+			this.draft = { editor, id, context, guidance: true,
+				save: value => saveGuidance(store, sources, value.trim() ? value : "", new AbortController().signal) };
+		} else {
+			this.draft = { editor, id, context, save: text => mutateTask(store, id, (_, snapshot) => {
+				respond(snapshot, id, question.thread.id, version, "human", "answer", text);
+			}) };
+		}
+		this.offset = Infinity;
+	}
+
+	private editInput({ editor, save, guidance }: Draft, data: string) {
+		if (matchesKey(data, "ctrl+s")) {
+			const text = editor.getExpandedText();
+			if (!guidance && !text.trim()) throw new Error("Enter a reply first");
+			return save(text).then(() => {
+				this.message = guidance ? "Guidance saved. Reply separately." : "Reply sent.";
+				this.draft = undefined;
+				this.offset = 0;
+			});
+		} else if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
+			const paste = data.slice(6, -6).replace(/\r\n?/g, "\n");
+			editor.insertTextAtCursor(paste.split("\n").map(plain).join("\n"));
+			return;
+		} else if (!matchesKey(data, "escape")) {
+			editor.handleInput(matchesKey(data, "enter") ? "\n" : data);
+			return;
+		}
+		this.draft = undefined;
+		this.offset = 0;
+	}
+
+	private scroll(direction: number) {
+		const delta = (tabs[this.tab] === "Workers" ? -direction : direction) * this.page;
+		this.offset = Math.max(0, this.offset + delta);
+	}
+
+	async handleInput(data: string) {
+		if (this.busy || this.app.view().stopping) return;
+		this.message = "";
+		this.busy = true;
+		try {
+			if (this.confirm) {
+				if (matchesKey(data, "y")) this.quit();
+				else if (matchesKey(data, "n") || matchesKey(data, "escape")) this.confirm = false;
+			} else if (matchesKey(data, "ctrl+d") || matchesKey(data, "pageDown")) {
+				this.scroll(1);
+			} else if (matchesKey(data, "ctrl+u") || matchesKey(data, "pageUp")) {
+				this.scroll(-1);
+			} else if (this.draft) {
+				const saving = this.editInput(this.draft, data);
+				if (saving) await saving;
+			} else if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) {
+				this.confirm = true;
+			} else if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
+				this.tab = (this.tab + (matchesKey(data, "tab") ? 1 : tabs.length - 1)) % tabs.length;
+				this.rows = [];
+				this.offset = 0;
+			} else {
+				const index = this.index;
+				const row = this.rows[index];
+				if (!row) return;
+				const { id } = row;
+				if (matchesKey(data, "j") || matchesKey(data, "down")) this.selections[this.tab] = this.rows[index + 1]?.key ?? row.key;
+				else if (matchesKey(data, "k") || matchesKey(data, "up")) this.selections[this.tab] = this.rows[index - 1]?.key ?? row.key;
+				else if (matchesKey(data, "g")) this.selections[this.tab] = undefined;
+				else if (matchesKey(data, "shift+g")) this.selections[this.tab] = this.rows.at(-1)?.key;
+				else if (row.question && (matchesKey(data, "a") || matchesKey(data, "enter") || matchesKey(data, "e"))) {
+					await this.edit(row, matchesKey(data, "e"));
+					return;
+				} else if (!row.question && matchesKey(data, "r") && this.app.view().errors.has(id)) {
+					this.app.retry(id);
+				} else if (matchesKey(data, "x") && row.run) {
+					const active = this.app.view().active;
+					if (active?.id === id && active.started === row.run.started) this.app.interrupt();
+				} else if (tabs[this.tab] === "Tasks") {
+					if (matchesKey(data, "h") || matchesKey(data, "left") || (matchesKey(data, "enter") && this.expanded.has(id))) {
+						if (!this.expanded.delete(id) && row.parent) this.selections[this.tab] = row.parent;
+					} else if (row.branch && (matchesKey(data, "l") || matchesKey(data, "right") || matchesKey(data, "enter"))) {
+						this.expanded.add(id);
+					}
+				}
+				if (this.index !== index) this.offset = 0;
+			}
+		} catch (error) {
+			this.message = error instanceof Error ? error.message : String(error);
+		} finally {
+			this.busy = false;
+			this.tui.requestRender();
+		}
+	}
+
+	render(width: number): string[] {
+		const height = this.tui.terminal.rows;
+		if (width < 12 || height < 5) return [truncateToWidth(this.confirm ? "Quit? y/n" : "Resize terminal", width)];
+		const view = this.app.view();
+		const tab = tabs[this.tab];
+		const count = view.inbox.length;
+		const requests = view.inbox.some(q => q.thread.kind === "guidance_change");
+		const nav = tabs.map((name, i) => {
+			const label = name === "Inbox" ? `Inbox ${count}${requests ? " ! GUIDANCE" : ""}` : name;
+			return i === this.tab ? accent(`[${label}]`) : requests && name === "Inbox" ? warning(label) : label;
+		});
+		const lines = [accent("Bakery") + "   " + nav.join("   ") + muted(view.active ? `   ▶ #${view.active.id}` : "   idle")];
+		const draft = this.draft;
+		const message = view.stopping ? "Stopping…" : this.busy ? "Working…" : this.message || view.notice;
+		const footer = message ? [warning(plain(message))] : [];
+		let detail: string[];
+		let hints: string;
+		let tail = false;
+		if (draft) {
+			draft.editor.focused = this.focused;
+			detail = draft.context;
+			hints = `^S ${draft.guidance ? "save" : "send"}   Esc cancel   Enter newline   ^U/D context`;
+			footer.unshift(accent(draft.guidance ? `Guidance #${draft.id} + descendants · empty clears · no sandbox grants` : `Reply to #${draft.id}`),
+				...draft.editor.render(width));
+		} else {
+			this.rows = tab === "Tasks" ? tasks(view, this.expanded) : tab === "Inbox" ? inbox(view) : workers(view);
+			const index = this.index;
+			const row = this.rows[index];
+			if (tab !== "Workers" || this.selections[this.tab]) this.selections[this.tab] = row?.key;
+			const size = Math.min(this.rows.length, Math.max(1, Math.floor(height / 3)));
+			const start = Math.max(0, Math.min(index - Math.floor(size / 2), this.rows.length - size));
+			for (const r of this.rows.slice(start, start + size)) {
+				lines.push(r === row ? accent(`› ${plain(r.label)}`) : `  ${plain(r.label)}`);
+			}
+			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
+			tail = tab === "Workers";
+			const actions = tab === "Tasks" ? "h/l fold   r retry" : tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
+			hints = `Tab views   j/k move   ${actions}   ^U/D details   q quit`;
+		}
+		footer.push(this.confirm ? warning("Quit and stop workers?  y yes · n/Esc cancel") : muted(hints));
+		const wrapped = detail.flatMap(s => s.split("\n").flatMap(line => wrapTextWithAnsi(plain(line), width)));
+		this.page = Math.max(1, height - lines.length - footer.length - 1);
+		const max = Math.max(0, wrapped.length - this.page);
+		this.offset = Math.min(this.offset, max);
+		const from = tail ? max - this.offset : this.offset;
+		lines.push(muted((max ? ` ${from + 1}–${from + this.page}/${wrapped.length} ` : "").padEnd(width, "─")),
+			...wrapped.slice(from, from + this.page));
+		while (lines.length + footer.length < height) lines.push("");
+		return [...lines, ...footer].slice(-height).map(line => truncateToWidth(line, width));
+	}
+}
+
+export async function runUI(app: App): Promise<void> {
+	const tui = new TuiAltScreen(new ProcessTerminal(), false, undefined, { mouse: false });
+	let finish!: () => void;
+	const done = new Promise<void>(resolve => { finish = resolve; });
+	const screen = new Dashboard(app, tui, finish);
+	tui.addChild(screen);
+	tui.setFocus(screen);
+	const unsubscribe = app.subscribe(() => app.view().stopping ? finish() : tui.requestRender());
+	const clock = setInterval(() => { if (app.view().active) tui.requestRender(); }, 1000);
+	try {
+		tui.start();
+		if (!app.view().stopping) await done;
+		await app.quit();
+		await tui.terminal.drainInput(150);
+	} finally {
+		clearInterval(clock);
+		unsubscribe();
+		tui.stop();
+	}
+}

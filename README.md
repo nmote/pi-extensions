@@ -30,6 +30,8 @@ extension's README lists its commands, agent tools, and usage requirements.
 | [web](exts/web/README.md) | Anonymous public-page fetching |
 | [worktrees](exts/worktrees/README.md) | Create, switch and clean up Git worktrees with `/wt` |
 
+[Bakery](bakery/README.md) runs assigned backlog tasks one at a time in a foreground terminal. It is separate from interactive Pi.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action | Extension |
