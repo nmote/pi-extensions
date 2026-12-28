@@ -18,4 +18,4 @@ Creation adds `/.worktrees/` to the shared `.git/info/exclude`. Worktrees create
 
 Space toggles, Enter reviews the selection, Esc cancels. **Removal includes ignored files.** Stop other processes using the worktrees before confirming. Pi rechecks each selection, but Git cannot atomically exclude concurrent changes.
 
-Cleanup requires a clean checkout and a local branch preserving every commit in its HEAD reflog, including amended or rebased tips. The current checkout, Pi process directory, locked worktrees and checkouts containing other worktrees or active Pi storage are protected. Branches, sessions and backlog items are kept.
+Cleanup requires a clean checkout with no worktree-specific refs and a local branch containing the current HEAD, even when detached. Commits reachable only through reflogs may be lost. The current checkout, Pi process directory, locked worktrees and checkouts containing other worktrees or active Pi storage are protected. Branches, sessions and backlog items are kept.

@@ -5,7 +5,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { BacklogItem, BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { checkout, withRepoLock } from "../exts/bakery/local.ts";
-import { provisioningSignal, reflog, remove } from "../exts/worktrees/git.ts";
+import { provisioningSignal, remove } from "../exts/worktrees/git.ts";
 import type { deliveryMode } from "./model.ts";
 import type { workspace } from "./workspace.ts";
 
@@ -30,33 +30,6 @@ function inUse(path: string) {
 	});
 }
 
-// Only excuse commits created on this task branch during this run. A reset,
-// missing history or unfamiliar transition makes the entire exception unsafe.
-async function rewrites(ws: Workspace, commit: string) {
-	const allowed = new Set<string>();
-	if (!ws.history) return allowed;
-	const ref = `refs/heads/${ws.branch}`;
-	const log = await reflog(ws.cwd, ref);
-	const start = ws.history.length;
-	if (log.at(-1)?.head !== commit || JSON.stringify(log.slice(0, start)) !== JSON.stringify(ws.history)) return allowed;
-	const created = new Set<string>();
-	let previous = ws.history.at(-1)!.head;
-	for (const { old, head, action } of log.slice(start)) {
-		if (old !== previous) return new Set<string>();
-		if (action.startsWith(`rebase (finish): ${ref} onto `)) {
-			// A rebase can also drop work. Require patch-equivalent replacements.
-			if (checkout(ws.cwd)("--no-replace-objects", "rev-list", "--cherry-pick", "--right-only", `${head}...${old}`)) return new Set<string>();
-			for (const hash of created) allowed.add(hash);
-			created.clear();
-		} else if (action.startsWith("commit (amend): ")) {
-			if (created.has(old)) allowed.add(old);
-		} else if (!action.startsWith("commit: ")) return new Set<string>();
-		created.add(head);
-		previous = head;
-	}
-	return allowed;
-}
-
 function landed(ws: Workspace, commit: string) {
 	const git = checkout(ws.repo);
 	const target = `refs/heads/${ws.target}`;
@@ -66,14 +39,11 @@ function landed(ws: Workspace, commit: string) {
 	return { target, tip };
 }
 
-async function deleteLandedBranch(ws: Workspace, commit: string, superseded: Set<string>) {
+function deleteLandedBranch(ws: Workspace, commit: string) {
 	const git = checkout(ws.repo);
 	const ref = `refs/heads/${ws.branch}`;
 	const { target, tip } = landed(ws, commit);
 	if (git("for-each-ref", "--format=%(worktreepath)%(symref)", ref)) throw new Error("branch in use or symbolic");
-	const heads = (await reflog(ws.repo, ref)).flatMap(e => [e.old, e.head]).filter(hash => !/^0+$/.test(hash));
-	if (git("--no-replace-objects", "rev-list", commit, ...new Set(heads), "--not", `--exclude=${ws.branch}`, "--branches").split("\n")
-		.some(hash => hash && !superseded.has(hash))) throw new Error("branch has unpreserved history");
 	execFileSync("git", ["update-ref", "--no-deref", "--stdin"], { cwd: ws.repo, timeout: 10_000, stdio: "pipe",
 		input: `verify ${target} ${tip}\ndelete ${ref} ${commit}\n` });
 }
@@ -99,13 +69,12 @@ export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Wo
 		try {
 			if (mode === "local") landed(ws, commit);
 			if (inUse(ws.cwd)) throw new Error("worktree in use");
-			const superseded = await rewrites(ws, commit);
 			const tree = { path: ws.cwd, managed: ws.managed, branch: ws.branch, head: commit, locked: false };
-			await provisioningSignal.run(AbortSignal.timeout(30_000), () => remove(ws.repo, tree, [store.dir, getAgentDir()], superseded));
+			await provisioningSignal.run(AbortSignal.timeout(30_000), () => remove(ws.repo, tree, [store.dir, getAgentDir()]));
 			removed = true;
 			delivery.cleanup = "removed worktree; kept branch";
 			if (mode === "local") {
-				await deleteLandedBranch(ws, commit, superseded);
+				deleteLandedBranch(ws, commit);
 				// Reopened items need a fresh workspace baseline.
 				delete data.branch;
 				delete data.base;

@@ -8,7 +8,7 @@ import { expandHome } from "../exts/backlog/repo.ts";
 import { type BacklogItem, backlogDir, type BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { withRepoLock } from "../exts/bakery/local.ts";
-import { dirty, provision, provisioningSignal, reflog, repository } from "../exts/worktrees/git.ts";
+import { dirty, provision, provisioningSignal, repository } from "../exts/worktrees/git.ts";
 import { assigned } from "./model.ts";
 import { defaultBranchInfo } from "./policy.ts";
 
@@ -63,6 +63,5 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 	const previous = state?.sessions?.at(-1);
 	const dir = join(getAgentDir(), "bakery", "sessions");
 	const session = previous && SessionManager.findById(cwd, previous, dir) ? previous : randomUUID();
-	const history = await reflog(cwd, `refs/heads/${branch}`).catch(() => undefined);
-	return { repo, cwd, managed, history, session, branch, target, base: state?.base ?? head };
+	return { repo, cwd, managed, session, branch, target, base: state?.base ?? head };
 }

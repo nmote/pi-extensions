@@ -56,10 +56,13 @@ try {
 	root("commit", "--allow-empty", "-m", "base");
 	const amended = await task("aaaaaa");
 	amended.git("commit", "--amend", "-m", "updated");
-	writeFileSync(join(repo, "other"), "other");
-	root("add", "other");
+	writeFileSync(join(repo, "aaaaaa"), "other");
+	root("add", "aaaaaa");
 	root("commit", "-m", "advance");
-	amended.git("rebase", "main");
+	assert.throws(() => amended.git("rebase", "main"));
+	writeFileSync(join(amended.ws.cwd, "aaaaaa"), "resolved");
+	amended.git("add", "aaaaaa");
+	amended.git("-c", "core.editor=true", "rebase", "--continue");
 	const clean = await amended.deliver();
 	assert.equal(await clean(), "removed worktree and local branch");
 	assert.ok(!existsSync(amended.ws.cwd));
@@ -93,8 +96,14 @@ try {
 	unrelated.git("commit", "--allow-empty", "-m", "unrelated");
 	unrelated.git("switch", unrelated.ws.branch);
 	unrelated.git("commit", "--amend", "-m", "updated");
-	assert.match(await (await unrelated.deliver())(), /no local branch contains commit/);
-	assert.ok(existsSync(unrelated.ws.cwd));
+	assert.equal(await (await unrelated.deliver())(), "removed worktree and local branch");
+
+	const unlanded = await task("jjjjjj");
+	const verify = await unlanded.deliver();
+	root("reset", "--hard", "HEAD~1");
+	assert.match(await verify(), /^skipped:/);
+	assert.equal(unlanded.git("branch", "--show-current"), unlanded.ws.branch);
+	assert.equal(root("show", `${unlanded.ws.branch}:jjjjjj`), "jjjjjj");
 
 	const pr = await task("dddddd");
 	assert.equal(await (await pr.deliver("pr"))(), "removed worktree; kept branch");

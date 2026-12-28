@@ -79,7 +79,13 @@ try {
 	assert.equal((await safety(repo, saved, [])).status, "branch preserved");
 	writeFileSync(join(task, "generated"), "ignored");
 	await assert.rejects(remove(root, saved, [join(task, "generated")]), /Pi data/);
-	await remove(root, saved, []);
+	git(task, "switch", "--detach");
+	git(task, "commit", "--allow-empty", "-m", "abandoned");
+	git(task, "reset", "--hard", "keep-me");
+	git(task, "update-ref", "refs/worktree/private", "HEAD");
+	await assert.rejects(remove(root, detached, []), /worktree-specific refs/);
+	git(task, "update-ref", "-d", "refs/worktree/private");
+	await remove(root, detached, []);
 	assert(!existsSync(task));
 	assert.equal(git(root, "show", "keep-me:new"), "keep");
 	assert(existsSync(external));
