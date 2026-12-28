@@ -3,10 +3,11 @@ import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { associatedItem, AUTONOMY_PROBE } from "../backlog/association.ts";
 import { backlogDir, BacklogStore, isItemId } from "../backlog/store.ts";
+import { workerId } from "../backlog/task.ts";
 
 const STATE = "autonomous";
 const NUDGE = "autonomy-nudge";
-const ESCAPE = "autonomy_escape";
+const SUSPEND = "suspend";
 const ERROR_LIMIT = "two consecutive provider errors";
 type State = { id: string; armed?: true; previousError?: true; stopped?: string; errorLimit?: true };
 
@@ -14,7 +15,7 @@ function nudge(id: string, content?: string) {
 	return {
 		customType: NUDGE,
 		details: { id },
-		content: content ?? `Autonomous mode is active for backlog item ${id}. Read the item and continue authorized work until it is done. This grants no additional approvals. A progress summary is not a stopping point. If blocked, pursue other authorized work on the objective. Only if none can proceed, use autonomy_escape and explain the blocker.`,
+		content: content ?? `Autonomous mode is active for backlog item ${id}. Read the item and continue authorized work until it is done. This grants no additional approvals. A progress summary is not a stopping point. If blocked, pursue other authorized work on the objective. Only if none can proceed, use suspend and explain the blocker.`,
 		display: true,
 	};
 }
@@ -31,6 +32,7 @@ async function stopReason(id: string): Promise<string | undefined> {
 }
 
 export default function autonomous(pi: ExtensionAPI) {
+	const worker = workerId();
 	pi.registerMessageRenderer<{ id: string }>(NUDGE, (message, { expanded, outputPad, keyHint }, theme) => {
 		const id = message.details?.id;
 		if (!isItemId(id) || typeof message.content !== "string") return undefined;
@@ -62,9 +64,10 @@ export default function autonomous(pi: ExtensionAPI) {
 		let status = state && !state.stopped ? label : undefined;
 		if (state?.errorLimit) status = "Autonomy aborted";
 		ctx.ui.setStatus(STATE, status);
+		if (worker) return; // Bakery owns its own suspend tool and loadout.
 		const tools = pi.getActiveTools();
-		if (active && !tools.includes(ESCAPE)) pi.setActiveTools([...tools, ESCAPE]);
-		if (!active && tools.includes(ESCAPE)) pi.setActiveTools(tools.filter((name) => name !== ESCAPE));
+		if (active && !tools.includes(SUSPEND)) pi.setActiveTools([...tools, SUSPEND]);
+		if (!active && tools.includes(SUSPEND)) pi.setActiveTools(tools.filter((name) => name !== SUSPEND));
 	}
 
 	function stop(ctx: ExtensionContext, reason: string, errorLimit?: true) {
@@ -115,8 +118,15 @@ export default function autonomous(pi: ExtensionAPI) {
 		description: "Stop autonomous nudges without interrupting current work",
 		async handler(_, ctx) { stop(ctx, "paused by user"); },
 	});
-	pi.registerTool({
-		name: ESCAPE,
+	if (worker) {
+		pi.on("tool_result", (event, ctx) => {
+			if (!event.isError && (event.toolName === "finish" || event.toolName === "suspend") &&
+				(event.details as { terminal?: boolean } | undefined)?.terminal) {
+				stop(ctx, event.toolName);
+			}
+		});
+	} else pi.registerTool({
+		name: SUSPEND,
 		label: "Stop autonomy",
 		defaultActive: false,
 		description: "Stop autonomous mode only for a genuine blocker that prevents all useful authorized work on the objective. Try independent work first. Do not stop for milestones, summaries, recoverable failures or pending jobs. Explain the blocker to the user.",

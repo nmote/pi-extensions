@@ -201,7 +201,7 @@ try {
 			assert.equal(requests.length, expected);
 			for (const request of requests.slice(1)) {
 				const last = request.at(-1);
-				assert.ok(last?.role === "user" && /abc123.*autonomy_escape/.test(contentText(last.content)));
+				assert.ok(last?.role === "user" && /abc123.*suspend/.test(contentText(last.content)));
 			}
 			if (!interrupt) {
 				await session.sendCustomMessage({ customType: "result", content: "Late result", display: true }, { triggerTurn: true });
@@ -212,7 +212,7 @@ try {
 				entry.type === "custom" && entry.customType === "autonomous");
 			assert.ok(last?.type === "custom");
 			assert.deepEqual(last.data, { id: "abc123", stopped: reason, ...(!interrupt && { errorLimit: true }) });
-			assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+			assert.ok(!session.getActiveToolNames().includes("suspend"));
 		}, (pi) => {
 			withAutonomy(pi);
 			let turns = 0;
@@ -246,7 +246,7 @@ try {
 		if (number === 1) return [call("dispatch", "subagent", { task: "permission", model: "inherit" })];
 		if (number === 2) return new Error("Policy rejection");
 		if (number === 3) return text("Progress summary");
-		if (number === 6) return [call("escape", "autonomy_escape", { reason: "Unexpected retry" })];
+		if (number === 6) return [call("suspend", "suspend", { reason: "Unexpected retry" })];
 		return new Error("Provider failure");
 	}, async (session, requests) => {
 		await associate(session);
@@ -258,14 +258,14 @@ try {
 		await until(() => requests.length >= 5 && session.isIdle, "recovery followed by consecutive failures");
 		assert.ok(sees(requests[2]!, "user decision: Approve once"));
 		assert.equal(requests.length, 5);
-		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+		assert.ok(!session.getActiveToolNames().includes("suspend"));
 	}, withAutonomy, () => new Promise((resolve) => { decide = resolve; }));
 	console.log("  ok  a child result resumes autonomy after an error without a duplicate nudge");
 
 	let completing = false;
 	await inSession("rpc", (_, number) => {
 		if (number === 2) return [call("dispatch", "subagent", { task: "hang", model: "inherit" })];
-		if (number === 5) return [call("escape", "autonomy_escape", { reason: "Need a decision" })];
+		if (number === 5) return [call("suspend", "suspend", { reason: "Need a decision" })];
 		return text("Progress summary");
 	}, async (session, requests) => {
 		await associate(session);
@@ -274,20 +274,20 @@ try {
 		await session.reload();
 		await settled(session.prompt("Prioritize the tests"), "autonomy waiting on a child");
 		assert.ok(sees(requests[0]!, "Prioritize the tests"));
-		assert.ok(requests[0]!.some((m) => m.role === "user" && /abc123.*autonomy_escape/.test(contentText(m.content))));
+		assert.ok(requests[0]!.some((m) => m.role === "user" && /abc123.*suspend/.test(contentText(m.content))));
 		assert.equal(requests.length, 3, "one nudge after a summary, none while waiting");
 		const nudges = session.sessionManager.getBranch().filter((entry) =>
 			entry.type === "custom_message" && entry.customType === "autonomy-nudge" && entry.display);
 		assert.equal(nudges.length, 2, "kickoff and continuation are visible in the transcript");
 		const nudge = requests[1]!.at(-1);
 		assert.ok(nudge?.role === "user");
-		assert.match(contentText(nudge.content), /abc123.*autonomy_escape/);
+		assert.match(contentText(nudge.content), /abc123.*suspend/);
 		session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
 		await session.compact();
 		assert.equal(requests.length, 3, "compaction does not wake the waiting agent");
 		await settled(session.prompt("Also check the docs"), "new prompt while waiting on a child");
 		assert.equal(requests[3]!.filter((m) => m.role === "user" && contentText(m.content).includes("original objective")).length, 1);
-		assert.ok(session.getActiveToolNames().includes("autonomy_escape"));
+		assert.ok(session.getActiveToolNames().includes("suspend"));
 		session.extensionRunner.setUIContext(session.extensionRunner.getUIContext(), "rpc");
 		await session.prompt("/backlog clear");
 		assert.equal(associatedItem(session.sessionManager), "abc123");
@@ -295,17 +295,17 @@ try {
 		await session.prompt("/backlog clear");
 		assert.equal(associatedItem(session.sessionManager), undefined);
 		await session.reload();
-		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+		assert.ok(!session.getActiveToolNames().includes("suspend"));
 		await associate(session);
 		await session.prompt("/autonomous");
-		await settled(session.prompt("Resume"), "escape and final explanation");
+		await settled(session.prompt("Resume"), "suspension and final explanation");
 		assert.equal(requests.length, 6);
-		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+		assert.ok(!session.getActiveToolNames().includes("suspend"));
 		completing = true;
 		await session.prompt("/autonomous");
 		await settled(session.prompt("Finish"), "completed objective");
 		assert.equal(requests.length, 7);
-		assert.ok(!session.getActiveToolNames().includes("autonomy_escape"));
+		assert.ok(!session.getActiveToolNames().includes("suspend"));
 	}, (pi) => {
 		withAutonomy(pi);
 		pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
@@ -313,7 +313,7 @@ try {
 		}));
 		pi.on("turn_end", async () => { if (completing) await objective("done"); });
 	});
-	console.log("  ok  autonomy nudges once, yields to a child, and stops on pause, escape or completion");
+	console.log("  ok  autonomy nudges once, yields to a child, and stops on pause, suspension or completion");
 
 	// The hanging sibling must not delay either result. Only real results may wake a one-shot wait.
 	const question = "Blocked: Which option, one or two?";
