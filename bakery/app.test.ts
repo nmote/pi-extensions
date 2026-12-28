@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
@@ -9,7 +9,7 @@ import { ask, respond, suspend } from "../exts/backlog/threads.ts";
 import { endSession, startSession } from "./app.ts";
 import { type Run, schedule } from "./model.ts";
 
-const cwd = mkdtempSync(join(tmpdir(), "bakery-monitor-"));
+const cwd = realpathSync(mkdtempSync(join(tmpdir(), "bakery-monitor-")));
 const store = new BacklogStore(join(cwd, "backlog"));
 const id = "aaaaaa", child = "bbbbbb", other = "cccccc";
 const worker = "session";
