@@ -10,8 +10,8 @@ if (!process.stdin.isTTY || !process.stdout.isTTY || process.argv.length !== 2) 
 	ensurePolicyFile();
 	const app = new Bakery(new BacklogStore(backlogDir()));
 	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => void app.quit());
+	await app.start();
 	try {
-		app.start();
 		await runUI(app);
 	} finally {
 		await app.quit();

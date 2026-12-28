@@ -13,7 +13,7 @@ const store = new BacklogStore(join(cwd, "backlog"));
 const id = "aaaaaa", child = "bbbbbb", other = "cccccc";
 const worker = "session";
 const held = new Map<string, string>();
-const next = async () => schedule(await store.load(), held).dispatch;
+const next = async () => schedule(await store.load(), held).candidates[0];
 try {
 	const item: BacklogItem = { id, title: "Parent", repos: [cwd], created: "1", updated: "1", body: "", assignedTo: "bakery",
 		status: "in_progress", bakery: { sessions: [worker] } };
@@ -43,12 +43,14 @@ try {
 		parent.dependsOn = [other];
 		suspend(snapshot, id, "child_completed", "Need branch");
 	});
-	assert.deepEqual(await next(), { id, mode: "answer" });
+	assert.deepEqual(schedule(await store.load(), held).candidates, [{ id, mode: "answer" }, { id: other, mode: "task" }]);
+	assert.deepEqual(schedule(await store.load(), held, [child]).candidates, [{ id: other, mode: "task" }]);
 	held.set(id, "failed");
 	assert.equal((await next())?.id, other);
 	held.clear();
 	await mutateTask(store, child, (_, snapshot) => respond(snapshot, child, thread, 1, id, "answer", "arm64"));
-	assert.equal((await next())?.id, child);
+	assert.deepEqual(schedule(await store.load(), held).candidates.map(c => c.id), [child, other]);
+	assert.deepEqual(schedule(await store.load(), held, [id]).candidates.map(c => c.id), [other]);
 	const queued = await mutateTask(store, child, briefing);
 	assert.match(queued, /arm64/);
 	await mutateTask(store, child, (item, snapshot) => acknowledge(item, snapshot, "stale prompt"));

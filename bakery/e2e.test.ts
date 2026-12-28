@@ -30,14 +30,14 @@ async function run(count: number, liveCosts?: Set<number>) {
 			const timer = setTimeout(() => fail(new Error(JSON.stringify([app.view().notice, app.view().recent, app.view().active]))), 90_000);
 			app.subscribe(() => {
 				const { recent, notice, active } = app.view();
-				if (active?.cost !== undefined) liveCosts?.add(active.cost);
+				for (const run of active) if (run.cost !== undefined) liveCosts?.add(run.cost);
 				if (notice || recent.length >= count || recent.some(r => r.id !== "cccccc" && app.view().errors.has(r.id))) {
 					clearTimeout(timer);
 					if (notice) fail(new Error(notice));
 					else done();
 				}
 			});
-			app.start();
+			void app.start().catch(fail);
 		});
 	} finally { await app.quit(); }
 	return app.view().recent.reverse();
@@ -59,7 +59,8 @@ try {
 	}
 	mkdirSync(join(home, "extensions"), { recursive: true });
 	const config = (file: string, value: unknown) => writeFileSync(join(home, file), JSON.stringify(value));
-	config("bakery.json", { repositories: { [first]: { delivery: "local" }, [second]: { delivery: "local" } } });
+	const repositories = { [first]: { delivery: "local" }, [second]: { delivery: "local" } };
+	config("bakery.json", { repositories });
 	config("settings.json", { defaultProvider: "bakery-fixture", defaultModel: "test", retry: { enabled: false } });
 	config("extensions/small-model.json", { provider: "bakery-fixture", model: "test" });
 	config("extensions/auto-approve.json", { imports: ["builtin:defaults"], deny: [{ tool: "bash", pattern: "^touch denied$" }], allow: [
@@ -83,13 +84,17 @@ try {
 	add("hhhhhh", "Blocked", { dependsOn: ["gggggg"] });
 	add("jjjjjj", "Completed", { status: "done" });
 	await store.commit(items, []);
-	const runs = await run(5);
-	assert.deepEqual(runs.map(r => r.id), ["aaaaaa", "cccccc", "bbbbbb", "dddddd", "eeeeee"], JSON.stringify(runs));
-	assert.equal(runs[0].outcome, "suspended");
-	assert.equal(runs[0].cost, 0.375);
-	assert.match(runs[1].outcome!, /index\.lock/);
+	const runs = (await run(5)).sort((a, b) => a.started - b.started);
+	assert.ok(runs[1].started < runs[0].ended!, "default workers overlap");
+	config("bakery.json", { repositories, maxWorkers: 1 });
+	assert.deepEqual(runs.map(r => r.id).sort(), ["aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeeee"], JSON.stringify(runs));
+	assert.ok(runs.find(r => r.id === "bbbbbb")!.ended! <= runs.find(r => r.id === "dddddd")!.started);
+	const byId = (id: string) => runs.find(run => run.id === id)!;
+	assert.equal(byId("aaaaaa").outcome, "suspended");
+	assert.equal(byId("aaaaaa").cost, 0.375);
+	assert.match(byId("cccccc").outcome!, /index\.lock/);
 	assert.equal(git(first, "rev-parse", "bakery-cccccc"), git(first, "rev-parse", "main"));
-	assert.equal(runs[4].outcome, "suspended", JSON.stringify(runs[4]));
+	assert.equal(byId("eeeeee").outcome, "suspended", JSON.stringify(runs));
 	assert.ok(!existsSync(join(first, ".worktrees/backlog/eeeeee/denied")));
 	const before = await store.load();
 	assert.equal(before.items.get("cccccc")!.item.status, "in_progress");

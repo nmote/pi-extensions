@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createBashOperations } from "../exts/background-tasks/bash/sandbox.ts";
-import { assertNoSurvivors, launch, type Worker } from "./worker.ts";
+import { BacklogStore } from "../exts/backlog/store.ts";
+import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
+
+const backlog = (cwd: string) => new BacklogStore(join(cwd, "backlog"));
 
 function run(cwd: string, session: string, onStart?: (worker: Worker) => void) {
 	const worker: Worker = launch({
-		id: "abcdef", mode: session === "dialog" ? "answer" : "task", repo: cwd, cwd, session, prompt: "/pause",
+		store: backlog(cwd), id: session === "dialog" ? "bbbbbb" : "abcdef", mode: session === "dialog" ? "answer" : "task", repo: cwd, cwd, session, prompt: "/pause",
 		delivery: "branch", target: "main",
 		onEvent(event) { if (event.type === "agent_start") onStart?.(worker); },
-	}, { cli: join(import.meta.dirname, "worker-fixture.ts"), timeoutMs: 1_000 });
+	}, { cli: join(import.meta.dirname, "worker-fixture.ts"), timeoutMs: session === "bash-crash" ? 12_000 : 1_000 });
 	return worker.done;
 }
 
@@ -27,17 +30,27 @@ if (process.argv[2] === "bash-crash") {
 		},
 	});
 	await ops.exec("true", cwd, { onData() {} });
-	assert.deepEqual((await readdir(join(cwd, "bakery"))).filter(name => name.endsWith(".pid")), []);
+	assert.deepEqual(await readdir(process.env.BAKERY_RUN_DIR!), ["worker.pid"]);
 	await ops.exec('echo $$ > shell.pid; echo ready; exec sleep 15', cwd, {
 		onData() { process.kill(process.pid, "SIGKILL"); },
 	});
 } else if (process.argv[2] === "crash") {
+	await acquireScheduler(backlog(process.argv[3]));
 	await run(process.argv[3], "survivor", () => process.exit(0));
 } else {
 	const dir = await mkdtemp(join(tmpdir(), "bakery-worker-"));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	const log = () => readFile(join(dir, "commands"), "utf8");
+	const store = backlog(dir);
+	const runs = join(store.dir, ".bakery/runs");
 	try {
+		const legacy = join(dir, "bakery", "bash-1.pid");
+		await mkdir(join(dir, "bakery"));
+		await writeFile(legacy, "1");
+		await assert.rejects(acquireScheduler(store), /Invalid process group/);
+		await unlink(legacy);
+		const release = await acquireScheduler(store);
+		await assert.rejects(acquireScheduler(backlog(dir)), /scheduler .*may still be running/);
 		await assert.rejects(run(dir, "missing"), /readiness/);
 		assert.doesNotMatch(await log(), /autonomous|Bakery #/);
 		assert.equal(await run(dir, "dialog"), "answered");
@@ -51,30 +64,31 @@ if (process.argv[2] === "bash-crash") {
 		await assert.rejects(run(dir, "exit"), /exited unexpectedly/);
 		await assert.rejects(run(dir, "unresponsive"), /Timed out.*get_state/);
 
+		await assert.rejects(run(dir, "bash-crash"), /Bash group still running/);
+		const shell = Number(await readFile(join(dir, "shell.pid"), "utf8"));
+		try {
+			await assert.rejects(assertTaskStopped(store, "abcdef"), new RegExp(`bash-${shell}`));
+			assert.equal(await run(dir, "dialog"), "answered");
+			await release();
+			await assert.rejects(acquireScheduler(store), /Bash group still running/);
+		} finally {
+			process.kill(shell, "SIGTERM");
+		}
+		await (await acquireScheduler(store))();
 		await promisify(execFile)(process.execPath, ["--import", "tsx", import.meta.filename, "crash", dir], {
 			cwd: import.meta.dirname, timeout: 15_000,
 		});
-		const pid = Number(await readFile(join(dir, "bakery/worker.pid"), "utf8"));
+		const pid = Number(await readFile(join(runs, (await readdir(runs))[0], "worker.pid"), "utf8"));
 		try {
-			await assert.rejects(assertNoSurvivors(), /still running/);
+			await assert.rejects(acquireScheduler(store), /worker group .*still running/);
 		} finally {
 			process.kill(pid, "SIGTERM");
 		}
 		for (let i = 0; i < 100; i++) {
-			try { await assertNoSurvivors(); break; }
+			try { await assertTaskStopped(store, "abcdef"); break; }
 			catch { await sleep(20); }
 		}
-		await assertNoSurvivors();
-
-		await assert.rejects(promisify(execFile)(process.execPath, ["--import", "tsx", import.meta.filename, "bash-crash", dir], {
-			cwd: import.meta.dirname, timeout: 10_000, env: { ...process.env, BAKERY_ID: "abcdef" },
-		}), { signal: "SIGKILL" });
-		const shell = Number(await readFile(join(dir, "shell.pid"), "utf8"));
-		try {
-			await assert.rejects(assertNoSurvivors(), new RegExp(`Bash group still running.*bash-${shell}`));
-		} finally {
-			process.kill(shell, "SIGTERM");
-		}
-		await assertNoSurvivors();
+		await (await acquireScheduler(store))();
+		assert.deepEqual(await readdir(runs), []);
 	} finally { await rm(dir, { recursive: true, force: true }); }
 }

@@ -130,14 +130,14 @@ export class Dashboard implements Component, Focusable {
 	private workerAction(action: WorkerAction, row: Row | undefined, confirmed = false) {
 		const { active, recent, errors } = this.app.view();
 		if (!row) this.message = `Cannot ${action.toLowerCase()}: no worker selected.`;
-		else if (action === "Interrupt" && (!active || active !== row.run)) {
+		else if (action === "Interrupt" && (!row.run || !active.includes(row.run))) {
 			this.message = `Cannot interrupt #${row.id}: selected run is not active.`;
 		} else if (action === "Retry" && !errors.has(row.id)) {
 			this.message = `Cannot retry #${row.id}: no pending error.`;
-		} else if (action === "Retry" && (active?.id === row.id || recent.find(run => run.id === row.id) !== row.run)) {
+		} else if (action === "Retry" && (active.some(run => run.id === row.id) || recent.find(run => run.id === row.id) !== row.run)) {
 			this.message = `Cannot retry #${row.id}: selected run is not the latest failed run.`;
 		} else if (!confirmed) this.confirm = { action, row };
-		else if (action === "Interrupt") this.app.interrupt();
+		else if (action === "Interrupt") this.app.interrupt(row.id);
 		else this.app.retry(row.id);
 	}
 
@@ -237,7 +237,8 @@ export class Dashboard implements Component, Focusable {
 			const label = name === "Inbox" ? `Inbox ${count}${requests ? " ! GUIDANCE" : ""}` : name;
 			return i === this.tab ? accent(`[${label}]`) : requests && name === "Inbox" ? warning(label) : label;
 		});
-		const lines = [accent("Bakery") + "   " + nav.join("   ") + muted(view.active ? `   ▶ #${view.active.id}` : "   idle")];
+		const running = view.active.map(run => `#${run.id}`).join(" ");
+		const lines = [accent("Bakery") + "   " + nav.join("   ") + muted(running ? `   ▶ ${running}` : "   idle")];
 		const draft = this.draft;
 		const message = view.stopping ? "Stopping…" : this.busy ? "Working…" : this.message || view.notice;
 		const footer = message ? [warning(plain(message))] : [];
@@ -307,7 +308,7 @@ export async function runUI(app: App): Promise<void> {
 	tui.addChild(screen);
 	tui.setFocus(screen);
 	const unsubscribe = app.subscribe(() => app.view().stopping ? finish() : tui.requestRender());
-	const clock = setInterval(() => { if (app.view().active) tui.requestRender(); }, 1000);
+	const clock = setInterval(() => { if (app.view().active.length) tui.requestRender(); }, 1000);
 	try {
 		tui.start();
 		if (!app.view().stopping) await done;

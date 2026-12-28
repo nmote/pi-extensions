@@ -1,13 +1,14 @@
 import { dirname, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { backlogDir } from "../exts/backlog/store.ts";
+import type { BacklogStore } from "../exts/backlog/store.ts";
 import { RpcProcess } from "../exts/background-tasks/subagents/rpc.ts";
-import { assertNoSurvivors, recordGroup } from "../exts/shared/bakery-groups.ts";
+import { assertTaskStopped, beginRun, finishRun, recordGroup } from "../exts/shared/bakery-groups.ts";
 import type { deliveryMode } from "./model.ts";
 
-export { assertNoSurvivors };
+export { acquireScheduler, assertTaskStopped } from "../exts/shared/bakery-groups.ts";
 
 export interface LaunchOptions {
+	store: BacklogStore;
 	id: string;
 	mode: "task" | "answer";
 	cwd: string;
@@ -42,11 +43,11 @@ interface Fixture {
 export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 	const trusted = extensions.map(entry);
 	if (fixture.extension) trusted.unshift(resolve(fixture.extension));
-	const env = {
+	const env: NodeJS.ProcessEnv = {
 		...process.env, BAKERY_ID: opts.id, BAKERY_MODE: opts.mode, BAKERY_SESSION: opts.session,
 		BAKERY_DELIVERY: opts.delivery, BAKERY_TARGET: opts.target,
 		BAKERY_ROOT: opts.repo, BAKERY_EXTENSIONS: JSON.stringify(trusted),
-		PI_CODING_AGENT_DIR: resolve(getAgentDir()), PI_BACKLOG_DIR: resolve(backlogDir()), PWD: opts.cwd,
+		PI_CODING_AGENT_DIR: resolve(getAgentDir()), PI_BACKLOG_DIR: resolve(opts.store.dir), PWD: opts.cwd,
 	};
 	const invocation = fixture.cli ? { command: process.execPath, argsPrefix: [fixture.cli] } : { command: "pi", argsPrefix: [] };
 	const sessions = resolve(getAgentDir(), "bakery", "sessions");
@@ -59,6 +60,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 	let waiting = false;
 	let pausing = false;
 	let closed = false;
+	let runDir: string | undefined;
 	let registered = false;
 	let terminal: Outcome | undefined;
 	let providerError: string | undefined;
@@ -127,12 +129,14 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		if (response.data?.disposition !== "handled") throw new Error(`Pi did not handle ${message}`);
 	}
 	async function start() {
-		await assertNoSurvivors();
+		await assertTaskStopped(opts.store, opts.id);
 		if (closed) return;
+		const dir = beginRun(opts.store, opts.id);
+		runDir = env.BAKERY_RUN_DIR = dir;
 		const state = await rpc.connect(args, {
 			detached: true, timeoutMs: timeout,
-			onSpawn(pid) {
-				recordGroup(pid, "worker");
+			beforeExec(pid) {
+				recordGroup(pid, "worker", dir);
 				registered = true;
 			},
 		});
@@ -162,7 +166,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 			await rpc.send({ type: "abort" }, 1_000).catch(() => {});
 		}
 		await rpc.stop(3_000);
-		if (registered) await assertNoSurvivors();
+		if (runDir) await finishRun(runDir);
 		if (outcome instanceof Error) throw outcome;
 		return outcome;
 	});

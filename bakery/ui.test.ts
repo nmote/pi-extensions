@@ -26,9 +26,9 @@ try {
 	const snapshot = await store.load();
 	const errors = new Map<string, string>();
 	const view: View = { snapshot, errors, ...schedule(snapshot, errors), recent: [], stopping: false,
-		active: { id: root.id, mode: "task", model: "test-model", started: Date.now(), tokens: 42,
-			activity: [] } };
-	const run = view.active!;
+		active: [{ id: root.id, mode: "task", model: "test-model", started: Date.now(), tokens: 42,
+			activity: [] }] };
+	const [run] = view.active;
 	function start(toolCallId: string, toolName: string) {
 		activity(run, { type: "tool_execution_start", toolCallId, toolName, args: { path: toolCallId } });
 	}
@@ -38,7 +38,7 @@ try {
 	const actions: string[] = [];
 	const app: App = {
 		store, view: () => view, subscribe: () => () => {}, quit: async () => { actions.push("quit"); },
-		interrupt: () => actions.push("interrupt"), retry: id => actions.push(`retry ${id}`),
+		interrupt: id => actions.push(`interrupt ${id}`), retry: id => actions.push(`retry ${id}`),
 	};
 	const tui = new TuiAltScreen(new class extends ProcessTerminal {
 		get rows() { return 24; }
@@ -119,28 +119,29 @@ try {
 	assert.match(await press("x", "r", "\t"), /Interrupt #aaaaaa\?  y yes · n\/Esc cancel/);
 	await press("n", "y", "x", "\x1b", "y", "x");
 	assert.deepEqual(actions, []);
-	view.active = { ...run, started: run.started + 1 };
-	frame();
+	view.active = [{ id: "cccccc", mode: "answer", started: Date.now(), tokens: 0, activity: [] },
+		{ ...run, started: run.started + 1 }];
+	assert.match(frame(), /#cccccc  answer .*running.*\n  #aaaaaa  task .*running/);
 	assert.match(await press("y"), /Cannot interrupt #aaaaaa: selected run is not active/);
-	await press("x", "y");
-	assert.deepEqual(actions, ["interrupt"]);
-	view.recent.push({ ...view.active, outcome: "interrupted", ended: Date.now() });
-	view.active = undefined;
+	await press("j", "x", "y");
+	assert.deepEqual(actions, ["interrupt aaaaaa"]);
+	view.recent.push({ ...view.active.pop()!, outcome: "interrupted", ended: Date.now() });
 	errors.set(root.id, "interrupted");
 	frame();
 	assert.match(await press("x"), /Cannot interrupt #aaaaaa: selected run is not active/);
 	assert.match(await press("r"), /Retry #aaaaaa\?  y yes · n\/Esc cancel/);
 	await press("\x1b", "y", "r", "n", "y", "r");
-	assert.deepEqual(actions, ["interrupt"]);
+	assert.deepEqual(actions, ["interrupt aaaaaa"]);
 	view.recent.unshift({ ...view.recent[0], started: run.started + 2 });
 	frame();
 	assert.match(await press("y"), /Cannot retry #aaaaaa: selected run is not the latest/);
-	await press("r");
+	await press("k", "r");
 	errors.clear();
 	assert.match(await press("y"), /Cannot retry #aaaaaa: no pending error/);
 	errors.set(root.id, "interrupted");
 	await press("r", "y");
-	assert.deepEqual(actions, ["interrupt", "retry aaaaaa"]);
+	assert.deepEqual(actions, ["interrupt aaaaaa", "retry aaaaaa"]);
+	view.active = [];
 	view.recent = [];
 	errors.clear();
 	frame();
@@ -149,7 +150,7 @@ try {
 	errors.set(child.id, "failed");
 	frame();
 	await press("r", "y", "q", "y");
-	assert.deepEqual(actions, ["interrupt", "retry aaaaaa", "retry bbbbbb", "quit"]);
+	assert.deepEqual(actions, ["interrupt aaaaaa", "retry aaaaaa", "retry bbbbbb", "quit"]);
 } finally {
 	await rm(dir, { recursive: true, force: true });
 }

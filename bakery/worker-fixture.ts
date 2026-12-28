@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -25,6 +26,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 		output({ type: "agent_start" });
 		if (sessionId === "dialog") ui({ method: "confirm", id: "unexpected" });
 		if (sessionId === "settle") output({ type: "agent_settled" });
+		if (sessionId === "bash-crash") {
+			const child = spawnSync(process.execPath, ["--import", "tsx", "worker.test.ts", "bash-crash", process.cwd()], {
+				cwd: import.meta.dirname, timeout: 10_000, stdio: ["ignore", "ignore", "inherit"],
+			});
+			if (child.signal !== "SIGKILL") process.exit(1);
+			notify("finished");
+			output({ type: "agent_settled" });
+		}
 		if (sessionId === "exit") process.exit(0);
 	} else if (type === "extension_ui_response") {
 		if (!cancelled || id !== "unexpected") process.exit(1);

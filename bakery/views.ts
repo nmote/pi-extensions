@@ -15,12 +15,12 @@ export interface Row {
 
 function state(view: View, item: BacklogItem): string {
 	const { id, status, assignedTo } = item;
-	const active = view.active?.id === id ? `running ${view.active.mode}` : undefined;
+	const active = view.active.find(run => run.id === id);
 	const blocker = view.blockers.get(id);
 	const error = view.errors.get(id);
 	const owner = assignedTo === "bakery" ? undefined : assignedTo ?? "unassigned";
 	const queued = !owner && !active && !blocker && !error && (status === "open" || status === "in_progress");
-	return [status, owner, active, queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
+	return [status, owner, active && `running ${active.mode}`, queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
 }
 
 function taskDetail(view: View, item: BacklogItem): string[] {
@@ -89,7 +89,7 @@ export function inbox(view: View): Row[] {
 
 export function workers(view: View): Row[] {
 	const rows: Row[] = [];
-	const runs = view.active ? [view.active, ...view.recent] : view.recent;
+	const runs = [...view.active, ...view.recent];
 	for (const run of runs) {
 		const { id, mode, started, ended, model, tokens, outcome } = run;
 		const seconds = Math.max(0, Math.floor(((ended ?? Date.now()) - started) / 1000));

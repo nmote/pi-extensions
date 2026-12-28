@@ -2,11 +2,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
-import { pending, wakeReason } from "../exts/backlog/threads.ts";
-import { type App, assigned, deliveryMode, dependencyBlock, type Dispatch, type Run, schedule, type View } from "./model.ts";
+import { maxWorkers } from "./policy.ts";
+import { ancestors, type App, assigned, deliveryMode, dependencyBlock, type Dispatch, type Run, schedule, type View } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
 import { assignment } from "./prompt.ts";
-import { assertNoSurvivors, launch, type Worker } from "./worker.ts";
+import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
 
 export function activity(run: Run, event: Record<string, any>) {
@@ -41,15 +41,24 @@ export function activity(run: Run, event: Record<string, any>) {
 	return true;
 }
 
+interface Job {
+	run: Run;
+	cancel: AbortController;
+	worker?: Worker;
+	monitor?: (snapshot: StoreSnapshot) => void;
+	done?: Promise<void>;
+}
+
 export class Bakery implements App {
 	private readonly listeners = new Set<() => void>();
 	private readonly state: View = {
-		snapshot: { items: new Map(), errors: new Map() }, inbox: [], recent: [], errors: new Map(), blockers: new Map(), missingPolicies: new Set(), stopping: false,
+		snapshot: { items: new Map(), errors: new Map() }, inbox: [], active: [], recent: [], errors: new Map(), blockers: new Map(), missingPolicies: new Set(), stopping: false,
 	};
-	private worker?: Worker;
-	private cancellation = new AbortController();
+	private readonly jobs = new Map<string, Job>();
+	private readonly survivors = new Set<string>();
+	private startup?: Promise<void>;
 	private loop?: Promise<void>;
-	private readonly stop = new AbortController();
+	private wake = new AbortController();
 
 	constructor(readonly store: BacklogStore, private readonly startWorker = launch) {}
 	view() { return this.state; }
@@ -59,76 +68,98 @@ export class Bakery implements App {
 	}
 	private notify() { for (const fn of this.listeners) fn(); }
 	private notice(error: unknown) { this.state.notice = String(error); this.notify(); }
-	interrupt() {
-		if (!this.state.active || this.cancellation.signal.aborted) return;
-		this.cancellation.abort(new Error("Interrupted; retry when ready"));
-		void this.worker?.interrupt().catch(error => this.notice(error));
+	interrupt(id: string, reason = new Error("Interrupted; retry when ready")) {
+		const job = this.jobs.get(id);
+		if (!job || job.cancel.signal.aborted) return;
+		job.cancel.abort(reason);
+		void job.worker?.interrupt().catch(error => this.notice(error));
 	}
-	retry(id: string) { this.state.errors.delete(id); this.notify(); }
+	retry(id: string) { this.state.errors.delete(id); this.wake.abort(); this.notify(); }
 	async quit() {
 		this.state.stopping = true;
-		this.stop.abort();
-		this.interrupt();
+		this.wake.abort();
+		for (const id of this.jobs.keys()) this.interrupt(id);
 		this.notify();
+		await this.startup;
 		await this.loop;
 	}
-	start() { this.loop ??= this.watch(); }
+	start() { return this.startup ??= this.initialize(); }
 
-	private async refresh() {
-		const snapshot = await this.store.withLock(() => this.store.load());
-		const { dispatch, ...status } = schedule(snapshot, this.state.errors);
-		Object.assign(this.state, { snapshot, ...status });
-		this.notify();
-		return dispatch;
+	private async initialize() {
+		const limit = maxWorkers();
+		const release = await acquireScheduler(this.store);
+		this.loop = this.watch(limit).finally(release);
 	}
 
-	private async watch() {
+	private reservations() { return [...this.jobs.keys(), ...this.survivors]; }
+
+	private async watch(limit: number) {
 		while (!this.state.stopping) {
+			this.wake = new AbortController();
 			try {
-				const next = await this.refresh();
-				if (next && !this.state.stopping) {
-					await assertNoSurvivors();
-					if (this.state.stopping) return;
-					delete this.state.notice;
-					await this.dispatch(next);
-					continue;
+				for (const id of this.survivors) {
+					if (this.state.errors.has(id)) continue;
+					try {
+						await assertTaskStopped(this.store, id);
+						this.survivors.delete(id);
+					} catch (error) { this.state.errors.set(id, String(error)); }
 				}
-			} catch (error) { this.notice(error); }
-			await delay(800, undefined, { signal: this.stop.signal }).catch(() => {});
+				const snapshot = await this.store.withLock(() => this.store.load());
+				if (this.state.stopping || this.wake.signal.aborted) continue;
+				const { candidates, ...status } = schedule(snapshot, this.state.errors, this.reservations());
+				Object.assign(this.state, { snapshot, ...status });
+				for (const job of this.jobs.values()) {
+					try { job.monitor?.(snapshot); }
+					catch (error) { this.interrupt(job.run.id, new Error(String(error))); }
+				}
+				for (const next of candidates) {
+					if (this.jobs.size + this.survivors.size >= limit || this.state.stopping) break;
+					const run: Run = { ...next, started: Date.now(), tokens: 0, activity: [] };
+					const job: Job = { run, cancel: new AbortController() };
+					this.jobs.set(run.id, job);
+					this.state.active.push(run);
+					job.done = this.dispatch(job, snapshot);
+				}
+				this.notify();
+			} catch (error) {
+				for (const id of this.jobs.keys()) this.interrupt(id, new Error(`Cannot monitor assignment: ${error}`));
+				this.notice(error);
+			}
+			await delay(700, undefined, { signal: this.wake.signal }).catch(() => {});
 		}
+		await Promise.all(Array.from(this.jobs.values(), job => job.done));
 	}
 
-	private async dispatch(next: Dispatch) {
-		const { id, mode } = next;
-		const run: Run = { ...next, started: Date.now(), tokens: 0, activity: [] };
-		this.state.active = run;
-		this.cancellation = new AbortController();
-		const { signal } = this.cancellation;
-		this.notify();
+	private async dispatch(job: Job, original: StoreSnapshot) {
+		const { run, cancel: { signal } } = job;
+		const { id, mode } = run;
 		try {
-			const stored = this.state.snapshot.items.get(id)!;
-			const delivery = deliveryMode(this.state.snapshot, stored.item);
+			const stored = original.items.get(id)!;
+			const delivery = deliveryMode(original, stored.item);
+			const eligible = (snapshot: StoreSnapshot) => {
+				signal.throwIfAborted();
+				const others = this.reservations().filter(key => key !== id);
+				return sameRepo(snapshot, original, id) && schedule(snapshot, this.state.errors, others).candidates
+					.some(next => next.id === id && next.mode === mode);
+			};
 			if (mode === "task" && delivery === "pr") return;
+			await assertTaskStopped(this.store, id);
 			const ws = await workspace(this.store, stored.item, signal);
 			const changed = new Error("Assignment changed during startup");
 			if (mode === "task" && stored.item.status === "open") {
 				await runBacklogOperations(this.store, [{ action: "update", id, status: "in_progress" }], {
 					cwd: ws.cwd, beforeWrite: snapshot => {
-						signal.throwIfAborted();
-						const item = snapshot.items.get(id)?.item;
-						if (!item || !assigned(item) || item.status !== "open" || !sameRepo(snapshot, this.state.snapshot, id) ||
-							dependencyBlock(snapshot, item) || (item.bakery?.wait && !wakeReason(snapshot, id))) throw changed;
+						if (snapshot.items.get(id)?.item.status !== "open" || !eligible(snapshot)) throw changed;
 					},
 				}).catch(error => { if (error !== changed) throw error; });
 			}
 			const start = await mutateTask(this.store, id, (item, snapshot) => {
-				signal.throwIfAborted();
-				if (!assigned(item) || !sameRepo(snapshot, this.state.snapshot, id) || (mode === "task" && item.status !== "in_progress")) return;
+				if (!eligible(snapshot) || (mode === "task" && item.status !== "in_progress")) return;
 				if (deliveryMode(snapshot, item) !== delivery) throw changed;
 				const data = item.bakery ??= {};
-				if (mode === "answer" && !pending(snapshot).some(q => q.recipient === id)) return;
-				if (mode === "task" && (dependencyBlock(snapshot, item) || (data.wait && !wakeReason(snapshot, id)))) return;
-				if (data.base !== ws.base || data.branch !== ws.branch) throw new Error("Workspace changed during startup");
+				if (data.base !== ws.base || data.branch !== ws.branch || data.sessions?.at(-1) !== stored.item.bakery?.sessions?.at(-1)) {
+					throw new Error("Workspace changed during startup");
+				}
 				if (data.sessions?.at(-1) !== ws.session) (data.sessions ??= []).push(ws.session);
 				if (mode === "task") {
 					delete data.wait;
@@ -140,53 +171,56 @@ export class Bakery implements App {
 			if (!start) return;
 			signal.throwIfAborted();
 			let sent = start.updates;
-			const worker = this.worker = this.startWorker({ ...ws, id, mode, delivery, prompt: start.prompt, onEvent: event => {
+			const worker = job.worker = this.startWorker({ ...ws, store: this.store, id, mode, delivery, prompt: start.prompt, onEvent: event => {
 				if (event.type === "message_end" && event.message.role === "user") sent = "";
 				if (activity(run, event)) this.notify();
 			} });
 			let paused = false;
-			const settled = new AbortController();
-			const wake = () => settled.abort();
-			void worker.done.then(wake, wake);
-			while (!settled.signal.aborted) {
-				await delay(700, undefined, { signal: settled.signal }).catch(() => {});
-				if (settled.signal.aborted) break;
-				await this.refresh();
-				if (signal.aborted) continue;
-				const snapshot = this.state.snapshot;
+			const failed = (error: unknown) => { if (this.jobs.get(id) === job) this.interrupt(id, new Error(String(error))); };
+			job.monitor = snapshot => {
+				if (signal.aborted) return;
 				const current = snapshot.items.get(id);
 				if (!current || !assigned(current.item) || current.item.repos.length !== 1 || current.item.repos[0] !== stored.item.repos[0]) {
-					if (current?.item.status === "done" && current.item.bakery?.deliveries?.length !== stored.item.bakery?.deliveries?.length) continue;
-					this.interrupt();
-					continue;
+					if (current?.item.status === "done" && current.item.bakery?.deliveries?.length !== stored.item.bakery?.deliveries?.length) return;
+					return this.interrupt(id);
+				}
+				for (const parent of ancestors(snapshot, current.item)) {
+					if (this.jobs.has(parent) || this.survivors.has(parent)) throw new Error(`Active ancestor ${parent}; retry task`);
 				}
 				if (deliveryMode(snapshot, current.item) !== delivery) throw new Error("Delivery authority changed; retry task");
-				if (mode !== "task" || paused || current.item.bakery?.wait) continue;
+				if (mode !== "task" || paused || current.item.bakery?.wait) return;
 				if (dependencyBlock(snapshot, current.item)) {
 					paused = true;
-					await worker.pause();
+					void worker.pause().catch(failed);
 				} else {
 					const updates = briefing(current.item, snapshot);
 					if (updates !== sent) {
 						sent = updates;
-						if (updates) await worker.steer(updates);
+						if (updates) void worker.steer(updates).catch(failed);
 					}
 				}
-			}
+			};
 			run.outcome = await worker.done;
+			delete job.monitor;
 			if (run.outcome === "finished") {
 				if (mode === "task" && delivery !== "findings") {
 					await cleanup(this.store, stored.item, ws, delivery).catch(error => this.notice(`Cleanup: ${error}`));
 				}
-			} else if (signal.aborted || run.outcome === "interrupted") throw new Error("Interrupted; retry when ready");
+			} else if (signal.aborted || run.outcome === "interrupted") throw signal.reason ?? new Error("Interrupted; retry when ready");
 		} catch (error) {
-			await this.worker?.interrupt().catch(e => { if (e !== error) this.notice(e); });
+			await job.worker?.interrupt().catch(e => { if (e !== error) this.notice(e); });
 			run.outcome = String(error);
+			try { await assertTaskStopped(this.store, id); }
+			catch (unsafe) {
+				this.survivors.add(id);
+				run.outcome = String(unsafe);
+			}
 			this.state.errors.set(id, run.outcome);
 		} finally {
 			run.ended = Date.now();
-			this.worker = undefined;
-			this.state.active = undefined;
+			this.jobs.delete(id);
+			this.state.active.splice(this.state.active.indexOf(run), 1);
+			this.wake.abort();
 			this.state.recent.unshift(run);
 			this.state.recent.length = Math.min(this.state.recent.length, 20);
 			this.notify();

@@ -23,7 +23,7 @@ export interface Run extends Dispatch {
 export interface View {
 	snapshot: StoreSnapshot;
 	inbox: Pending[];
-	active?: Run;
+	active: Run[];
 	recent: Run[];
 	errors: Map<string, string>;
 	blockers: Map<string, string>;
@@ -35,7 +35,7 @@ export interface App {
 	store: BacklogStore;
 	view(): View;
 	subscribe(fn: () => void): () => void;
-	interrupt(): void;
+	interrupt(id: string): void;
 	retry(id: string): void;
 	quit(): Promise<void>;
 }
@@ -53,7 +53,7 @@ export function deliveryMode(snapshot: StoreSnapshot, item: BacklogItem) {
 	return mode;
 }
 
-function ancestors(snapshot: StoreSnapshot, item: BacklogItem) {
+export function ancestors(snapshot: StoreSnapshot, item: BacklogItem) {
 	const ids = new Set<string>();
 	for (let id = item.parent; id && !ids.has(id); id = snapshot.items.get(id)?.item.parent) ids.add(id);
 	return ids;
@@ -73,7 +73,7 @@ function oldest(a: BacklogItem, b: BacklogItem) {
 	return a.created.localeCompare(b.created) || a.id.localeCompare(b.id);
 }
 
-export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, string>) {
+export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, string>, active: Iterable<string> = []) {
 	const requests = pending(snapshot);
 	const owed = new Set(requests.map(q => q.recipient));
 	const inbox = requests.filter(q => q.recipient === "human");
@@ -122,8 +122,25 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		}
 	}
 	const rank = (item: BacklogItem) => awakened.has(item.id) ? 0 : item.status === "in_progress" ? 1 : 2;
-	const supervisor = supervisors.sort(oldest)[0];
-	const next = tasks.filter(item => !ancestorsOfReady.has(item.id)).sort((a, b) => rank(a) - rank(b) || oldest(a, b))[0];
-	const dispatch: Dispatch | undefined = supervisor ? { id: supervisor.id, mode: "answer" } : next ? { id: next.id, mode: "task" } : undefined;
-	return { dispatch, inbox, blockers, missingPolicies };
+	const reserved = new Set(active);
+	const parents = new Set<string>();
+	for (const id of reserved) {
+		const item = snapshot.items.get(id)?.item;
+		if (item) for (const parent of ancestors(snapshot, item)) parents.add(parent);
+	}
+	const candidates: Dispatch[] = [];
+	function offer(item: BacklogItem, mode: Dispatch["mode"]) {
+		const { id } = item;
+		if (reserved.has(id) || parents.has(id)) return;
+		const lineage = ancestors(snapshot, item);
+		for (const parent of lineage) if (reserved.has(parent)) return;
+		reserved.add(id);
+		for (const parent of lineage) parents.add(parent);
+		candidates.push({ id, mode });
+	}
+	for (const item of supervisors.sort(oldest)) offer(item, "answer");
+	for (const item of tasks.sort((a, b) => rank(a) - rank(b) || oldest(a, b))) {
+		if (!ancestorsOfReady.has(item.id)) offer(item, "task");
+	}
+	return { candidates, inbox, blockers, missingPolicies };
 }

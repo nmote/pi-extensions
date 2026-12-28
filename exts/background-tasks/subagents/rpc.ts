@@ -54,9 +54,12 @@ export class RpcProcess {
 		await this.connect(args);
 	}
 
-	async connect(args: string[], options: { detached?: boolean; onSpawn?: (pid: number) => void; timeoutMs?: number } = {}) {
+	async connect(args: string[], options: { detached?: boolean; beforeExec?: (pid: number) => void; timeoutMs?: number } = {}) {
 		if (this.process) throw new Error("RPC process already started");
-		const child = spawn(this.invocation.command, [...this.invocation.argsPrefix, ...args], {
+		const argv = [this.invocation.command, ...this.invocation.argsPrefix, ...args];
+		// EOF before registration must not leave an untracked worker running.
+		if (options.beforeExec) argv.unshift("/bin/sh", "-c", 'read -r go && exec "$@"', "rpc");
+		const child = spawn(argv[0], argv.slice(1), {
 			cwd: this.cwd,
 			env: this.env,
 			shell: false,
@@ -134,7 +137,10 @@ export class RpcProcess {
 			this.onExit(error);
 		});
 
-		if (child.pid) options.onSpawn?.(child.pid);
+		if (child.pid && options.beforeExec) {
+			options.beforeExec(child.pid);
+			child.stdin.write("go\n");
+		}
 		return (await this.send({ type: "get_state" }, options.timeoutMs)).data;
 	}
 
