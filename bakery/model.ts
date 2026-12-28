@@ -1,5 +1,5 @@
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
-import { pending, type Pending, wakeReason } from "../exts/backlog/threads.ts";
+import { pending, type Pending, unseenCheckpoints, wakeReason } from "../exts/backlog/threads.ts";
 import { nonCode } from "../exts/backlog/task.ts";
 import { MissingPolicy, policy } from "./policy.ts";
 
@@ -86,8 +86,11 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 	const tasks: BacklogItem[] = [];
 	const ancestorsOfReady = new Set<string>();
 	const awakened = new Set<string>();
+	const handoffs = new Set<string>();
 	for (const { item } of snapshot.items.values()) {
 		const { id } = item;
+		const parent = item.parent && snapshot.items.get(item.parent)?.item;
+		if (parent && unseenCheckpoints(parent, item).length) handoffs.add(parent.id);
 		if (!assigned(item)) {
 			if (owed.has(id)) blockers.set(id, `Cannot answer: ${item.status}`);
 			continue;
@@ -113,6 +116,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		if (item.bakery?.wait) {
 			if (!wakeReason(snapshot, id)) { blockers.set(id, item.bakery.wait.reason); continue; }
 			awakened.add(id);
+			if (item.bakery.wait.until === "child_completed") handoffs.add(id);
 		}
 		tasks.push(item);
 		for (const parent of ancestors(snapshot, item)) ancestorsOfReady.add(parent);
@@ -124,7 +128,8 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 			blockers.set(request.origin, `Awaiting ${request.recipient}: ${reason}`);
 		}
 	}
-	const rank = (item: BacklogItem) => awakened.has(item.id) ? 0 : item.status === "in_progress" ? 1 : 2;
+	const priority = new Set(tasks.filter(item => handoffs.has(item.id)).map(item => item.id));
+	const rank = (item: BacklogItem) => priority.has(item.id) || awakened.has(item.id) ? 0 : item.status === "in_progress" ? 1 : 2;
 	const reserved = new Set(active);
 	const parents = new Set<string>();
 	for (const id of reserved) {
@@ -136,14 +141,15 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		const { id } = item;
 		if (reserved.has(id) || parents.has(id)) return;
 		const lineage = ancestors(snapshot, item);
-		for (const parent of lineage) if (reserved.has(parent)) return;
+		// Drain active descendants before resuming the outermost ready supervisor.
+		for (const parent of lineage) if (reserved.has(parent) || (mode === "task" && priority.has(parent))) return;
 		reserved.add(id);
 		for (const parent of lineage) parents.add(parent);
 		candidates.push({ id, mode });
 	}
 	for (const item of supervisors.sort(oldest)) offer(item, "answer");
 	for (const item of tasks.sort((a, b) => rank(a) - rank(b) || oldest(a, b))) {
-		if (!ancestorsOfReady.has(item.id)) offer(item, "task");
+		if (!ancestorsOfReady.has(item.id) || priority.has(item.id)) offer(item, "task");
 	}
 	return { candidates, inbox, blockers, missingPolicies };
 }

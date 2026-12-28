@@ -8,9 +8,9 @@ import { associatedItem, ASSOCIATION_ENTRY } from "../backlog/association.ts";
 import { expandHome } from "../backlog/repo.ts";
 import { backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
 import { acknowledge, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
-import { ask, pending, respond, suspend, takeUpdates } from "../backlog/threads.ts";
+import { ask, pending, preview, respond, suspend, takeUpdates } from "../backlog/threads.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
-import { deliverySchema, finish } from "./delivery.ts";
+import { deliverySchema, deliver } from "./delivery.ts";
 import { withRepoLock } from "./local.ts";
 
 type Outcome = "suspended" | "finished" | "answered";
@@ -112,11 +112,19 @@ export default function bakery(pi: ExtensionAPI) {
 	}
 
 	pi.on("message_end", async ({ message }) => {
-		if (!ready || stopped || message.role !== "user") return;
+		if (stopped) return;
+		if (message.role === "toolResult") {
+			if (message.isError || !["checkpoint", "finish", "suspend"].includes(message.toolName)) return;
+		} else if (!ready || message.role !== "user") return;
 		const text = typeof message.content === "string" ? message.content :
 			message.content.map(part => part.type === "text" ? part.text : "").join("\n");
 		await mutateTask(store, id, (item, snapshot) => {
-			if (assigned(item) && !item.bakery?.wait && item.bakery?.sessions?.at(-1) === sessionId) acknowledge(item, snapshot, text);
+			if (!assigned(item) || item.bakery?.wait || item.bakery?.sessions?.at(-1) !== sessionId) return;
+			if (message.role === "user") acknowledge(item, snapshot, text);
+			else {
+				const updates = preview(snapshot, id).join("\n");
+				if (updates && text.endsWith(`\n${updates}`)) takeUpdates(snapshot, id);
+			}
 		});
 	});
 	pi.on("agent_settled", (event, ctx) => {
@@ -143,35 +151,37 @@ export default function bakery(pi: ExtensionAPI) {
 		if (outstanding?.() || ctx.hasPendingMessages()) throw new Error("Wait for background work and queued messages first");
 		const entry = ctx.sessionManager.getBranch().reverse().find(e => e.type === "message" && e.message.role === "assistant");
 		if (entry?.type === "message" && entry.message.role === "assistant" && entry.message.content.filter(c => c.type === "toolCall").length > 1) {
-			throw new Error("Call suspend or finish alone");
+			throw new Error("Call suspend, checkpoint or finish alone");
 		}
 	}
 
 	pi.registerTool({
 		...action, name: "suspend", label: "Suspend",
-		description: "Call alone when no independent authorized work remains. Wait for any answer or child completion. If a result arrived, continue instead.",
+		description: "Call alone when no independent authorized work remains. Wait for an answer or child checkpoint/completion. If a result arrived, continue instead.",
 		parameters: Type.Object({ until: Type.Enum(["question_answered", "child_completed"]), reason: Type.String() }),
 		async execute(_, { until, reason }, signal, _update, ctx) {
 			const updates = await mutateTask(store, id, (_item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
-				if (!suspend(snapshot, id, until, reason)) return takeUpdates(snapshot, id);
+				if (!suspend(snapshot, id, until, reason)) return preview(snapshot, id);
 			});
 			return updates ? result(`Not suspended. Continue with:\n${updates.join("\n")}`) : complete(ctx, "suspended");
 		},
 	});
-	pi.registerTool({
-		...action, name: "finish", label: "Finish",
-		description: "Call alone to deliver validated work or non-code findings. Local roots rebase and fast-forward the primary checkout. Requires completed dependencies, terminal children and answered questions.",
+	for (const name of ["checkpoint", "finish"] as const) pi.registerTool({
+		...action, name, label: name === "finish" ? "Finish" : "Checkpoint",
+		description: name === "finish"
+			? "Call alone for final delivery, including an unchanged checkpoint or non-code findings. Requires completed dependencies, terminal children and answered questions. Local roots land locally."
+			: "Call alone to publish a validated, independently useful commit to your parent or land a local root. Continue working; only finish completes the task.",
 		parameters: deliverySchema,
 		async execute(_, input, signal, _update, ctx) {
 			const attempt = (target?: string, prepared?: string) => mutateTask(store, id, async (item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
-				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error("Reconcile the latest external description update before finishing");
-				const unseen = takeUpdates(snapshot, id);
+				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error("Reconcile the latest external description update before delivery");
+				const unseen = preview(snapshot, id);
 				if (unseen.length) return { updates: unseen };
-				return finish(item, snapshot, ctx.cwd, input, target, prepared);
+				return deliver(item, snapshot, ctx.cwd, input, name, target, prepared);
 			});
 			const next = process.env.BAKERY_DELIVERY === "local" && root ? await withRepoLock(root, async () => {
 				const first = await attempt(await defaultBranch(root, signal));
@@ -179,10 +189,11 @@ export default function bakery(pi: ExtensionAPI) {
 				return attempt(await defaultBranch(root, signal), first.prepare);
 			}, signal) : await attempt();
 			if (!next) return complete(ctx, "finished");
-			if ("updates" in next) return result(`Not finished. Review:\n${next.updates.join("\n")}`);
-			if (!next.rebase) throw new Error("Target changed; retry finish");
+			if ("checkpoint" in next) return result(`Checkpoint ${next.checkpoint} published. Continue working.`);
+			if ("updates" in next) return result(`Not delivered. Review:\n${next.updates.join("\n")}`);
+			if (!next.rebase) throw new Error(`Target changed; retry ${name}`);
 			await next.rebase(signal);
-			return result("Rebased onto the local default branch. Revalidate the rebased work and call finish again.");
+			return result(`Rebased onto the local default branch. Revalidate the rebased work and call ${name} again.${next.confirm}`);
 		},
 	});
 }

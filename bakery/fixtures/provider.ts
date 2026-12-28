@@ -4,7 +4,8 @@ import {
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const validation = "test -s bakery.txt";
-const commit = "printf 'blue\\n' > bakery.txt && git add -- bakery.txt && git commit -m 'Add bakery color' -- bakery.txt";
+const commit = (color: string) => `printf '${color}\\n' > bakery.txt && git add -- bakery.txt && git commit -m 'Add bakery color' -- bakery.txt`;
+const evidence = { summary: "Delivered color", validation, integration: "Merge the local commit" };
 
 function nextCall({ messages }: TranscriptContext): ToolCall {
 	if (!process.env.BAKERY_ID) throw new Error("Expected Bakery assignment");
@@ -32,10 +33,27 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 		if (prompt.includes("FIXTURE_DENY")) {
 			if (step === 1) return call("ask", { question: "Policy blocked", kind: "guidance_change" });
 			if (step === 2) return call("suspend", { reason: "Denied", until: "question_answered" });
-		} else if (prompt.includes("FIXTURE_OK") || prompt.includes("FIXTURE_CHILD") || /\bblue\b/i.test(prompt)) {
-			if (step === 0) return call("bash", { command: prompt.includes("FIXTURE_CHILD") ? "git merge --ff-only bakery-bbbbbb" : commit });
+		} else if (prompt.includes("FIXTURE_LEAF") || prompt.includes("FIXTURE_PARENT")) {
+			const leaf = prompt.includes("FIXTURE_LEAF");
+			if (leaf ? prompt.includes("answered by human: finalize") : /Child \w+ done:/.test(prompt)) {
+				if (step === 0) return call("bash", { command: validation });
+				if (step === 1) return call("finish", evidence);
+			} else {
+				if (step === 0) {
+					if (leaf) return call("bash", { command: commit(prompt.includes("answered by human: green") ? "green" : "blue") });
+					const child = prompt.match(/"commit":"([a-f0-9]+)"/)?.[1];
+					if (!child) throw new Error("Missing child checkpoint commit");
+					return call("bash", { command: `git merge --ff-only ${child}` });
+				}
+				if (step === 1) return call("bash", { command: validation });
+				if (step === 2) return call("checkpoint", evidence);
+				if (leaf && step === 3) return call("ask", { question: "Next color?", kind: "guidance_change" });
+				if (step === (leaf ? 4 : 3)) return call("suspend", { reason: "Next color", until: leaf ? "question_answered" : "child_completed" });
+			}
+		} else if (prompt.includes("FIXTURE_OK") || /\bblue\b/i.test(prompt)) {
+			if (step === 0) return call("bash", { command: commit("blue") });
 			if (step === 1) return call("bash", { command: validation });
-			if (step === 2) return call("finish", { summary: "Delivered color", validation, integration: "Merge the local branch" });
+			if (step === 2) return call("finish", evidence);
 		} else if (prompt.includes("FIXTURE_WAIT")) {
 			if (step === 0) return call("ask", { question: "Which color?" });
 			if (step === 1) return call("bash", { command: "git status --short" });

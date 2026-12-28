@@ -91,4 +91,26 @@ try {
 	await mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, revised));
 	await mutateTask(store, id, parent => { parent.guidance = "Policy only"; });
 	assert.equal(await pending(), "");
+
+	const nested = await store.load();
+	const root = nested.items.get(id)!.item;
+	const middle = nested.items.get(child)!.item;
+	const leaf = nested.items.get(other)!.item;
+	leaf.parent = child;
+	assert(suspend(nested, id, "child_completed", "Waiting for middle"));
+	assert(suspend(nested, child, "child_completed", "Waiting for leaf"));
+	const checkpoint = { summary: "Ready", validation: "Tested", integration: "Pick", repo: cwd, branch: "work", commit: "abc", at: "4" };
+	middle.bakery!.checkpoints = [{ ...checkpoint, recipient: id }];
+	leaf.bakery = { checkpoints: [{ ...checkpoint, recipient: child }] };
+	const ready = (...active: string[]) => schedule(nested, held, active).candidates.map(c => c.id);
+	assert.deepEqual(ready(other), []);
+	assert.deepEqual(ready(), [id]);
+	delete root.bakery!.wait;
+	assert.deepEqual(ready(), [id], "unacknowledged checkpoint survives interrupted startup");
+	acknowledge(root, nested, briefing(root, nested));
+	assert.deepEqual(ready(id), []);
+	assert.deepEqual(ready(), [child]);
+	delete middle.bakery!.wait;
+	acknowledge(middle, nested, briefing(middle, nested));
+	assert.deepEqual(ready(), [other]);
 } finally { rmSync(cwd, { recursive: true, force: true }); }

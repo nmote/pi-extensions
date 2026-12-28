@@ -1,7 +1,7 @@
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { repoLabel } from "./repo.ts";
 import { descriptionKey, nonCode, workerId } from "./task.ts";
-import { pending, respond } from "./threads.ts";
+import { acceptedAt, pending, respond } from "./threads.ts";
 import {
 	BACKLOG_STATUSES,
 	type BacklogItem,
@@ -317,6 +317,14 @@ function readItem(snapshot: StoreSnapshot, stored: StoredItem): string {
 	}
 	const wait = item.bakery?.wait;
 	if (wait) lines.push(`suspended until ${wait.until}: ${wait.reason}`);
+	const landing = item.bakery?.landing;
+	if (landing) lines.push(`pending ${landing.checkpoint ? "checkpoint" : "finish"}: ${landing.commit} → ${landing.target}`);
+	for (const point of item.bakery?.checkpoints ?? []) {
+		const accepted = acceptedAt(snapshot, item.id, point);
+		lines.push(`checkpoint ${point.at} · ${point.repo} ${point.branch} ${point.commit} → ${point.recipient}${accepted ? ` accepted at ${accepted}` : " published"}`,
+			point.summary, `validation: ${point.validation}`, `integration: ${point.integration}`);
+	}
+	for (const r of item.bakery?.integrations ?? []) lines.push(`integrated ${r.child} ${r.commit} into ${r.into}`);
 	for (const delivery of item.bakery?.deliveries ?? []) {
 		lines.push(`delivery ${delivery.at} · ${[delivery.repo, delivery.branch, delivery.commit].filter(Boolean).join(" ")}`,
 			delivery.summary, `validation: ${delivery.validation}`);

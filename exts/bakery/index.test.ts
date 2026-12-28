@@ -24,8 +24,9 @@ function worker(mode: "task" | "answer") {
 	const tools = new Map<string, any>();
 	const notices: string[] = [];
 	let busy = false;
+	let messageEnd: (event: object) => Promise<void>;
 	bakery({
-		on() {},
+		on(name: string, handler: typeof messageEnd) { if (name === "message_end") messageEnd = handler; },
 		events: { on(_name: string, probe: (fn: () => boolean) => void) { probe(() => busy); } },
 		registerTool(tool: { name: string }) { tools.set(tool.name, tool); },
 	} as unknown as ExtensionAPI);
@@ -34,7 +35,11 @@ function worker(mode: "task" | "answer") {
 		ui: { notify(text: string) { notices.push(JSON.parse(text.slice("bakery:".length)).type); } },
 	};
 	return { notices, tools, setBusy(value: boolean) { busy = value; },
-		call: (name: string, params: object) => tools.get(name).execute("call", params, undefined, undefined, ctx) };
+		async call(name: string, params: object, interrupt = false) {
+			const result = await tools.get(name).execute("call", params, undefined, undefined, ctx);
+			if (!interrupt && mode === "task") await messageEnd({ message: { role: "toolResult", toolName: name, content: result.content } });
+			return result;
+		} };
 }
 
 try {
@@ -66,6 +71,36 @@ try {
 	await assert.rejects(task.call("finish", { ...input, validation: " " }), /evidence/);
 	await store.commit(new Map([[child, formatItem({ ...item, id: child, parent: id, bakery: undefined })]]), []);
 	await assert.rejects(deliver(), /Unfinished child/);
+	const first = git("rev-parse", "HEAD");
+	assert.equal((await task.call("checkpoint", input)).terminate, false);
+	await worker("task").call("checkpoint", input);
+	assert.equal((await read()).bakery?.checkpoints?.length, 1);
+	git("switch", "-qc", "child", base);
+	const integrate = async (text: string, previous?: string) => {
+		await writeFile(join(cwd, "part"), text);
+		git("add", "part");
+		git("commit", "-qm", text);
+		const commit = git("rev-parse", "HEAD");
+		await mutateTask(store, child, item => {
+			((item.bakery ??= {}).checkpoints ??= []).push({ ...input, commit, repo: cwd, branch: "child", recipient: id, at: "1" });
+		});
+		git("switch", "-q", "feature");
+		git("cherry-pick", previous ? `${previous}..${commit}` : commit);
+		const lost = await worker("task").call("checkpoint", input, true);
+		assert.match(lost.content[0].text, /Not delivered/);
+		assert.deepEqual((await task.call("checkpoint", input)).content, lost.content);
+		await assert.rejects(task.call("checkpoint", { ...input, integrated: [base] }), /Unknown child handoff/);
+		await task.call("checkpoint", { ...input, integrated: [commit] });
+		return { child, commit, into: git("rev-parse", "HEAD") };
+	};
+	const one = await integrate("one");
+	git("switch", "-qc", "upstream", base);
+	git("commit", "--allow-empty", "-qm", "Upstream");
+	git("rebase", "upstream", "feature");
+	assert.equal(git("rev-parse", `refs/bakery/handoffs/${first}`), first);
+	git("switch", "-q", "child");
+	const two = await integrate("two", one.commit);
+	assert.deepEqual((await read()).bakery?.integrations, [one, two]);
 	await mutateTask(store, id, item => { item.dependsOn = [child]; });
 	await assert.rejects(deliver(), /Depends on/);
 	await mutateTask(store, child, item => { item.status = "done"; });
@@ -118,6 +153,7 @@ try {
 	const investigation = worker("task");
 	await assert.rejects(investigation.call("finish", input), /external description/);
 	await mutateTask(store, id, item => { item.bakery!.reviewed = descriptionKey(item); });
+	await assert.rejects(investigation.call("checkpoint", input), /code task/);
 	await investigation.call("finish", input);
 	assert.equal((await read()).bakery?.deliveries?.[0].commit, undefined);
 } finally {

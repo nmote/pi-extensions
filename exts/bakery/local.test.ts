@@ -7,7 +7,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { workspace } from "../../bakery/workspace.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../backlog/store.ts";
 import { descriptionKey, mutateTask } from "../backlog/task.ts";
-import { finish } from "./delivery.ts";
+import { deliver as publish } from "./delivery.ts";
 import bakery from "./index.ts";
 import { withRepoLock } from "./local.ts";
 
@@ -39,11 +39,17 @@ try {
 	const open = async () => workspace(store, await read(), new AbortController().signal);
 	const { cwd } = await open();
 	const evidence = { summary: "resolved", validation: "tested", integration: "local" };
-	const deliver = (prepared?: string) => mutateTask(store, id, (task, snapshot) => finish(task, snapshot, cwd, evidence, "main", prepared));
-	change(cwd, "task");
+	const childCommit = change(cwd, "task");
+	const child = { ...item, id: "ffffff", parent: id, status: "done" as const, bakery: {
+		checkpoints: [{ ...evidence, repo, at: "1", branch: "child", commit: childCommit, recipient: id }],
+	} };
+	await store.commit(new Map([[child.id, formatItem(child)]]), []);
+	const deliver = (prepared?: string, integrated?: string[]) => mutateTask(store, id, (task, snapshot) =>
+		publish(task, snapshot, cwd, { ...evidence, integrated }, "checkpoint", "main", prepared));
 	const advanced = change(repo, "upstream");
 	const replay = await deliver();
-	await assert.rejects(replay!.rebase!(), /rebase/);
+	assert.ok(replay && "rebase" in replay);
+	await assert.rejects(replay.rebase!(), /rebase/);
 	assert.equal((await open()).cwd, cwd, "resume the interrupted rebase in its original worktree");
 	writeFileSync(join(cwd, "file"), "both");
 	git(cwd, "add", "file");
@@ -68,7 +74,10 @@ try {
 		return (validation: string) => tool.execute("call", { ...evidence, validation }, AbortSignal.timeout(15_000), undefined, ctx);
 	}
 	const competitor = await worker("cccccc", repo);
-	const prepared = (await deliver())!.prepare;
+	await assert.rejects(deliver(), /Confirm which rebased child/);
+	const intent = await deliver(undefined, [childCommit]);
+	assert.ok(intent && "prepare" in intent);
+	const prepared = intent.prepare;
 	await assert.rejects(competitor("tested"), /interrupted landing of aaaaaa/);
 	mkdirSync(join(repo, ".git/hooks"), { recursive: true });
 	const hook = join(repo, ".git/hooks/reference-transaction");
@@ -86,11 +95,24 @@ try {
 	// Recover a crash between updating the index and committing the ref transaction.
 	git(repo, "read-tree", "-u", "-m", advanced, commit);
 	const pending = await store.load();
-	await finish(pending.items.get(id)!.item, pending, cwd, evidence, "main", prepared);
+	await publish(pending.items.get(id)!.item, pending, cwd, evidence, "checkpoint", "main", prepared);
 	assert.equal(git(repo, "rev-parse", "HEAD"), commit);
 	// Lose the backlog write after fast-forward, then advance the target independently.
 	const later = change(repo, "later");
-	await deliver();
+	const resume = (action: "checkpoint" | "finish") => mutateTask(store, id, (task, snapshot) =>
+		publish(task, snapshot, cwd, { ...evidence, validation: "retry" }, action, "main"));
+	await assert.rejects(resume("finish"), /interrupted checkpoint/);
+	await resume("checkpoint");
+	await resume("checkpoint");
+	const recovered = await read();
+	assert.equal(recovered.status, "in_progress");
+	assert.equal(recovered.bakery?.checkpoints?.length, 1);
+	assert.equal(recovered.bakery?.checkpoints?.[0].validation, "tested");
+	assert.equal(recovered.bakery?.checkpoints?.[0].accepted, commit);
+	assert.equal(recovered.bakery?.deliveries, undefined);
+	assert.deepEqual(recovered.bakery?.integrations, [{ child: child.id, commit: childCommit, into: commit }]);
+	assert.equal(recovered.bakery?.rebaseHandoffs, undefined);
+	await resume("finish");
 	assert.equal(git(repo, "rev-parse", "HEAD"), later);
 	const done = await read();
 	assert.equal(done.status, "done");

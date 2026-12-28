@@ -1,5 +1,5 @@
 import type { BacklogItem } from "../exts/backlog/store.ts";
-import type { Pending } from "../exts/backlog/threads.ts";
+import { acceptedAt, type Pending } from "../exts/backlog/threads.ts";
 import type { Activity, Run, View } from "./model.ts";
 
 export interface Row {
@@ -32,6 +32,11 @@ function taskDetail(view: View, item: BacklogItem): string[] {
 		lines.push("", `Delivered ${d.at} · ${d.repo}`, [d.branch, d.commit].filter(Boolean).join(" "), d.summary,
 			`Validation: ${d.validation}`, d.integration ?? "");
 		if (d.cleanup) lines.push(`Cleanup: ${d.cleanup}`);
+	}
+	for (const point of [...(item.bakery?.checkpoints ?? [])].reverse()) {
+		const accepted = acceptedAt(view.snapshot, item.id, point);
+		lines.push("", `Checkpoint ${point.at} → ${point.recipient}`, point.commit, accepted ? `Accepted at ${accepted}` : "Published",
+			point.summary, `Validation: ${point.validation}`, point.integration);
 	}
 	return [...lines, "", item.body];
 }

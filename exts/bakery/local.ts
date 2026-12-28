@@ -118,19 +118,26 @@ async function fastForward(root: string, intent: NonNullable<Landing>) {
 	if (!prepared) throw new Error("Git did not prepare the fast-forward");
 }
 
+export function landedCheckpoint(item: BacklogItem, target: string) {
+	const last = item.bakery?.checkpoints?.at(-1);
+	if (last?.recipient === "local" && last.repo === item.repos[0] && last.branch === target && last.accepted === last.commit) return last.commit;
+}
+
 /** Persist the exact candidate before touching the primary checkout. A retry may find it already landed. */
-export async function land(item: BacklogItem, root: string, cwd: string, target: string, commit: string, prepared?: string) {
+export async function land(item: BacklogItem, root: string, cwd: string, target: string, commit: string,
+	intent: Pick<NonNullable<Landing>, "checkpoint" | "evidence">, prepared?: string) {
 	const git = checkout(root);
 	const data = item.bakery!;
-	if (data.landing && (data.landing.target !== target || data.landing.commit !== commit)) {
-		throw new Error(`Recover the interrupted landing of ${data.landing.commit} on ${data.landing.target} first`);
+	if (data.landing && (data.landing.target !== target || data.landing.commit !== commit || !!data.landing.checkpoint !== !!intent.checkpoint)) {
+		throw new Error(`Recover the interrupted ${data.landing.checkpoint ? "checkpoint" : "finish"} of ${data.landing.commit} on ${data.landing.target} first`);
 	}
 	const { tip } = cleanPrimary(root, target, commit, data.landing);
 	const ref = `refs/heads/${target}`;
-	git("merge-base", "--is-ancestor", data.base!, tip);
+	const last = landedCheckpoint(item, target);
+	git("merge-base", "--is-ancestor", last ?? data.base!, tip);
 	const common = git("merge-base", tip, commit);
 	if (common === commit) {
-		if (data.landing?.commit !== commit || data.landing.target !== target) throw new Error("No new task changes to land");
+		if (last !== commit && !data.landing) throw new Error("No new task changes to land");
 	} else if (common !== tip) {
 		// A clean primary advanced without the prepared candidate. Rebase invalidates it.
 		delete data.landing;
@@ -144,11 +151,11 @@ export async function land(item: BacklogItem, root: string, cwd: string, target:
 	} else if (!prepared) {
 		if (git("ls-tree", commit, "--", ".worktrees")) throw new Error("Refusing to land tracked .worktrees");
 		if (!git("diff", "--name-only", tip, commit)) throw new Error("No changes to land");
-		data.landing = { target, tip, commit };
+		data.landing = { target, tip, commit, ...intent };
 		return { prepare: tip };
 	} else {
 		if (prepared !== tip || data.landing?.commit !== commit || data.landing.tip !== tip || data.landing.target !== target ||
-			policy(root) !== "local") throw new Error("Landing candidate or authority changed; retry finish");
+			policy(root) !== "local") throw new Error("Landing candidate or authority changed; retry delivery");
 		await fastForward(root, data.landing);
 	}
 	cleanPrimary(root, target, commit, undefined);

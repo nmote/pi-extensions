@@ -95,6 +95,29 @@ try {
 	assert.deepEqual(takeUpdates(persisted, root), []);
 	assert.throws(() => suspend(persisted, root, "child_completed", "none"));
 
+	const progress = await reset(task(root), task(parent, root));
+	const supervisor = progress.items.get(root)!.item;
+	const producer = progress.items.get(parent)!.item;
+	const milestone = { ...delivery, integration: "Cherry-pick", recipient: root };
+	assert(suspend(progress, root, "child_completed", "Need progress"));
+	producer.bakery = { checkpoints: [{ ...milestone, recipient: "local" }] };
+	assert.equal(wakeReason(progress, root), undefined);
+	producer.bakery.checkpoints!.push(milestone);
+	assert.equal(wakeReason(progress, root), "child_completed");
+	assert.equal(suspend(progress, root, "child_completed", "Race"), false);
+	assert.match(takeUpdates(progress, root).join(), /checkpoint.*\n.*abc/);
+	assert(suspend(progress, root, "child_completed", "More progress"));
+	producer.bakery.checkpoints![1].accepted = "integrated";
+	assert.equal(wakeReason(progress, root), undefined);
+	producer.bakery.checkpoints!.push({ ...milestone, commit: "second" }, { ...milestone, commit: "third" });
+	producer.status = "done";
+	producer.bakery.deliveries = [{ ...delivery, commit: "final" }];
+	const finished = await reset(supervisor, producer);
+	const events = takeUpdates(finished, root);
+	assert.equal(events.length, 3);
+	assert.match(events.join(), /second.*third.*final/s);
+	assert.deepEqual(takeUpdates(finished, root), []);
+
 	const malformed = formatItem(first).replace(/^bakery: .*$/m, `bakery: ${JSON.stringify('{"sessions":["../elsewhere"]}')}`);
 	await store.commit(new Map([[parent, malformed]]), []);
 	const loaded = await store.load();

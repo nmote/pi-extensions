@@ -21,7 +21,9 @@ const fixture = {
 };
 
 async function run(count: number, liveCosts?: Set<number>) {
+	const initial = git(second, "rev-parse", "main");
 	const app = new Bakery(store, opts => {
+		if (opts.cwd.startsWith(second + "/")) assert.equal(git(second, "rev-parse", "main"), initial, "only the root can land");
 		// Force Git's shared metadata write to fail without changing sandbox policy.
 		if (opts.id === "cccccc") writeFileSync(join(git(opts.cwd, "rev-parse", "--absolute-git-dir"), "index.lock"), "", { flag: "wx" });
 		return launch(opts, fixture);
@@ -65,10 +67,10 @@ try {
 	config("settings.json", { defaultProvider: "bakery-fixture", defaultModel: "test", retry: { enabled: false } });
 	config("extensions/small-model.json", { provider: "bakery-fixture", model: "test" });
 	config("extensions/auto-approve.json", { imports: ["builtin:defaults"], deny: [{ tool: "bash", pattern: "^touch denied$" }], allow: [
-		{ tool: "bash", pattern: "^printf 'blue\\\\n' > bakery\\.txt && git add -- bakery\\.txt && git commit -m 'Add bakery color' -- bakery\\.txt$", allowShellOperators: true },
+		{ tool: "bash", pattern: "^printf '(blue|green)\\\\n' > bakery\\.txt && git add -- bakery\\.txt && git commit -m 'Add bakery color' -- bakery\\.txt$", allowShellOperators: true },
 		{ tool: "bash", pattern: "^git status --short$" },
 		{ tool: "bash", pattern: "^test -s bakery\\.txt$" },
-		{ tool: "bash", pattern: "^git merge --ff-only bakery-bbbbbb$" },
+		{ tool: "bash", pattern: "^git merge --ff-only [0-9a-f]{40}([0-9a-f]{24})?$" },
 	] });
 	const items = new Map<string, string>();
 	function add(id: string, body: string, fields: Partial<BacklogItem> = {}) {
@@ -77,20 +79,25 @@ try {
 	}
 	add("aaaaaa", "FIXTURE_WAIT");
 	add("cccccc", "FIXTURE_OK");
-	add("dddddd", "FIXTURE_CHILD", { repos: [second] });
-	add("bbbbbb", "FIXTURE_OK", { parent: "dddddd", repos: [second] });
+	const chain = ["nnnnnn", "bbbbbb", "dddddd"];
+	add("dddddd", "FIXTURE_PARENT", { repos: [second] });
+	add("bbbbbb", "FIXTURE_PARENT", { parent: "dddddd", repos: [second] });
+	add("nnnnnn", "FIXTURE_LEAF", { parent: "bbbbbb", repos: [second] });
 	add("eeeeee", "FIXTURE_DENY");
 	add("ffffff", "Unassigned", { assignedTo: undefined });
 	add("gggggg", "Dropped", { status: "dropped" });
 	add("hhhhhh", "Blocked", { dependsOn: ["gggggg"] });
 	add("jjjjjj", "Completed", { status: "done" });
 	await store.commit(items, []);
-	const runs = (await run(5)).sort((a, b) => a.started - b.started);
+	const runs = (await run(6)).sort((a, b) => a.started - b.started);
 	assert.ok(runs[1].started < runs[0].ended!, "default workers overlap");
 	config("bakery.json", { repositories, maxWorkers: 1 });
-	assert.deepEqual(runs.map(r => r.id).sort(), ["aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeeee"], JSON.stringify(runs));
-	assert.ok(runs.find(r => r.id === "bbbbbb")!.ended! <= runs.find(r => r.id === "dddddd")!.started);
+	assert.deepEqual(runs.map(r => r.id).sort(), ["aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeeee", "nnnnnn"], JSON.stringify(runs));
 	const byId = (id: string) => runs.find(run => run.id === id)!;
+	for (const [index, id] of chain.entries()) {
+		assert.equal(byId(id).outcome, "suspended");
+		if (index) assert.ok(byId(chain[index - 1]).ended! <= byId(id).started);
+	}
 	assert.equal(byId("aaaaaa").outcome, "suspended");
 	assert.equal(byId("aaaaaa").cost, 0.375);
 	assert.match(byId("cccccc").outcome!, /index\.lock/);
@@ -104,6 +111,35 @@ try {
 	assert.equal(waiting.wait?.until, "question_answered");
 	assert.equal(waiting.sessions?.length, 1);
 	assert.equal(byId("aaaaaa").session, waiting.sessions[0]);
+	const landed: string[] = [];
+	for (const [color, answer] of [["blue", "green"], ["green", "finalize"]]) {
+		const snapshot = await store.load();
+		const head = git(second, "rev-parse", "main");
+		assert.equal(git(second, "show", "main:bakery.txt"), color);
+		landed.push(head);
+		for (const id of chain) {
+			const item = snapshot.items.get(id)!.item;
+			const data = item.bakery!;
+			assert.equal(item.status, "in_progress");
+			assert.equal(data.deliveries, undefined);
+			assert.deepEqual(data.sessions, before.items.get(id)!.item.bakery!.sessions);
+			assert.equal(data.branch, `bakery-${id}`);
+			assert.equal(git(join(second, ".worktrees/backlog", id), "rev-parse", "HEAD"), head);
+			assert.deepEqual(data.checkpoints?.map(c => c.commit), landed);
+			const checkpoint = data.checkpoints!.at(-1)!;
+			assert.equal(checkpoint.recipient, item.parent ?? "local");
+			assert.equal(checkpoint.validation, "test -s bakery.txt");
+			if (item.parent) {
+				const parent = snapshot.items.get(item.parent)!.item;
+				assert.deepEqual(parent.bakery?.integrations, landed.map(commit => ({ child: id, commit, into: commit })));
+			} else assert.equal(checkpoint.accepted, head);
+		}
+		const thread = snapshot.items.get("nnnnnn")!.item.bakery!.threads!.at(-1)!;
+		await mutateTask(store, "nnnnnn", (_, state) => respond(state, "nnnnnn", thread.id, 1, "human", "answer", answer));
+		const next = await run(chain.length);
+		assert.deepEqual(next.map(r => r.id), chain, JSON.stringify(next));
+		assert.ok(next.every(r => r.outcome === (answer === "finalize" ? "finished" : "suspended")), JSON.stringify(next));
+	}
 	await mutateTask(store, "aaaaaa", (_, snapshot) => respond(snapshot, "aaaaaa", waiting.threads![0].id, 1, "human", "answer", "blue"));
 	const liveCosts = new Set<number>();
 	const resumed = await run(1, liveCosts);
@@ -112,18 +148,19 @@ try {
 	assert.equal(resumed[0].cost, 0.75);
 	const after = await store.load();
 	assert.deepEqual(after.items.get("aaaaaa")!.item.bakery!.sessions, waiting.sessions);
-	for (const id of ["aaaaaa", "bbbbbb", "dddddd"]) {
+	assert.equal(git(second, "rev-parse", "main"), landed.at(-1));
+	for (const id of ["aaaaaa", ...chain]) {
 		const item = after.items.get(id)!.item;
 		assert.equal(item.status, "done");
 		const result = item.bakery!.deliveries![0];
 		assert.equal(result.commit, git(item.repos[0], "rev-parse", "main"));
 		assert.match(result.cleanup!, /^removed worktree/);
 		assert.ok(!existsSync(join(item.repos[0], ".worktrees/backlog", id)));
-		assert.equal(git(item.repos[0], "branch", "--list", `bakery-${id}`), id === "bbbbbb" ? "bakery-bbbbbb" : "");
-		assert.equal(item.bakery!.deliveries![0].branch, id === "bbbbbb" ? "bakery-bbbbbb" : "main");
-		assert.equal(git(item.repos[0], "rev-list", "--count", "main"), "2");
+		assert.equal(git(item.repos[0], "branch", "--list", `bakery-${id}`), item.parent ? `bakery-${id}` : "");
+		assert.equal(result.branch, item.parent ? `bakery-${id}` : "main");
+		if (item.parent) assert.equal(git(second, "rev-parse", result.branch!), result.commit);
+		assert.equal(git(item.repos[0], "rev-list", "--count", "main"), id === "aaaaaa" ? "2" : "3");
 	}
-	assert.equal(git(second, "rev-parse", "main"), git(second, "rev-parse", "bakery-bbbbbb"));
 	for (const id of ["ffffff", "gggggg", "hhhhhh", "jjjjjj"]) assert.equal(formatItem(after.items.get(id)!.item), items.get(id));
 
 	items.clear();

@@ -19,13 +19,25 @@ const threadSchema = Type.Object({
 const bakerySchema = Type.Object({
 	sessions: Type.Optional(Type.Array(session)),
 	base: Type.Optional(ref), branch: Type.Optional(ref),
-	landing: Type.Optional(Type.Object({ target: ref, tip: ref, commit: ref }, strict)),
+	landing: Type.Optional(Type.Object({
+		target: ref, tip: ref, commit: ref, checkpoint: Type.Optional(Type.Boolean()),
+		evidence: Type.Optional(Type.Object({
+			summary: text, validation: text, integration: text, integrated: Type.Optional(Type.Array(ref)),
+		}, strict)),
+	}, strict)),
+	rebaseHandoffs: Type.Optional(Type.Array(ref)),
+	integrations: Type.Optional(Type.Array(Type.Object({ child: text, commit: ref, into: ref }, strict))),
 	reviewed: Type.Optional(text),
 	threads: Type.Optional(Type.Array(threadSchema)),
 	wait: Type.Optional(Type.Object({ until: waitKind, reason: text, ready: Type.Optional(Type.Boolean()) }, strict)),
 	seenAnswers: Type.Optional(Type.Array(Type.Object({ thread: text, version: count }, strict))),
 	seenChildren: Type.Optional(Type.Array(Type.Object({
 		id: text, status: Type.Enum(["done", "dropped"]), deliveries: count,
+	}, strict))),
+	seenCheckpoints: Type.Optional(Type.Array(Type.Object({ id: text, count }, strict))),
+	checkpoints: Type.Optional(Type.Array(Type.Object({
+		summary: text, validation: text, integration: text, repo: text, branch: ref, commit: ref, at: text,
+		recipient: Type.String({ pattern: "^(local|[0-9a-hjkmnp-tv-z]{6})$" }), accepted: Type.Optional(ref),
 	}, strict))),
 	deliveries: Type.Optional(Type.Array(Type.Object({
 		summary: text, validation: text, integration: Type.Optional(Type.String()), branch: Type.Optional(ref),
@@ -152,11 +164,21 @@ export function respond(
 	thread.messages.push({ author, action, text, at: new Date().toISOString() });
 }
 
+export function acceptedAt(snapshot: StoreSnapshot, child: string, point: NonNullable<BakeryData["checkpoints"]>[number]) {
+	return point.accepted ?? snapshot.items.get(point.recipient)?.item.bakery?.integrations?.find(r => r.child === child && r.commit === point.commit)?.into;
+}
+
+export function unseenCheckpoints(parent: BacklogItem, child: BacklogItem) {
+	const seen = parent.bakery?.seenCheckpoints?.find(entry => entry.id === child.id)?.count ?? 0;
+	return child.bakery?.checkpoints?.slice(seen).filter(checkpoint => checkpoint.recipient === parent.id) ?? [];
+}
+
 function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 	const answers: string[] = [];
 	const children: string[] = [];
 	const seenAnswers: BakeryData["seenAnswers"] = [];
 	const seenChildren: BakeryData["seenChildren"] = [];
+	const seenCheckpoints = new Map(item.bakery?.seenCheckpoints?.map(({ id, count }) => [id, count]));
 	let outstanding = false;
 	let unfinished = false;
 	for (const thread of item.bakery?.threads ?? []) {
@@ -174,6 +196,12 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 	for (const { item: child } of snapshot.items.values()) {
 		if (child.parent !== item.id) continue;
 		const { id, status } = child;
+		if (child.bakery?.checkpoints?.length) {
+			for (const checkpoint of unseenCheckpoints(item, child)) {
+				children.push(`Child ${id} checkpoint (not final): ${child.title}\n${JSON.stringify(checkpoint)}`);
+			}
+			seenCheckpoints.set(id, child.bakery.checkpoints.length);
+		}
 		if (status !== "done" && status !== "dropped") {
 			unfinished = true;
 			continue;
@@ -185,7 +213,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 		const result = status === "done" && child.bakery?.deliveries?.at(-1);
 		children.push(`Child ${id} ${status}: ${child.title}${result ? `\n${JSON.stringify(result)}` : ""}`);
 	}
-	return { answers, children, seenAnswers, seenChildren, outstanding, unfinished };
+	return { answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
 }
 
 export function suspend(snapshot: StoreSnapshot, id: string, until: WaitKind, reason: string): boolean {
@@ -230,5 +258,6 @@ export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {
 	if (data.wait && ready(data.wait.until, changes)) data.wait.ready = true;
 	data.seenAnswers = changes.seenAnswers;
 	data.seenChildren = changes.seenChildren;
+	if (changes.seenCheckpoints.size) data.seenCheckpoints = Array.from(changes.seenCheckpoints, ([id, count]) => ({ id, count }));
 	return [...changes.answers, ...changes.children];
 }
