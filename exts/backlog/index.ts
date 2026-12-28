@@ -149,7 +149,7 @@ export default function backlog(pi: ExtensionAPI): void {
 			const summary = statusSummary(await store.load(), currentRepo(operationContext(ctx)));
 			const id = associatedItem(ctx.sessionManager);
 			const label = [id && `#${id}`, summary].filter(Boolean).join("  ");
-			ctx.ui.setStatus(BACKLOG_STATUS_KEY, label ? ctx.ui.theme.fg("dim", label) : undefined);
+			ctx.ui.setStatus(BACKLOG_STATUS_KEY, label ? ctx.ui.theme.fg("dim", `[${label}]`) : undefined);
 		} catch {
 			ctx.ui.setStatus(BACKLOG_STATUS_KEY, ctx.ui.theme.fg("warning", "[backlog: unreadable]"));
 		}

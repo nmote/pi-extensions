@@ -64,7 +64,7 @@ try {
 	await handlers.get("session_start")!({}, ctx);
 	assert.equal(statuses.at(-1), undefined);
 	await tool.execute("add", { operations: [{ action: "add", title: "Test" }] }, undefined, undefined, ctx);
-	assert.deepEqual(statuses.at(-1), { color: "dim", text: "1 · 0" });
+	assert.deepEqual(statuses.at(-1), { color: "dim", text: "[1 · 0]" });
 	const graph = completions.get("backlog-graph")!;
 	const [item] = (await graph(""))!;
 	assert.equal(item.description, "Test");
@@ -72,13 +72,13 @@ try {
 	await command(item.value, ctx);
 	assert.match(notifications.at(-1)!.message, /\[open\] Test/);
 	await handlers.get("session_start")!({ reason: "resume" }, ctx);
-	assert.equal(statuses.at(-1)?.text, `#${item.value}  1 · 0`);
+	assert.equal(statuses.at(-1)?.text, `[#${item.value}  1 · 0]`);
 	await command("", ctx);
 	assert.ok(notifications.at(-1)?.message.includes(`▶ ${item.value} [open] Test`));
 	const pending = command(item.value, ctx);
 	await command("clear", ctx);
 	await pending;
-	assert.equal(statuses.at(-1)?.text, "1 · 0");
+	assert.equal(statuses.at(-1)?.text, "[1 · 0]");
 	assert.deepEqual((await graph(`${item.value} --svg --only --`))?.map(choice => choice.value), [`${item.value} --svg --only --depth`]);
 	assert.equal(await graph(`${item.value} --depth `), null);
 	rmSync(process.env.PI_BACKLOG_DIR, { recursive: true });
