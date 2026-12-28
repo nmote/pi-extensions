@@ -19,7 +19,7 @@ const threadSchema = Type.Object({
 const bakerySchema = Type.Object({
 	sessions: Type.Optional(Type.Array(session)),
 	base: Type.Optional(ref), branch: Type.Optional(ref),
-	edit: Type.Optional(Type.Object({ session, before: text, after: text }, strict)),
+	reviewed: Type.Optional(text),
 	threads: Type.Optional(Type.Array(threadSchema)),
 	wait: Type.Optional(Type.Object({ until: waitKind, reason: text, ready: Type.Optional(Type.Boolean()) }, strict)),
 	seenAnswers: Type.Optional(Type.Array(Type.Object({ thread: text, version: count }, strict))),
@@ -214,6 +214,11 @@ export function wakeReason(snapshot: StoreSnapshot, id: string): string | undefi
 	const item = snapshot.items.get(id)?.item;
 	const wait = item?.bakery?.wait;
 	if (item && wait && (wait.ready || ready(wait.until, observations(snapshot, item)))) return wait.until;
+}
+
+export function preview(snapshot: StoreSnapshot, id: string): string[] {
+	const { answers, children } = observations(snapshot, itemFor(snapshot, id));
+	return [...answers, ...children];
 }
 
 export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {

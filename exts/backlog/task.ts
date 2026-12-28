@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { preview, takeUpdates } from "./threads.ts";
 import { type BacklogItem, type BacklogStore, formatItem, isItemId, type StoreSnapshot, timestamp } from "./store.ts";
 
 export function workerId(): string | undefined {
@@ -14,6 +15,22 @@ export function nonCode(title: string): boolean {
 
 export function descriptionKey(item: BacklogItem): string {
 	return createHash("sha256").update(JSON.stringify([item.title, item.body])).digest("hex");
+}
+
+export function briefing(item: BacklogItem, snapshot: StoreSnapshot): string {
+	const messages = preview(snapshot, item.id);
+	if (item.bakery?.reviewed !== descriptionKey(item)) {
+		messages.unshift(`Current description of ${item.id}; reconcile any external edits:\n${item.title}\n${item.body}`.trimEnd());
+	}
+	return messages.join("\n");
+}
+
+/** Only acknowledge a briefing Pi actually included in the conversation. */
+export function acknowledge(item: BacklogItem, snapshot: StoreSnapshot, text: string) {
+	const expected = briefing(item, snapshot);
+	if (!expected || !text.trimEnd().endsWith(expected.trimEnd())) return;
+	(item.bakery ??= {}).reviewed = descriptionKey(item);
+	takeUpdates(snapshot, item.id);
 }
 
 /** Apply a single-item transition to the latest snapshot, never a caller's stale copy. */

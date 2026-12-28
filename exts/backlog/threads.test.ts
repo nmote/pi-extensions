@@ -88,7 +88,7 @@ try {
 	assert.equal(wakeReason(children, root), "child_completed");
 	first.status = "done";
 	const delivery = { summary: "result", validation: "tested", branch: "work", commit: "abc", repo: "/tmp/example", at: timestamp() };
-	first.bakery = { sessions: ["worker-1"], edit: { session: "worker-1", before: "a", after: "b" }, deliveries: [delivery] };
+	first.bakery = { sessions: ["worker-1"], reviewed: "b", deliveries: [delivery] };
 	const persisted = await reset(first, children.items.get(root)!.item);
 	assert.deepEqual(persisted.items.get(parent)!.item.bakery, first.bakery);
 	assert.match(takeUpdates(persisted, root).join(), /abc/);

@@ -6,7 +6,7 @@ import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../backlog/association.ts";
 import { expandHome } from "../backlog/repo.ts";
 import { backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
-import { mutateTask, workerId } from "../backlog/task.ts";
+import { acknowledge, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
 import { ask, pending, respond, suspend, takeUpdates } from "../backlog/threads.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { deliverySchema, finish } from "./delivery.ts";
@@ -109,6 +109,14 @@ export default function bakery(pi: ExtensionAPI) {
 		return;
 	}
 
+	pi.on("message_end", async ({ message }) => {
+		if (!ready || stopped || message.role !== "user") return;
+		const text = typeof message.content === "string" ? message.content :
+			message.content.map(part => part.type === "text" ? part.text : "").join("\n");
+		await mutateTask(store, id, (item, snapshot) => {
+			if (assigned(item) && !item.bakery?.wait && item.bakery?.sessions?.at(-1) === sessionId) acknowledge(item, snapshot, text);
+		});
+	});
 	pi.on("agent_settled", (event, ctx) => {
 		if (!stopped && !event.aborted && outstanding?.()) notify(ctx, "waiting");
 	});
@@ -158,6 +166,7 @@ export default function bakery(pi: ExtensionAPI) {
 			const updates = await mutateTask(store, id, (item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
+				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error("Reconcile the latest external description update before finishing");
 				const unseen = takeUpdates(snapshot, id);
 				if (unseen.length) return unseen;
 				finish(item, snapshot, ctx.cwd, input);

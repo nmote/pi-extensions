@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runBacklogOperations } from "../exts/backlog/operations.ts";
+import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
+import { acknowledge, briefing, mutateTask } from "../exts/backlog/task.ts";
+import { ask, respond, suspend } from "../exts/backlog/threads.ts";
+import { schedule } from "./model.ts";
+
+const cwd = mkdtempSync(join(tmpdir(), "bakery-monitor-"));
+const store = new BacklogStore(join(cwd, "backlog"));
+const id = "aaaaaa", child = "bbbbbb", other = "cccccc";
+const worker = "session";
+const held = new Map<string, string>();
+const next = async () => schedule(await store.load(), held).dispatch;
+try {
+	const item: BacklogItem = { id, title: "Parent", repos: [cwd], created: "1", updated: "1", body: "", assignedTo: "bakery",
+		status: "in_progress", bakery: { sessions: [worker] } };
+	await store.commit(new Map([
+		[id, formatItem(item)], [child, formatItem({ ...item, id: child, parent: id, created: "2", status: "open" })],
+		[other, formatItem({ ...item, id: other, created: "3", status: "open" })],
+	]), []);
+	assert.deepEqual(await next(), { id: child, mode: "task" });
+	const thread = await mutateTask(store, child, (target, snapshot) => {
+		const question = ask(target, "Which architecture?", "question");
+		suspend(snapshot, child, "question_answered", "Need decision");
+		return question.id;
+	});
+	await mutateTask(store, id, (parent, snapshot) => {
+		parent.dependsOn = [other];
+		suspend(snapshot, id, "child_completed", "Need branch");
+	});
+	assert.deepEqual(await next(), { id, mode: "answer" });
+	held.set(id, "failed");
+	assert.equal((await next())?.id, other);
+	held.clear();
+	await mutateTask(store, child, (_, snapshot) => respond(snapshot, child, thread, 1, id, "answer", "arm64"));
+	assert.equal((await next())?.id, child);
+	const queued = await mutateTask(store, child, briefing);
+	assert.match(queued, /arm64/);
+	await mutateTask(store, child, (item, snapshot) => acknowledge(item, snapshot, "stale prompt"));
+	assert.equal(await mutateTask(store, child, briefing), queued, "queued but interrupted answers replay on restart");
+	await mutateTask(store, child, (item, snapshot) => acknowledge(item, snapshot, queued));
+	assert.equal(await mutateTask(store, child, briefing), "");
+	await mutateTask(store, id, parent => { delete parent.dependsOn; delete parent.bakery!.wait; });
+	const edit = (title: string) => runBacklogOperations(store, [{ action: "update", id, title }], { cwd });
+	Object.assign(process.env, { BAKERY_ID: id, BAKERY_MODE: "task", BAKERY_SESSION: worker });
+	const pending = () => mutateTask(store, id, briefing);
+	const initial = await pending();
+	await mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, initial));
+	await edit("Progress");
+	assert.equal(await pending(), "");
+	delete process.env.BAKERY_ID;
+	await edit("Human input");
+	process.env.BAKERY_ID = id;
+	await edit("Progress");
+	const revised = await pending();
+	assert.match(revised, /external edits/);
+	await mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, revised));
+	await mutateTask(store, id, parent => { parent.guidance = "Policy only"; });
+	assert.equal(await pending(), "");
+} finally { rmSync(cwd, { recursive: true, force: true }); }

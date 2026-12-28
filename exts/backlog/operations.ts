@@ -52,6 +52,7 @@ export interface OperationContext {
 	cwd: string;
 	sessionId?: string;
 	interactive?: boolean;
+	beforeWrite?: (snapshot: StoreSnapshot) => void;
 	now?: Date;
 	home?: string;
 }
@@ -435,6 +436,7 @@ export async function runBacklogOperations(
 
 	const run = async (): Promise<string[]> => {
 		const snapshot = await store.load();
+		if (mutating) context.beforeWrite?.(snapshot);
 		const worker = workerId();
 		const writes = new Map<string, string>();
 		const deletes = new Set<string>();
@@ -453,15 +455,10 @@ export async function runBacklogOperations(
 		const save = (item: BacklogItem): string => {
 			const previous = snapshot.items.get(item.id)?.item;
 			if (previous && (item.title !== previous.title || item.body !== previous.body)) {
-				if (worker === item.id) {
-					const session = process.env.BAKERY_SESSION;
-					assert(session, "Missing Bakery session");
-					const edit = previous.bakery?.edit;
-					const key = descriptionKey(previous);
-					// Coalesce only uninterrupted edits between observations.
-					const before = edit?.session === session && edit.after === key ? edit.before : key;
-					(item.bakery ??= {}).edit = { session, before, after: descriptionKey(item) };
-				} else if (item.bakery) delete item.bakery.edit;
+				// A self-edit can extend a reviewed version but never mask intervening input.
+				if (worker === item.id && previous.bakery?.reviewed === descriptionKey(previous)) {
+					item.bakery!.reviewed = descriptionKey(item);
+				} else if (item.bakery) delete item.bakery.reviewed;
 			}
 			const content = formatItem(item);
 			const revision = revisionOf(content);

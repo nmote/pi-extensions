@@ -75,17 +75,16 @@ try {
 	await run({ ...update, status: "dropped" });
 	await assert.rejects(run({ ...update, id: other, dependsOn: [child] }), /dropped/);
 
-	const before = descriptionKey(await item(id));
+	await mutateTask(store, id, root => { root.bakery!.reviewed = descriptionKey(root); });
 	await run(append);
 	process.env[SUBAGENT_TOKEN_ENV] = "fixture";
 	await run({ ...update, id, title: "Worker edit" });
 	const edited = await item(id);
-	assert.deepEqual(edited.bakery?.edit, { session: "worker", before, after: descriptionKey(edited) });
+	assert.equal(edited.bakery?.reviewed, descriptionKey(edited));
 	await assert.rejects(run({ ...reply, version: 3 }), /Bakery/);
 	await mutateTask(store, id, root => { root.title = "External"; });
-	const external = descriptionKey(await item(id));
 	await run(append, append);
-	assert.equal((await item(id)).bakery?.edit?.before, external);
+	assert.equal((await item(id)).bakery?.reviewed, undefined);
 	process.env.BAKERY_MODE = "answer";
 	await run({ action: "read", id: outside });
 	await assert.rejects(run(append), /only list and read/);

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -9,8 +10,11 @@ import { repoLabel } from "../backlog/repo.ts";
 import { BacklogStore, backlogDir, isItemId } from "../backlog/store.ts";
 
 const run = promisify(execFile);
+export const provisioningSignal = new AsyncLocalStorage<AbortSignal>();
 async function git(cwd: string, ...args: string[]) {
-	const { stdout } = await run("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 });
+	const signal = provisioningSignal.getStore();
+	signal?.throwIfAborted();
+	const { stdout } = await run("git", args, { cwd, signal, maxBuffer: 64 * 1024 * 1024 });
 	return stdout.replace(/\n$/, "");
 }
 
