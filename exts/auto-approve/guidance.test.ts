@@ -226,7 +226,8 @@ try {
 	await worker.gate("cached");
 	const prompt = worker.prompts.at(-1)!;
 	check("child evaluators combine ancestor, local and session text without copying it into editable policy",
-		/\(ancestor\)[\s\S]*local policy[\s\S]*session only/.test(prompt) && !prompt.includes("untrusted plan") && (await associated.policy()).text === "session only");
+		prompt.includes("later guidance takes precedence") && /1\. .*\(ancestor\)[\s\S]*2\. local policy[\s\S]*3\. session only/.test(prompt) &&
+		![parent, item, "untrusted plan"].some(value => prompt.includes(value)) && (await associated.policy()).text === "session only");
 	associated.controls.evaluate = async text => {
 		if (text.includes("(ancestor)")) {
 			editor.controls.editor = async () => "";

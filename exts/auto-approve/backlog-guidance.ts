@@ -16,10 +16,11 @@ export async function effectiveGuidance(ctx: ExtensionContext, session: () => Ap
 	const sources = await loadGuidance(new BacklogStore(backlogDir()), id);
 	if (id !== associatedItem(ctx.sessionManager)) throw new Error("Backlog association changed; retry");
 	const current = session();
-	const parts = sources.filter(source => source.text).map(source => `Backlog #${source.id}:\n${source.text}`);
+	const parts = sources.map(source => source.text).filter(Boolean);
 	if (!parts.length) return current;
-	if (current.text) parts.push(`Session:\n${current.text}`);
-	return { text: `For backlog #${id}, from general to specific:\n${parts.join("\n\n")}`, revision: current.revision };
+	if (current.text) parts.push(current.text);
+	const list = parts.map((text, i) => `${i + 1}. ${text}`).join("\n\n");
+	return { text: `In case of conflict, later guidance takes precedence.\n${list}`, revision: current.revision };
 }
 
 function preview(sources: GuidanceSource[], session: string): string {
