@@ -10,6 +10,7 @@ import { activity, endSession, startSession } from "./app.ts";
 import { type App, type Run, schedule, type View } from "./model.ts";
 import { ensurePolicyFile, policy } from "./policy.ts";
 import { Dashboard } from "./ui.ts";
+import { tasks } from "./views.ts";
 
 const dir = await mkdtemp(join(tmpdir(), "bakery-ui-"));
 try {
@@ -28,6 +29,34 @@ try {
 	const view: View = { snapshot, errors, ...schedule(snapshot, errors), recent: [], stopping: false,
 		active: [{ id: root.id, session: "first", mode: "task", model: "test-model", started: Date.now() - 60000, tokens: 42,
 			activity: [] }] };
+	{
+		const items = new Map(snapshot.items);
+		function add(id: string, status: BacklogItem["status"], updated: string, parent?: string) {
+			items.set(id, { item: { ...root, id, status, updated, parent }, revision: "" });
+		}
+		const dates = Array.from({ length: 11 }, (_, i) => String(i + 10));
+		for (const date of dates) {
+			add(`done${date}`, "done", date);
+			add(`leaf${date}`, "done", date, root.id);
+		}
+		add("hidden", "done", "99", "done10");
+		add("active", "in_progress", "0", "hidden");
+		add("worker", "in_progress", "9");
+		add("drop01", "dropped", "0");
+		add("recent", "open", "5", "drop01");
+		add("drop02", "dropped", "0", root.id);
+		add("nested", "in_progress", "0", "drop02");
+		add("zzzzzz", "open", "5", root.id);
+		add("cccccc", "open", "5", root.id);
+		const rows = tasks({ ...view, snapshot: { ...snapshot, items } }, new Set([root.id]));
+		const newest = dates.reverse();
+		assert.deepEqual(rows.map(row => row.id), [
+			"active", "worker", "recent", root.id,
+			"nested", "cccccc", "zzzzzz", child.id, ...newest.map(date => `leaf${date}`),
+			...newest.slice(0, 10).map(date => `done${date}`),
+		]);
+		assert.equal(rows.find(row => row.id === "nested")?.parent, root.id);
+	}
 	let [run] = view.active;
 	function start(toolCallId: string, toolName: string) {
 		activity(run, { type: "tool_execution_start", toolCallId, toolName, args: { path: toolCallId } });

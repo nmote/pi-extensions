@@ -34,6 +34,14 @@ function taskDetail(view: View, item: BacklogItem): string[] {
 	return [...lines, "", item.body];
 }
 
+const taskRank = { in_progress: 0, open: 1, done: 2, dropped: 3 };
+
+function compareTasks(a: BacklogItem, b: BacklogItem) {
+	return taskRank[a.status] - taskRank[b.status]
+		|| (a.status === "in_progress" ? 0 : b.updated.localeCompare(a.updated))
+		|| a.id.localeCompare(b.id);
+}
+
 export function tasks(view: View, expanded: Set<string>): Row[] {
 	const { items } = view.snapshot;
 	const children = new Map<string, BacklogItem[]>();
@@ -52,21 +60,31 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 		}
 		if (!parent || seen.has(parent)) roots.push(item);
 	}
+	// Promote descendants through hidden parents, skipping entire chains of capped history.
+	function visible(group: BacklogItem[], activeOnly = false): BacklogItem[] {
+		return group.flatMap(item => item.status === "dropped" || (activeOnly && item.status === "done")
+			? visible(children.get(item.id) ?? [], activeOnly) : [item]);
+	}
+	const active: BacklogItem[] = [];
+	const done: BacklogItem[] = [];
+	for (const item of visible(roots)) (item.status === "done" ? done : active).push(item);
+	done.sort(compareTasks);
+	for (const hidden of done.splice(10)) active.push(...visible(children.get(hidden.id) ?? [], true));
 	const rows: Row[] = [];
 	const visited = new Set<string>();
-	function visit(item: BacklogItem, depth: number) {
+	function visit(item: BacklogItem, depth: number, parent?: string) {
 		const { id } = item;
 		if (visited.has(id)) return;
 		visited.add(id);
-		const branch = children.has(id);
+		const descendants = visible(children.get(id) ?? []);
+		const branch = descendants.length > 0;
 		const open = expanded.has(id);
 		const prefix = "  ".repeat(depth) + (branch ? open ? "▾" : "▸" : "·");
-		rows.push({ key: id, id, parent: depth ? item.parent : undefined, branch,
+		rows.push({ key: id, id, parent, branch,
 			label: `${prefix} #${id}  ${item.title}  ·  ${state(view, item)}`, detail: () => taskDetail(view, item) });
-		if (open) for (const child of children.get(id) ?? []) visit(child, depth + 1);
+		if (open) for (const child of descendants.sort(compareTasks)) visit(child, depth + 1, id);
 	}
-	const terminal = (item: BacklogItem) => Number(item.status === "done" || item.status === "dropped");
-	for (const root of roots.sort((a, b) => terminal(a) - terminal(b))) visit(root, 0);
+	for (const root of active.sort(compareTasks).concat(done)) visit(root, 0);
 	for (const [id, error] of view.snapshot.errors) {
 		rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [error] });
 	}
