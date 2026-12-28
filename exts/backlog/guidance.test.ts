@@ -42,24 +42,32 @@ try {
 	const forged = { action: "update", id: leaf, title: "new", guidance: "forged" };
 	await assert.rejects(run(forged), /does not accept guidance/);
 	await assert.rejects(run({ action: "delete", id: other }), /guidance/);
-	await assert.rejects(run({ action: "delete", id: leaf }), /guidance/);
-	await assert.rejects(run({ action: "update", id: middle, parent: other }), /guidance/);
-	await assert.rejects(run({ action: "update", id: leaf, parent: "" }), /guidance/);
+	await run({ action: "update", id: middle, parent: other });
+	assert.equal((await loadGuidance(store, leaf))[0].id, other);
+	await run({ action: "update", id: leaf, parent: "" });
+	assert.deepEqual(await loadGuidance(store, leaf), [{ id: leaf, text: "" }]);
 	const [added] = await run({ action: "add", parent: root, title: "child" });
 	const child = added.split(" ")[1];
 	assert.deepEqual(await loadGuidance(store, child), [original[0], { id: child, text: "" }]);
+	await run({ action: "delete", id: child });
 	await run({ action: "update", id: leaf, parent: root });
 	await assert.rejects(saveGuidance(store, original, "stale", signal), /changed/);
 	const before = await loadGuidance(store, leaf);
 	await saveGuidance(store, await loadGuidance(store, root), "changed", signal);
 	await assert.rejects(saveGuidance(store, before, "stale", signal), /changed/);
 
+	for (const status of ["open", "in_progress"] as const) {
+		await saveGuidance(store, await loadGuidance(store, leaf), `local ${status}`, signal);
+		await run({ action: "update", id: leaf, status: "done" }, { action: "update", id: leaf, status });
+		assert.deepEqual(await loadGuidance(store, leaf), [{ id: root, text: "changed" }, { id: leaf, text: "" }]);
+		assert.ok((await store.load()).items.get(leaf)!.item.body.includes(`Cleared local evaluator guidance:\n\nlocal ${status}`));
+	}
+
 	await assert.rejects(loadGuidance(store, "../outside"), /invalid/);
 	const malformed = item(root, undefined, "bad").replace('guidance: "bad"', "guidance: false");
 	for (const content of [item(root, leaf), item(root, "zzzzzz"), malformed]) {
 		await store.commit(new Map([[root, content]]), []);
 		await assert.rejects(loadGuidance(store, leaf));
-		await assert.rejects(run({ action: "delete", id: leaf }));
 	}
 } finally {
 	await rm(dir, { recursive: true, force: true });

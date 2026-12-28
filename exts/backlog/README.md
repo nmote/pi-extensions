@@ -29,7 +29,7 @@ Worktrees share their main repository's label. Local filesystem remotes (paths o
 
 Items live under `<agent-dir>/backlog` by default; `PI_BACKLOG_DIR` overrides it. `<agent-dir>` defaults to `~/.pi/agent`, or `PI_CODING_AGENT_DIR`.
 
-Only the human editor can change `guidance`. The tool rejects deletions and moves that change effective guidance. Keep the store private and outside agent-writable paths. Enable the [sandbox](../sandbox/README.md) for shell isolation; unsandboxed processes run with your file permissions. If `.lock` is overdue, remove it only after confirming all writers have stopped.
+Only the human editor can set `guidance`. Reparenting changes inherited guidance. Reopening a done item clears its local guidance and records it in the log. Items with local guidance cannot be deleted through the tool. Keep the store private and outside agent-writable paths. Enable the [sandbox](../sandbox/README.md) for shell isolation; unsandboxed processes run with your file permissions. If `.lock` is overdue, remove it only after confirming all writers have stopped.
 
 `--only` selects the item and its descendants, excluding ancestors and external dependencies. `--depth n` displays the first n hierarchy levels (a positive integer), starting at the connected component's top-level parents, or at the given item with `--only`. Depth 1 shows only those roots. Dependencies on hidden descendants attach to their nearest displayed ancestors; duplicate arrows and self-loops are omitted, but cycles between distinct items are retained. The 200-item limit applies after filtering.
 

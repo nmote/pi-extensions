@@ -365,24 +365,12 @@ export async function runBacklogOperations(
 			deletes.delete(item.id);
 			return revision;
 		};
-		const guidanceSources = (id: string | undefined, child?: string): string[] => {
+		const setParent = (item: BacklogItem, parent: string): void => {
 			const seen = new Set<string>();
-			const sources: string[] = [];
-			while (id) {
-				assert(id !== child, `parent of ${child} cannot be itself or one of its descendants`);
+			for (let id: string | undefined = parent; id; id = existing(id).item.parent) {
+				assert(id !== item.id, `parent of ${item.id} cannot be itself or one of its descendants`);
 				assert(!seen.has(id), `parent cycle involving backlog item ${id}`);
 				seen.add(id);
-				const { item } = existing(id);
-				if (item.guidance) sources.push(id);
-				id = item.parent;
-			}
-			return sources;
-		};
-		const setParent = (item: BacklogItem, parent: string): void => {
-			const sources = guidanceSources(parent, item.id);
-			// Changing this prefix also changes it for every descendant.
-			if (snapshot.items.has(item.id)) {
-				assert(sources.join() === guidanceSources(item.parent).join(), `cannot change inherited guidance for ${item.id}`);
 			}
 			if (parent) item.parent = parent;
 			else delete item.parent;
@@ -438,6 +426,10 @@ export async function runBacklogOperations(
 					if (operation.title !== undefined) item.title = (operation.title as string).trim();
 					if (operation.body !== undefined) item.body = (operation.body as string).trim();
 					if (operation.status !== undefined) item.status = operation.status as BacklogStatus;
+					if (stored.item.status === "done" && !isTerminal(item) && item.guidance) {
+						item.body = appendLog(item, `Reopened. Cleared local evaluator guidance:\n\n${item.guidance}`, now, context.sessionId, "update");
+						delete item.guidance;
+					}
 					if (operation.assignedTo === "") delete item.assignedTo;
 					else if (operation.assignedTo !== undefined) item.assignedTo = operation.assignedTo as string;
 					if (operation.repos !== undefined) item.repos = operation.repos as string[];
@@ -456,7 +448,7 @@ export async function runBacklogOperations(
 				}
 				case "delete": {
 					const id = operation.id as string;
-					assert(snapshot.items.has(id) || snapshot.errors.has(id), `backlog item not found: ${id}`);
+					const { item } = existing(id);
 					const children = childrenOf(snapshot, id).map((child) => child.id);
 					assert(!children.length, `backlog item ${id} has children (${children.join(", ")}); delete them or clear their parent first`);
 					const dependents = dependentsOf(snapshot, id).map((dependent) => dependent.id);
@@ -464,7 +456,7 @@ export async function runBacklogOperations(
 						!dependents.length,
 						`backlog item ${id} has dependents (${dependents.join(", ")}); delete them or remove ${id} from their dependsOn first`,
 					);
-					assert(!guidanceSources(id).length, `cannot delete backlog item ${id} with guidance`);
+					assert(!item.guidance, `cannot delete backlog item ${id} with local guidance`);
 					snapshot.items.delete(id);
 					writes.delete(id);
 					deletes.add(id);
