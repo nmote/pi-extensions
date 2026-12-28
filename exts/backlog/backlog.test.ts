@@ -321,6 +321,17 @@ async function main(): Promise<void> {
 				parseItem(fullPlan, readFileSync(advice.itemPath(fullPlan), "utf8")).status === "open",
 		);
 
+		const depth = new BacklogStore(join(root, "depth"));
+		const addLevel = async (parent?: string) => addedId((await runBacklogOperations(depth,
+			[{ action: "add", title: "Level", parent }], context))[0]);
+		const topLevel = await addLevel();
+		let leaf = topLevel;
+		for (let level = 2; level <= 5; level++) leaf = await addLevel(leaf);
+		const otherRoot = await addLevel();
+		check("five levels fit but a sixth cannot be added or introduced by moving a subtree",
+			await rejects(addLevel(leaf), /maximum backlog depth 5/) &&
+			await rejects(runBacklogOperations(depth, [{ action: "update", id: topLevel, parent: otherRoot }], context), /maximum backlog depth 5/));
+
 		const ancestors = new BacklogStore(join(root, "ancestors"));
 		for (const middleStatus of ["open", "in_progress", "done", "dropped"] as const) {
 			const top = addedId((await runBacklogOperations(ancestors, [{ action: "add", title: "Top" }], context))[0]);

@@ -20,6 +20,7 @@ import {
 	MAX_BATCH_SIZE,
 	MAX_BODY_BYTES,
 	MAX_DEPENDENCIES,
+	MAX_DEPTH,
 	MAX_TITLE_BYTES,
 	type OperationContext,
 	runBacklogOperations,
@@ -56,7 +57,7 @@ const operationSchema = Type.Object(
 		),
 		query: Type.Optional(Type.String({ description: "Case-insensitive title and body filter for list" })),
 		parent: Type.Optional(
-			Type.String({ description: 'Parent item ID for add or update ("" clears it on update), or a filter for list' }),
+			Type.String({ description: `Parent item ID for add or update ("" clears it on update), or a filter for list. Maximum depth ${MAX_DEPTH}, counting roots as 1.` }),
 		),
 		dependsOn: Type.Optional(
 			Type.Array(Type.String(), {

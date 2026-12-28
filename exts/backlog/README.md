@@ -17,6 +17,8 @@ The footer shows `#ID` across reloads, tree navigation and resumes. Association 
 
 - `backlog` — List, read, add, update, append to, or delete items in atomic batches of up to 20 operations. Supports repository/status/text filters, parent links, dependencies, and revision-checked updates. Legacy `approved` items read as `open`; status grants no permissions.
 
+Parent links allow five levels, counting roots as level one. Reparenting must fit the entire subtree within that limit.
+
 Use `assignedTo` on add/update or as an exact list filter. `""` means unassigned. New children inherit the parent's current assignee unless overridden. Reassignment and reparenting never propagate. Assignment grants no permissions and does not affect status.
 
 Setting a child to `in_progress` or `done` automatically moves every `open` ancestor to `in_progress` and logs the triggering descendant. Other ancestor statuses are preserved. This tracks progress without approving additional work. Parent completion remains manual; the tool prompts a Done-criteria check when all children are `done` or `dropped`.

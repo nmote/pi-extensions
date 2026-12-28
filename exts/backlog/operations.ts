@@ -20,6 +20,7 @@ export const MAX_TITLE_BYTES = 240;
 export const MAX_BODY_BYTES = 50_000;
 export const MAX_REPOS = 10;
 export const MAX_DEPENDENCIES = 20;
+export const MAX_DEPTH = 5;
 export const ALL_REPOS = "all";
 export const ACTIVE_STATUSES: readonly BacklogStatus[] = ["open", "in_progress"];
 const TERMINAL_STATUSES: readonly BacklogStatus[] = ["done", "dropped"];
@@ -371,6 +372,18 @@ export async function runBacklogOperations(
 				assert(id !== item.id, `parent of ${item.id} cannot be itself or one of its descendants`);
 				assert(!seen.has(id), `parent cycle involving backlog item ${id}`);
 				seen.add(id);
+			}
+			if (parent && parent !== item.parent) {
+				let level = new Set([item.id]);
+				for (let depth = seen.size + 1; level.size; depth++) {
+					assert(depth <= MAX_DEPTH, `parent ${parent} would exceed maximum backlog depth ${MAX_DEPTH} (root is 1)`);
+					if (!snapshot.items.has(item.id)) break;
+					const children = new Set<string>();
+					for (const { item: child } of snapshot.items.values()) {
+						if (child.parent && level.has(child.parent)) children.add(child.id);
+					}
+					level = children;
+				}
 			}
 			if (parent) item.parent = parent;
 			else delete item.parent;
