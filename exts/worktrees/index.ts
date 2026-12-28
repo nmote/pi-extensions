@@ -3,7 +3,7 @@ import { repoLabel } from "../backlog/repo.ts";
 import { backlogItems, itemChoices } from "../backlog/completions.ts";
 import { complete } from "../shared/completions.ts";
 import { cleanup } from "./cleanup.ts";
-import { checkedPath, dirty, provision, repository, type Repository } from "./git.ts";
+import { checkedPath, dirty, markActive, provision, repository, type Repository } from "./git.ts";
 import { startSession } from "./sessions.ts";
 
 const usage = "/wt [NAME | #ID] or /wt --clean";
@@ -40,7 +40,12 @@ async function command(args: string, ctx: ExtensionCommandContext) {
 
 export default function worktrees(pi: ExtensionAPI) {
 	let cwd: string;
-	pi.on("session_start", (_, ctx) => { cwd = ctx.cwd; });
+	let release: (() => Promise<void>) | undefined;
+	pi.on("session_start", async (_, ctx) => {
+		cwd = ctx.cwd;
+		if (cwd.includes("/.worktrees/")) release = await markActive(cwd);
+	});
+	pi.on("session_shutdown", async () => { await release?.(); });
 	pi.on("before_agent_start", (event, ctx) => {
 		if (/\/\.worktrees\/(named|backlog)\//.test(ctx.cwd)) {
 			event.systemPromptOptions.promptGuidelines.push("In this worktree, check HEAD before committing. If detached, create a task branch first.");

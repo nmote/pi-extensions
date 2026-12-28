@@ -29,7 +29,7 @@ const bakerySchema = Type.Object({
 	}, strict))),
 	deliveries: Type.Optional(Type.Array(Type.Object({
 		summary: text, validation: text, integration: Type.Optional(Type.String()), branch: Type.Optional(ref),
-		commit: Type.Optional(ref), repo: text, at: text,
+		commit: Type.Optional(ref), repo: text, at: text, cleanup: Type.Optional(text),
 	}, strict))),
 }, strict);
 

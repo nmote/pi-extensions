@@ -103,11 +103,15 @@ try {
 	for (const id of ["aaaaaa", "bbbbbb", "dddddd"]) {
 		const item = after.items.get(id)!.item;
 		assert.equal(item.status, "done");
-		assert.equal(item.bakery!.deliveries![0].commit, git(item.repos[0], "rev-parse", `bakery-${id}`));
+		const result = item.bakery!.deliveries![0];
+		assert.equal(result.commit, git(item.repos[0], "rev-parse", "main"));
+		assert.match(result.cleanup!, /^removed worktree/);
+		assert.ok(!existsSync(join(item.repos[0], ".worktrees/backlog", id)));
+		assert.equal(git(item.repos[0], "branch", "--list", `bakery-${id}`), id === "bbbbbb" ? "bakery-bbbbbb" : "");
 		assert.equal(item.bakery!.deliveries![0].branch, id === "bbbbbb" ? "bakery-bbbbbb" : "main");
 		assert.equal(git(item.repos[0], "rev-list", "--count", "main"), "2");
 	}
-	assert.equal(git(second, "rev-parse", "bakery-dddddd"), git(second, "rev-parse", "bakery-bbbbbb"));
+	assert.equal(git(second, "rev-parse", "main"), git(second, "rev-parse", "bakery-bbbbbb"));
 	for (const id of ["ffffff", "gggggg", "hhhhhh", "jjjjjj"]) assert.equal(formatItem(after.items.get(id)!.item), items.get(id));
 
 	items.clear();

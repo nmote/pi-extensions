@@ -321,6 +321,7 @@ function readItem(snapshot: StoreSnapshot, stored: StoredItem): string {
 		lines.push(`delivery ${delivery.at} · ${[delivery.repo, delivery.branch, delivery.commit].filter(Boolean).join(" ")}`,
 			delivery.summary, `validation: ${delivery.validation}`);
 		if (delivery.integration) lines.push(`integration: ${delivery.integration}`);
+		if (delivery.cleanup) lines.push(`cleanup: ${delivery.cleanup}`);
 	}
 	if (item.bakery?.threads?.length) {
 		const outstanding = pending(snapshot).filter(entry => entry.origin === item.id);

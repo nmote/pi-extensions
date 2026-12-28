@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, readdir, readFile, realpath, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, realpath, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { realPathOf } from "../auto-approve/realpath.ts";
@@ -119,7 +119,7 @@ export async function provision(repo: Repository, name: string, startRef?: strin
 		if (existing.managed?.name !== name || (await ownership(repo.root, path))?.token !== existing.managed.token) {
 			throw new Error(`Not a managed worktree: ${path}`);
 		}
-		return destination;
+		return { ...destination, managed: existing.managed };
 	}
 	const base = startRef ?? (backlog ? await baseBranch(repo.root) : "HEAD");
 	if (await git(repo.root, "ls-files", "--", ".worktrees")) throw new Error(".worktrees contains tracked files");
@@ -135,8 +135,9 @@ export async function provision(repo: Repository, name: string, startRef?: strin
 		throw error;
 	}
 	const admin = await git(path, "rev-parse", "--absolute-git-dir");
-	await writeFile(join(admin, marker), `${name}\n${randomUUID()}`, { flag: "wx" });
-	return destination;
+	const token = `${name}\n${randomUUID()}`;
+	await writeFile(join(admin, marker), token, { flag: "wx" });
+	return { ...destination, managed: { name, token } };
 }
 
 export async function checkedPath(repo: Repository, tree: Worktree) {
@@ -152,7 +153,34 @@ export async function dirty(path: string) {
 	return !!await git(path, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none");
 }
 
-export async function safety(repo: Repository, tree: Worktree, protectedPaths: string[]) {
+// Expiry can leave a commit only on the old side of a reflog entry.
+export async function reflog(cwd: string, ref: string) {
+	const file = await git(cwd, "rev-parse", "--path-format=absolute", "--git-path", `logs/${ref}`);
+	const log = await readFile(file, "utf8");
+	return log.trimEnd().split("\n").map(line => {
+		const match = /^([a-f0-9]{40}|[a-f0-9]{64}) ([a-f0-9]{40}|[a-f0-9]{64}) [^\t]+(?:\t(.*))?$/.exec(line);
+		if (!match) throw new Error("Cannot verify reflog");
+		return { old: match[1], head: match[2], action: match[3] ?? "" };
+	});
+}
+
+// Switching Pi sessions changes the logical checkout, not the process cwd.
+export async function markActive(cwd: string) {
+	const repo = await repository(cwd);
+	if (!repo.trees.find(t => t.path === repo.current)?.managed) return;
+	const file = join(await git(cwd, "rev-parse", "--absolute-git-dir"), `pi-active-${process.pid}-${randomUUID()}`);
+	await writeFile(file, "", { flag: "wx" });
+	return () => unlink(file);
+}
+
+function active(file: string) {
+	const match = /^pi-active-(\d+)-/.exec(file);
+	if (!match) return false;
+	try { process.kill(Number(match[1]), 0); return true; }
+	catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+export async function safety(repo: Repository, tree: Worktree, protectedPaths: string[], superseded?: ReadonlySet<string>) {
 	const path = tree.path;
 	if (!tree.managed || path === repo.root) return { blocked: "not managed" };
 	if (path === repo.current || process.cwd() === path || process.cwd().startsWith(path + sep)) return { blocked: "in use by Pi" };
@@ -167,8 +195,10 @@ export async function safety(repo: Repository, tree: Worktree, protectedPaths: s
 		if (await dirty(path)) return { blocked: "uncommitted changes" };
 		if (/(?:^|\0)[a-zS] /.test(await git(path, "ls-files", "-vz"))) return { blocked: "unchecked files" };
 		const admin = await git(path, "rev-parse", "--absolute-git-dir");
-		const operations = ["rebase-apply", "rebase-merge", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "sequencer"];
-		if ((await readdir(admin)).some(file => operations.includes(file))) return { blocked: "Git operation in progress" };
+		const operations = ["rebase-apply", "rebase-merge", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "sequencer", "index.lock", "HEAD.lock"];
+		const files = await readdir(admin);
+		if (files.some(active)) return { blocked: "in use by Pi" };
+		if (files.some(file => operations.includes(file))) return { blocked: "Git operation in progress" };
 		// Even without --directory, Git collapses nested repositories to a trailing slash.
 		if ((await git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")).includes("/\0")) {
 			return { blocked: "contains an ignored repository" };
@@ -176,20 +206,26 @@ export async function safety(repo: Repository, tree: Worktree, protectedPaths: s
 		const base = await baseBranch(repo.root).catch(() => undefined);
 		const merged = base && !await git(path, "rev-list", "-1", `${base}..HEAD`);
 		// Removal also drops the linked checkout's HEAD reflog, not just its current tip.
-		const heads = (await git(path, "reflog", "show", "--format=%H", "HEAD")).split("\n").filter(Boolean);
-		const orphan = await git(path, "rev-list", "-1", "HEAD", ...new Set(heads), "--not", "--branches");
+		if (superseded && await git(path, "for-each-ref", "--format=%(refname)", "refs/worktree/", "refs/rewritten/", "refs/bisect/")) {
+			return { blocked: "worktree-specific refs" };
+		}
+		const heads = superseded
+			? (await reflog(path, "HEAD")).flatMap(e => [e.old, e.head]).filter(hash => !/^0+$/.test(hash))
+			: (await git(path, "reflog", "show", "--format=%H", "HEAD")).split("\n").filter(Boolean);
+		const orphan = (await git(path, "--no-replace-objects", "rev-list", ...(superseded?.size ? [] : ["-1"]), "HEAD", ...new Set(heads), "--not", "--branches"))
+			.split("\n").find(hash => hash && !superseded?.has(hash));
 		if (orphan) return { blocked: `no local branch contains commit ${orphan.slice(0, 8)}` };
 		return { status: merged ? "merged" : tree.branch ? "branch preserved" : "detached, commits preserved" };
 	} catch { return { blocked: "cannot verify safety" }; }
 }
 
-export async function remove(cwd: string, selected: Worktree, protectedPaths: string[]) {
+export async function remove(cwd: string, selected: Worktree, protectedPaths: string[], superseded?: ReadonlySet<string>) {
 	const repo = await repository(cwd);
 	const tree = repo.trees.find(t => t.path === selected.path);
 	if (!tree?.managed || tree.managed.token !== selected.managed?.token || tree.head !== selected.head || tree.branch !== selected.branch) {
 		throw new Error(`Worktree changed: ${selected.path}`);
 	}
-	const { blocked } = await safety(repo, tree, protectedPaths);
+	const { blocked } = await safety(repo, tree, protectedPaths, superseded);
 	if (blocked) throw new Error(`${tree.path}: ${blocked}`);
 	if ((await ownership(repo.root, tree.path))?.token !== tree.managed.token ||
 		await git(tree.path, "branch", "--show-current") !== (tree.branch ?? "") || await git(tree.path, "rev-parse", "HEAD") !== tree.head) {

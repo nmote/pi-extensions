@@ -7,7 +7,7 @@ import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expandHome } from "../exts/backlog/repo.ts";
 import { type BacklogItem, backlogDir, type BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
-import { dirty, provision, provisioningSignal, repository } from "../exts/worktrees/git.ts";
+import { dirty, provision, provisioningSignal, reflog, repository } from "../exts/worktrees/git.ts";
 import { assigned } from "./model.ts";
 import { defaultBranch } from "./policy.ts";
 
@@ -29,7 +29,7 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 	const local = `refs/heads/${target}`;
 	const remote = `refs/remotes/origin/${target}`;
 	const refs = (await run("git", ["for-each-ref", "--format=%(refname)", local, remote], { cwd: repo, signal })).stdout.split("\n");
-	const { cwd } = await provision(info, `#${item.id}`, refs.includes(local) ? local : remote);
+	const { cwd, managed } = await provision(info, `#${item.id}`, refs.includes(local) ? local : remote);
 	const git = async (...args: string[]) => (await run("git", args, { cwd, signal })).stdout.trim();
 	const branch = `bakery-${item.id}`;
 	const current = await git("branch", "--show-current");
@@ -47,7 +47,7 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 			Object.assign(latest.bakery ??= {}, { branch, base: head });
 		});
 	} else if (state.branch !== branch || !state.base) throw new Error(`Unexpected recorded branch for ${item.id}`);
-	if (!current && !exists && !state?.sessions?.length && (!state?.base || state.base === head)) {
+	if (!current && !exists && (!state?.branch || !state.sessions?.length) && (!state?.base || state.base === head)) {
 		await git("switch", "--no-track", "-c", branch);
 	} else if (!current && exists && state?.branch && info.trees.some(tree => tree.path === cwd)) {
 		// Git detaches HEAD while replaying the task branch, including at conflicts.
@@ -61,5 +61,6 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 	const previous = state?.sessions?.at(-1);
 	const dir = join(getAgentDir(), "bakery", "sessions");
 	const session = previous && SessionManager.findById(cwd, previous, dir) ? previous : randomUUID();
-	return { repo, cwd, session, branch, target, base: state?.base ?? head };
+	const history = await reflog(cwd, `refs/heads/${branch}`).catch(() => undefined);
+	return { repo, cwd, managed, history, session, branch, target, base: state?.base ?? head };
 }

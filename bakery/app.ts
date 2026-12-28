@@ -4,6 +4,7 @@ import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts"
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
 import { pending, wakeReason } from "../exts/backlog/threads.ts";
 import { type App, assigned, deliveryMode, dependencyBlock, type Dispatch, type Run, schedule, type View } from "./model.ts";
+import { cleanup } from "./cleanup.ts";
 import { assignment } from "./prompt.ts";
 import { assertNoSurvivors, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
@@ -171,7 +172,11 @@ export class Bakery implements App {
 				}
 			}
 			run.outcome = await worker.done;
-			if (signal.aborted || run.outcome === "interrupted") throw new Error("Interrupted; retry when ready");
+			if (run.outcome === "finished") {
+				if (mode === "task" && delivery !== "findings") {
+					await cleanup(this.store, stored.item, ws, delivery).catch(error => this.notice(`Cleanup: ${error}`));
+				}
+			} else if (signal.aborted || run.outcome === "interrupted") throw new Error("Interrupted; retry when ready");
 		} catch (error) {
 			await this.worker?.interrupt().catch(e => { if (e !== error) this.notice(e); });
 			run.outcome = String(error);

@@ -29,6 +29,7 @@ function taskDetail(view: View, item: BacklogItem): string[] {
 	for (const d of [...(item.bakery?.deliveries ?? [])].reverse()) {
 		lines.push("", `Delivered ${d.at} · ${d.repo}`, [d.branch, d.commit].filter(Boolean).join(" "), d.summary,
 			`Validation: ${d.validation}`, d.integration ?? "");
+		if (d.cleanup) lines.push(`Cleanup: ${d.cleanup}`);
 	}
 	return [...lines, "", item.body];
 }

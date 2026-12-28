@@ -16,7 +16,9 @@ Missing or invalid policy blocks pickup, including children. Bakery resolves `or
 - **Inbox:** `a` answer; `e` edit evaluator guidance. `Ctrl-S` saves, Escape cancels. Guidance requests require a human reply here. Editing policy and replying are separate; neither grants filesystem access.
 - **Workers:** `x` interrupt, `r` retry after inspecting the error and workspace. Interruptions and failures hold the task until retry or restart. `q` then `y` shuts down; `n` or Escape cancels.
 
-Review `.worktrees/backlog/ID`, branch `bakery-ID`, and delivery evidence in `backlog read`. Parents integrate child branches. An item without a Bakery-assigned parent is an execution root. For code roots, `local` authorizes rebase and fast-forward of the clean primary checkout on its default branch. Keep the checkout idle during delivery. `pr` roots are blocked pending draft PR support. Bakery never pushes or cleans up.
+Review `.worktrees/backlog/ID`, branch `bakery-ID`, and delivery evidence in `backlog read`. Parents integrate child branches. An item without a Bakery-assigned parent is an execution root. For code roots, `local` authorizes rebase and fast-forward of the clean primary checkout on its default branch. Keep the checkout idle during delivery. `pr` roots are blocked pending draft PR support. Bakery never pushes.
+
+After a recorded code delivery and worker shutdown, Bakery tries once to remove the managed task checkout, including ignored files, even if opened through `/wt`. It keeps child and PR branches, and deletes a local task branch only when the target preserves the delivery. Sessions are kept. `backlog read` reports cleanup separately. Active, changed or unsafe checkouts stay in place; inspect them before manual cleanup. Keep the checkout idle or use `git worktree lock` to prevent removal: Git cannot exclude concurrent edits.
 
 Resuming reuses the workspace and, when present, the Pi transcript under `<agent-dir>/bakery/sessions`. If a worker group survives a crash, inspect it and stop it before restarting work. Check for stale backlog and Git locks before retrying. Leave an interrupted task rebase or staged fast-forward intact for recovery.
 
