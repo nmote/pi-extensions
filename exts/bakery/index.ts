@@ -11,6 +11,7 @@ import { acknowledge, descriptionKey, mutateTask, workerId } from "../backlog/ta
 import { ask, pending, respond, suspend, takeUpdates } from "../backlog/threads.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { deliverySchema, finish } from "./delivery.ts";
+import { withRepoLock } from "./local.ts";
 
 type Outcome = "suspended" | "finished" | "answered";
 function notify(ctx: ExtensionContext, type: Outcome | "failure" | "ready" | "waiting", reason?: string) {
@@ -164,8 +165,7 @@ export default function bakery(pi: ExtensionAPI) {
 		description: "Call alone to deliver validated work or non-code findings. Local roots rebase and fast-forward the primary checkout. Requires completed dependencies, terminal children and answered questions.",
 		parameters: deliverySchema,
 		async execute(_, input, signal, _update, ctx) {
-			const target = process.env.BAKERY_DELIVERY === "local" && root ? await defaultBranch(root, signal) : undefined;
-			const attempt = (prepared?: string) => mutateTask(store, id, async (item, snapshot) => {
+			const attempt = (target?: string, prepared?: string) => mutateTask(store, id, async (item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
 				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error("Reconcile the latest external description update before finishing");
@@ -173,8 +173,11 @@ export default function bakery(pi: ExtensionAPI) {
 				if (unseen.length) return { updates: unseen };
 				return finish(item, snapshot, ctx.cwd, input, target, prepared);
 			});
-			let next = await attempt();
-			if (next && "prepare" in next) next = await attempt(next.prepare);
+			const next = process.env.BAKERY_DELIVERY === "local" && root ? await withRepoLock(root, async () => {
+				const first = await attempt(await defaultBranch(root, signal));
+				if (!first || !("prepare" in first)) return first;
+				return attempt(await defaultBranch(root, signal), first.prepare);
+			}, signal) : await attempt();
 			if (!next) return complete(ctx, "finished");
 			if ("updates" in next) return result(`Not finished. Review:\n${next.updates.join("\n")}`);
 			if (!next.rebase) throw new Error("Target changed; retry finish");

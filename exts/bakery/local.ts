@@ -1,10 +1,36 @@
 import { execFile, execFileSync } from "node:child_process";
 import { closeSync, existsSync, lstatSync, openSync, unlinkSync } from "node:fs";
+import { mkdir, realpath, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { policy } from "../../bakery/policy.ts";
 import type { BacklogItem } from "../backlog/store.ts";
+
+// Workers run in separate processes. Always acquire this before the backlog lock;
+// never steal it from a stalled Git operation.
+export async function withRepoLock<T>(root: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+	const lock = join(await realpath(root), ".git", "bakery.lock");
+	const deadline = Date.now() + 60_000;
+	for (;;) {
+		signal?.throwIfAborted();
+		try {
+			await mkdir(lock);
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			if (Date.now() >= deadline) throw new Error(`Repository locked: ${lock}. Check for a surviving worker before removing it.`);
+			await delay(50, undefined, { signal });
+		}
+	}
+	try {
+		signal?.throwIfAborted();
+		return await fn();
+	} finally {
+		await rmdir(lock);
+	}
+}
 
 export function checkout(cwd: string) {
 	return (...args: string[]) => execFileSync("git", ["--no-optional-locks", ...args], {
@@ -96,6 +122,9 @@ async function fastForward(root: string, intent: NonNullable<Landing>) {
 export async function land(item: BacklogItem, root: string, cwd: string, target: string, commit: string, prepared?: string) {
 	const git = checkout(root);
 	const data = item.bakery!;
+	if (data.landing && (data.landing.target !== target || data.landing.commit !== commit)) {
+		throw new Error(`Recover the interrupted landing of ${data.landing.commit} on ${data.landing.target} first`);
+	}
 	const { tip } = cleanPrimary(root, target, commit, data.landing);
 	const ref = `refs/heads/${target}`;
 	git("merge-base", "--is-ancestor", data.base!, tip);
@@ -103,6 +132,8 @@ export async function land(item: BacklogItem, root: string, cwd: string, target:
 	if (common === commit) {
 		if (data.landing?.commit !== commit || data.landing.target !== target) throw new Error("No new task changes to land");
 	} else if (common !== tip) {
+		// A clean primary advanced without the prepared candidate. Rebase invalidates it.
+		delete data.landing;
 		return { rebase: async (signal?: AbortSignal) => {
 			const task = checkout(cwd);
 			if (task("symbolic-ref", "HEAD") !== `refs/heads/${data.branch}` || task("rev-parse", "HEAD") !== commit ||

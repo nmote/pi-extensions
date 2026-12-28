@@ -7,6 +7,7 @@ import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expandHome } from "../exts/backlog/repo.ts";
 import { type BacklogItem, backlogDir, type BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
+import { withRepoLock } from "../exts/bakery/local.ts";
 import { dirty, provision, provisioningSignal, reflog, repository } from "../exts/worktrees/git.ts";
 import { assigned } from "./model.ts";
 import { defaultBranch } from "./policy.ts";
@@ -23,13 +24,15 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 	if (item.repos.length !== 1 || !isAbsolute(expandHome(item.repos[0]))) throw new Error("Expected a single local repository");
 	if (store.dir !== backlogDir()) throw new Error("Worker backlog path mismatch");
 	const repo = await realpath(expandHome(item.repos[0]));
-	const info = await repository(repo);
-	if (info.root !== repo) throw new Error(`Expected primary checkout at ${repo}`);
 	const target = await defaultBranch(repo, signal);
 	const local = `refs/heads/${target}`;
 	const remote = `refs/remotes/origin/${target}`;
 	const refs = (await run("git", ["for-each-ref", "--format=%(refname)", local, remote], { cwd: repo, signal })).stdout.split("\n");
-	const { cwd, managed } = await provision(info, `#${item.id}`, refs.includes(local) ? local : remote);
+	const { info, cwd, managed } = await withRepoLock(repo, async () => {
+		const info = await repository(repo);
+		if (info.root !== repo) throw new Error(`Expected primary checkout at ${repo}`);
+		return { info, ...await provision(info, `#${item.id}`, refs.includes(local) ? local : remote) };
+	}, signal);
 	const git = async (...args: string[]) => (await run("git", args, { cwd, signal })).stdout.trim();
 	const branch = `bakery-${item.id}`;
 	const current = await git("branch", "--show-current");

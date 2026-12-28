@@ -4,7 +4,7 @@ import { sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { BacklogItem, BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
-import { checkout } from "../exts/bakery/local.ts";
+import { checkout, withRepoLock } from "../exts/bakery/local.ts";
 import { provisioningSignal, reflog, remove } from "../exts/worktrees/git.ts";
 import type { deliveryMode } from "./model.ts";
 import type { workspace } from "./workspace.ts";
@@ -83,7 +83,7 @@ function reason(error: unknown, cwd: string) {
 }
 
 export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Workspace, mode: ReturnType<typeof deliveryMode>) {
-	await mutateTask(store, original.id, async item => {
+	await withRepoLock(ws.repo, () => mutateTask(store, original.id, async item => {
 		const data = item.bakery;
 		if (item.status !== "done" || data?.deliveries?.length !== (original.bakery?.deliveries?.length ?? 0) + 1) return;
 		const delivery = data.deliveries.at(-1)!;
@@ -114,5 +114,5 @@ export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Wo
 		} catch (error) {
 			delivery.cleanup = `${removed ? "removed worktree; kept branch" : "skipped"}: ${reason(error, ws.cwd)}`;
 		}
-	});
+	}));
 }

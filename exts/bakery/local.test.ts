@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { workspace } from "../../bakery/workspace.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../backlog/store.ts";
-import { mutateTask } from "../backlog/task.ts";
+import { descriptionKey, mutateTask } from "../backlog/task.ts";
 import { finish } from "./delivery.ts";
+import bakery from "./index.ts";
+import { withRepoLock } from "./local.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-land-")));
 const repo = join(home, "repo");
@@ -19,7 +22,8 @@ const change = (cwd: string, text: string) => {
 	git(cwd, "commit", "-qm", text);
 	return git(cwd, "rev-parse", "HEAD");
 };
-const configure = (delivery: string) => writeFileSync(join(home, "bakery.json"), JSON.stringify({ repositories: { [repo]: { delivery } } }));
+const other = join(home, "other");
+const configure = (delivery: string) => writeFileSync(join(home, "bakery.json"), JSON.stringify({ repositories: { [repo]: { delivery }, [other]: { delivery } } }));
 try {
 	Object.assign(process.env, { PI_CODING_AGENT_DIR: home, PI_BACKLOG_DIR: store.dir, BAKERY_DELIVERY: "local", BAKERY_TARGET: "main",
 		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Test", GIT_COMMITTER_NAME: "Test",
@@ -46,11 +50,30 @@ try {
 	git(cwd, "rebase", "--continue");
 	const commit = git(cwd, "rev-parse", "HEAD");
 	assert.equal(git(cwd, "rev-parse", "HEAD^"), advanced);
+	async function worker(id: string, root: string) {
+		const task = { ...item, id, repos: [root], parent: undefined };
+		await store.commit(new Map([[id, formatItem(task)]]), []);
+		const { cwd, session } = await workspace(store, task, new AbortController().signal);
+		await mutateTask(store, id, latest => {
+			latest.bakery!.sessions = [session];
+			latest.bakery!.reviewed = descriptionKey(latest);
+		});
+		writeFileSync(join(cwd, id), id);
+		git(cwd, "add", id);
+		git(cwd, "commit", "-qm", id);
+		Object.assign(process.env, { BAKERY_ID: id, BAKERY_SESSION: session, BAKERY_MODE: "task", BAKERY_ROOT: root });
+		let tool: any;
+		bakery({ on() {}, events: { on() {} }, registerTool(t: any) { if (t.name === "finish") tool = t; } } as unknown as ExtensionAPI);
+		const ctx = { cwd, hasPendingMessages: () => false, sessionManager: { getBranch: () => [] }, ui: { notify() {} } };
+		return (validation: string) => tool.execute("call", { ...evidence, validation }, AbortSignal.timeout(15_000), undefined, ctx);
+	}
+	const competitor = await worker("cccccc", repo);
 	const prepared = (await deliver())!.prepare;
+	await assert.rejects(competitor("tested"), /interrupted landing of aaaaaa/);
 	mkdirSync(join(repo, ".git/hooks"), { recursive: true });
 	const hook = join(repo, ".git/hooks/reference-transaction");
 	writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-	await assert.rejects(deliver(prepared), /transaction/);
+	await assert.rejects(deliver(prepared), /transaction|ref updates aborted by hook/);
 	rmSync(hook);
 	assert.equal(git(repo, "status", "--porcelain"), "", "a rejected ref transaction leaves the index and checkout alone");
 	configure("pr");
@@ -73,4 +96,29 @@ try {
 	assert.equal(done.status, "done");
 	assert.equal(done.bakery?.deliveries?.[0].commit, commit);
 	assert.equal(done.bakery?.landing, undefined);
+
+	mkdirSync(other);
+	git(other, "init", "-qb", "main");
+	change(other, "other base");
+	const independent = await worker("dddddd", other);
+	const alias = join(home, "alias");
+	symlinkSync(repo, alias);
+	assert.match((await competitor("tested")).content[0].text, /Revalidate/);
+	const workers = [competitor, await worker("eeeeee", repo)];
+	const waiting = await withRepoLock(alias, async () => {
+		const finishes = workers.map(run => run("before race"));
+		assert.equal((await independent("tested")).terminate, true);
+		assert.equal(git(repo, "rev-parse", "HEAD"), later);
+		return finishes;
+	});
+	const results = await Promise.all(waiting);
+	assert.equal(results.filter(result => result.terminate).length, 1);
+	const loser = results.findIndex(result => !result.terminate);
+	assert.match(results[loser].content[0].text, /Revalidate/);
+	const retry = ["cccccc", "eeeeee"][loser];
+	const readRetry = async () => (await store.load()).items.get(retry)!.item;
+	assert.equal((await readRetry()).bakery?.deliveries, undefined);
+	assert.equal((await workers[loser]("retested")).terminate, true);
+	assert.equal((await readRetry()).bakery?.deliveries?.[0].validation, "retested");
+	for (const id of ["cccccc", "eeeeee"]) assert.equal(git(repo, "show", `main:${id}`), id);
 } finally { rmSync(home, { recursive: true, force: true }); }

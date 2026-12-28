@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { Type, type Static } from "typebox";
+import { realPathOf } from "../auto-approve/realpath.ts";
 import { expandHome } from "../backlog/repo.ts";
 import type { BacklogItem, StoreSnapshot } from "../backlog/store.ts";
 import { deliveryMode } from "../../bakery/model.ts";
@@ -40,11 +41,17 @@ export async function finish(item: BacklogItem, snapshot: StoreSnapshot, cwd: st
 	const mode = deliveryMode(snapshot, item);
 	if (mode === "pr") throw new Error("Draft PR delivery is not available yet");
 	if (mode !== process.env.BAKERY_DELIVERY) throw new Error("Delivery authority changed; restart task");
+	if (item.bakery?.landing && mode !== "local") throw new Error("Recover the interrupted local landing first");
 	const result = mode === "findings" ? undefined : verifyGit(item, cwd);
 	if (mode === "local" && result) {
 		if (!target || target !== process.env.BAKERY_TARGET) throw new Error("Default branch changed; restart task");
 		const root = realpathSync(expandHome(item.repos[0]));
 		if (root === realpathSync(cwd)) throw new Error("Expected a separate task worktree");
+		for (const { item: other } of snapshot.items.values()) {
+			if (other.id !== item.id && other.bakery?.landing && other.repos.some(repo => realPathOf(expandHome(repo)) === root)) {
+				throw new Error(`Recover the interrupted landing of ${other.id} first`);
+			}
+		}
 		const next = await land(item, root, cwd, target, result.commit, prepared);
 		if (next) return next;
 		result.branch = target;
