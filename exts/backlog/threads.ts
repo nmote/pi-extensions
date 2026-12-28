@@ -19,6 +19,7 @@ const threadSchema = Type.Object({
 const bakerySchema = Type.Object({
 	sessions: Type.Optional(Type.Array(session)),
 	base: Type.Optional(ref), branch: Type.Optional(ref),
+	landing: Type.Optional(Type.Object({ target: ref, tip: ref, commit: ref }, strict)),
 	reviewed: Type.Optional(text),
 	threads: Type.Optional(Type.Array(threadSchema)),
 	wait: Type.Optional(Type.Object({ until: waitKind, reason: text, ready: Type.Optional(Type.Boolean()) }, strict)),

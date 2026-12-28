@@ -58,6 +58,7 @@ try {
 	}
 	mkdirSync(join(home, "extensions"), { recursive: true });
 	const config = (file: string, value: unknown) => writeFileSync(join(home, file), JSON.stringify(value));
+	config("bakery.json", { repositories: { [first]: { delivery: "local" }, [second]: { delivery: "local" } } });
 	config("settings.json", { defaultProvider: "bakery-fixture", defaultModel: "test", retry: { enabled: false } });
 	config("extensions/small-model.json", { provider: "bakery-fixture", model: "test" });
 	config("extensions/auto-approve.json", { imports: ["builtin:defaults"], deny: [{ tool: "bash", pattern: "^touch denied$" }], allow: [
@@ -103,7 +104,8 @@ try {
 		const item = after.items.get(id)!.item;
 		assert.equal(item.status, "done");
 		assert.equal(item.bakery!.deliveries![0].commit, git(item.repos[0], "rev-parse", `bakery-${id}`));
-		assert.equal(git(item.repos[0], "rev-list", "--count", "main"), "1");
+		assert.equal(item.bakery!.deliveries![0].branch, id === "bbbbbb" ? "bakery-bbbbbb" : "main");
+		assert.equal(git(item.repos[0], "rev-list", "--count", "main"), "2");
 	}
 	assert.equal(git(second, "rev-parse", "bakery-dddddd"), git(second, "rev-parse", "bakery-bbbbbb"));
 	for (const id of ["ffffff", "gggggg", "hhhhhh", "jjjjjj"]) assert.equal(formatItem(after.items.get(id)!.item), items.get(id));

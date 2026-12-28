@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { defaultBranch } from "../../bakery/policy.ts";
 import { assigned, dependencyBlock } from "../../bakery/model.ts";
 import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../backlog/association.ts";
@@ -160,18 +161,25 @@ export default function bakery(pi: ExtensionAPI) {
 	});
 	pi.registerTool({
 		...action, name: "finish", label: "Finish",
-		description: "Call alone to deliver a validated local task branch or explicitly non-code findings. Requires completed dependencies, terminal children and answered questions.",
+		description: "Call alone to deliver validated work or non-code findings. Local roots rebase and fast-forward the primary checkout. Requires completed dependencies, terminal children and answered questions.",
 		parameters: deliverySchema,
 		async execute(_, input, signal, _update, ctx) {
-			const updates = await mutateTask(store, id, (item, snapshot) => {
+			const target = process.env.BAKERY_DELIVERY === "local" && root ? await defaultBranch(root, signal) : undefined;
+			const attempt = (prepared?: string) => mutateTask(store, id, async (item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
 				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error("Reconcile the latest external description update before finishing");
 				const unseen = takeUpdates(snapshot, id);
-				if (unseen.length) return unseen;
-				finish(item, snapshot, ctx.cwd, input);
+				if (unseen.length) return { updates: unseen };
+				return finish(item, snapshot, ctx.cwd, input, target, prepared);
 			});
-			return updates ? result(`Not finished. Review:\n${updates.join("\n")}`) : complete(ctx, "finished");
+			let next = await attempt();
+			if (next && "prepare" in next) next = await attempt(next.prepare);
+			if (!next) return complete(ctx, "finished");
+			if ("updates" in next) return result(`Not finished. Review:\n${next.updates.join("\n")}`);
+			if (!next.rebase) throw new Error("Target changed; retry finish");
+			await next.rebase(signal);
+			return result("Rebased onto the local default branch. Revalidate the rebased work and call finish again.");
 		},
 	});
 }

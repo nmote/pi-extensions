@@ -38,6 +38,8 @@ function worker(mode: "task" | "answer") {
 }
 
 try {
+	process.env.PI_CODING_AGENT_DIR = store.dir;
+	process.env.BAKERY_DELIVERY = "branch";
 	git("init", "-q", "-b", "main");
 	await writeFile(join(cwd, ".gitignore"), "backlog/\n");
 	git("add", ".gitignore");
@@ -48,7 +50,9 @@ try {
 		created: timestamp(), updated: timestamp(), bakery: { base, branch: "feature", sessions: [session] },
 	};
 	item.bakery!.reviewed = descriptionKey(item);
-	await store.commit(new Map([[id, formatItem(item)]]), []);
+	item.parent = "abcdef";
+	await store.commit(new Map([[id, formatItem(item)], [item.parent, formatItem({ ...item, id: item.parent, parent: undefined, bakery: undefined })]]), []);
+	await writeFile(join(store.dir, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery: "pr" } } }));
 	const task = worker("task");
 	const deliver = () => task.call("finish", input);
 	await assert.rejects(deliver(), /task branch/);
@@ -74,7 +78,8 @@ try {
 	assert.equal(done.bakery?.deliveries?.[0].commit, git("rev-parse", "HEAD"));
 	assert.equal(git("rev-parse", "main"), base);
 
-	await store.commit(new Map([[id, formatItem(item)]]), [child]);
+	delete item.parent;
+	await store.commit(new Map([[id, formatItem(item)]]), [child, "abcdef"]);
 	const next = worker("task");
 	const wait = () => next.call("suspend", { until: "question_answered", reason: "Decision" });
 	await next.call("ask", { question: "Which?" });
@@ -109,6 +114,7 @@ try {
 	assert.deepEqual((await read()).bakery?.wait, prior);
 
 	await store.commit(new Map([[id, formatItem({ ...item, title: "[non-code] Investigation only" })]]), [child]);
+	process.env.BAKERY_DELIVERY = "findings";
 	const investigation = worker("task");
 	await assert.rejects(investigation.call("finish", input), /external description/);
 	await mutateTask(store, id, item => { item.bakery!.reviewed = descriptionKey(item); });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
@@ -21,6 +21,18 @@ try {
 		[id, formatItem(item)], [child, formatItem({ ...item, id: child, parent: id, created: "2", status: "open" })],
 		[other, formatItem({ ...item, id: other, created: "3", status: "open" })],
 	]), []);
+	process.env.PI_CODING_AGENT_DIR = cwd;
+	const config = (delivery: string) => writeFileSync(join(cwd, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery } } }));
+	assert.equal(await next(), undefined);
+	config("pr");
+	assert.deepEqual(await next(), { id: child, mode: "task" });
+	held.set(child, "failed");
+	assert.equal(await next(), undefined, "PR roots require draft PR delivery");
+	held.clear();
+	config("local");
+	await mutateTask(store, child, item => { item.repos = [join(cwd, "unknown")]; });
+	assert.equal((await next())?.id, id, "a missing child policy does not stall eligible work");
+	await mutateTask(store, child, item => { item.repos = [cwd]; });
 	assert.deepEqual(await next(), { id: child, mode: "task" });
 	const thread = await mutateTask(store, child, (target, snapshot) => {
 		const question = ask(target, "Which architecture?", "question");

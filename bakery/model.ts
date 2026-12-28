@@ -1,5 +1,7 @@
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
 import { pending, type Pending, wakeReason } from "../exts/backlog/threads.ts";
+import { nonCode } from "../exts/backlog/task.ts";
+import { policy } from "./policy.ts";
 
 export interface Dispatch {
 	id: string;
@@ -38,6 +40,15 @@ export interface App {
 
 export function assigned(item?: BacklogItem) {
 	return item?.assignedTo === "bakery" && (item.status === "open" || item.status === "in_progress");
+}
+
+export function deliveryMode(snapshot: StoreSnapshot, item: BacklogItem) {
+	const mode = policy(item.repos[0]);
+	const parent = item.parent && snapshot.items.get(item.parent)?.item;
+	if (item.parent && !parent) throw new Error(`Cannot determine assignment of parent ${item.parent}`);
+	if (nonCode(item.title)) return "findings";
+	if (parent && parent.assignedTo === "bakery") return "branch";
+	return mode;
 }
 
 function ancestors(snapshot: StoreSnapshot, item: BacklogItem) {
@@ -79,8 +90,12 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 			blockers.set(id, "Bakery requires exactly one repository");
 			continue;
 		}
+		let mode;
+		try { mode = deliveryMode(snapshot, item); }
+		catch (error) { blockers.set(id, String(error)); continue; }
 		if (errors.has(id)) continue;
 		if (owed.has(id)) supervisors.push(item);
+		if (mode === "pr") { blockers.set(id, "Draft PR delivery is not available yet"); continue; }
 		const dependency = dependencyBlock(snapshot, item);
 		if (dependency) { blockers.set(id, dependency); continue; }
 		if (item.bakery?.wait) {

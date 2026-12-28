@@ -11,6 +11,7 @@ import { assertNoSurvivors, launch, type Worker } from "./worker.ts";
 function run(cwd: string, session: string, onStart?: (worker: Worker) => void) {
 	const worker: Worker = launch({
 		id: "abcdef", mode: session === "dialog" ? "answer" : "task", repo: cwd, cwd, session, prompt: "/pause",
+		delivery: "branch", target: "main",
 		onEvent(event) { if (event.type === "agent_start") onStart?.(worker); },
 	}, { cli: join(import.meta.dirname, "worker-fixture.ts"), timeoutMs: 1_000 });
 	return worker.done;

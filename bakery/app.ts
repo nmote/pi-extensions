@@ -3,7 +3,7 @@ import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
 import { pending, wakeReason } from "../exts/backlog/threads.ts";
-import { type App, assigned, dependencyBlock, type Dispatch, type Run, schedule, type View } from "./model.ts";
+import { type App, assigned, deliveryMode, dependencyBlock, type Dispatch, type Run, schedule, type View } from "./model.ts";
 import { assignment } from "./prompt.ts";
 import { assertNoSurvivors, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
@@ -104,6 +104,8 @@ export class Bakery implements App {
 		this.notify();
 		try {
 			const stored = this.state.snapshot.items.get(id)!;
+			const delivery = deliveryMode(this.state.snapshot, stored.item);
+			if (mode === "task" && delivery === "pr") return;
 			const ws = await workspace(this.store, stored.item, signal);
 			const changed = new Error("Assignment changed during startup");
 			if (mode === "task" && stored.item.status === "open") {
@@ -119,6 +121,7 @@ export class Bakery implements App {
 			const start = await mutateTask(this.store, id, (item, snapshot) => {
 				signal.throwIfAborted();
 				if (!assigned(item) || !sameRepo(snapshot, this.state.snapshot, id) || (mode === "task" && item.status !== "in_progress")) return;
+				if (deliveryMode(snapshot, item) !== delivery) throw changed;
 				const data = item.bakery ??= {};
 				if (mode === "answer" && !pending(snapshot).some(q => q.recipient === id)) return;
 				if (mode === "task" && (dependencyBlock(snapshot, item) || (data.wait && !wakeReason(snapshot, id)))) return;
@@ -129,12 +132,12 @@ export class Bakery implements App {
 					delete data.reviewed;
 				}
 				const updates = mode === "task" ? briefing(item, snapshot) : "";
-				return { updates, prompt: assignment(item, snapshot, mode, updates) };
+				return { updates, prompt: assignment(item, snapshot, mode, updates, delivery) };
 			});
 			if (!start) return;
 			signal.throwIfAborted();
 			let sent = start.updates;
-			const worker = this.worker = this.startWorker({ ...ws, id, mode, prompt: start.prompt, onEvent: event => {
+			const worker = this.worker = this.startWorker({ ...ws, id, mode, delivery, prompt: start.prompt, onEvent: event => {
 				if (event.type === "message_end" && event.message.role === "user") sent = "";
 				if (activity(run, event)) this.notify();
 			} });
@@ -154,6 +157,7 @@ export class Bakery implements App {
 					this.interrupt();
 					continue;
 				}
+				if (deliveryMode(snapshot, current.item) !== delivery) throw new Error("Delivery authority changed; retry task");
 				if (mode !== "task" || paused || current.item.bakery?.wait) continue;
 				if (dependencyBlock(snapshot, current.item)) {
 					paused = true;

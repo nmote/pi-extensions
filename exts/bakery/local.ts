@@ -1,0 +1,126 @@
+import { execFile, execFileSync } from "node:child_process";
+import { closeSync, existsSync, lstatSync, openSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { promisify } from "node:util";
+import { policy } from "../../bakery/policy.ts";
+import type { BacklogItem } from "../backlog/store.ts";
+
+export function checkout(cwd: string) {
+	return (...args: string[]) => execFileSync("git", ["--no-optional-locks", ...args], {
+		cwd, encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+	}).replace(/\n$/, "");
+}
+
+type Landing = NonNullable<BacklogItem["bakery"]>["landing"];
+
+function cleanPrimary(root: string, target: string, commit: string, intent: Landing) {
+	const git = checkout(root);
+	if (git("symbolic-ref", "HEAD") !== `refs/heads/${target}`) throw new Error(`Expected primary checkout on ${target}`);
+	const tip = git("rev-parse", "HEAD");
+	if (/(?:^|\0)[a-zS] /.test(git("ls-files", "-vz"))) throw new Error("Primary checkout has unchecked files");
+	const staged = !!git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none");
+	// A crash after read-tree but before ref commit leaves exactly the candidate staged.
+	if (staged && (intent?.target !== target || intent.tip !== tip || intent.commit !== commit ||
+		git("ls-files", "--others", "--exclude-standard") || git("diff", "--name-only", "--ignore-submodules=none") ||
+		git("diff", "--cached", "--name-only", "--ignore-submodules=none", commit))) throw new Error("Primary checkout is dirty");
+	for (const name of ["rebase-apply", "rebase-merge", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "sequencer"]) {
+		if (existsSync(join(root, ".git", name))) throw new Error(`Primary checkout busy: ${name}`);
+	}
+	return { tip, staged };
+}
+
+// Both rebase and read-tree can silently overwrite ignored files.
+function checkAdditions(cwd: string, before: string, after: string) {
+	const added = checkout(cwd)("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", before, after);
+	for (const path of added.split("\0")) {
+		if (!path) continue;
+		let dir = cwd;
+		for (const part of path.split("/")) {
+			dir = join(dir, part);
+			const stat = lstatSync(dir, { throwIfNoEntry: false });
+			if (!stat) break;
+			if (!stat.isDirectory() || dir === join(cwd, path)) {
+				// Allow a tracked file/directory replacement only without untracked contents (including ignored files).
+				const git = checkout(cwd);
+				const name = dir.slice(cwd.length + 1);
+				if (!git("--literal-pathspecs", "ls-files", "--", name) || git("--literal-pathspecs", "ls-files", "--others", "--", name)) {
+					throw new Error(`Refusing to overwrite ${dir}`);
+				}
+				break;
+			}
+		}
+	}
+}
+
+// Prepare locks the named branch and its attached HEAD. Never merge into an ambient HEAD.
+async function fastForward(root: string, intent: NonNullable<Landing>) {
+	const { target, tip, commit } = intent;
+	const transaction = promisify(execFile)("git", ["update-ref", "-m", "Bakery fast-forward", "--stdin"], { cwd: root, timeout: 30_000 });
+	const { stdin, stdout } = transaction.child;
+	const outcome = transaction.catch((error: Error) => error);
+	stdin!.on("error", () => {}); // A rejected transaction can close the pipe early.
+	const responses = createInterface({ input: stdout! });
+	const lock = join(root, ".git/index.lock");
+	let fd: number | undefined;
+	let prepared = false;
+	try {
+		stdin!.write(`start\nupdate refs/heads/${target} ${commit} ${tip}\nprepare\n`);
+		for await (const line of responses) {
+			if (line !== "prepare: ok") continue;
+			const current = cleanPrimary(root, target, commit, intent);
+			if (current.tip !== tip || policy(root) !== "local") throw new Error("Landing authority changed");
+			if (!current.staged) {
+				checkAdditions(root, tip, commit);
+				checkout(root)("read-tree", "-u", "-m", tip, commit);
+			}
+			// Keep the candidate index stable through ref commit, including recovery after read-tree.
+			fd = openSync(lock, "wx");
+			if (!cleanPrimary(root, target, commit, intent).staged) throw new Error("Index changed during fast-forward");
+			prepared = true;
+			break;
+		}
+	} finally {
+		stdin!.end(prepared ? "commit\n" : "abort\n");
+		const result = await outcome;
+		if (fd !== undefined) {
+			closeSync(fd);
+			unlinkSync(lock);
+		}
+		if (result instanceof Error) throw result;
+	}
+	if (!prepared) throw new Error("Git did not prepare the fast-forward");
+}
+
+/** Persist the exact candidate before touching the primary checkout. A retry may find it already landed. */
+export async function land(item: BacklogItem, root: string, cwd: string, target: string, commit: string, prepared?: string) {
+	const git = checkout(root);
+	const data = item.bakery!;
+	const { tip } = cleanPrimary(root, target, commit, data.landing);
+	const ref = `refs/heads/${target}`;
+	git("merge-base", "--is-ancestor", data.base!, tip);
+	const common = git("merge-base", tip, commit);
+	if (common === commit) {
+		if (data.landing?.commit !== commit || data.landing.target !== target) throw new Error("No new task changes to land");
+	} else if (common !== tip) {
+		return { rebase: async (signal?: AbortSignal) => {
+			const task = checkout(cwd);
+			if (task("symbolic-ref", "HEAD") !== `refs/heads/${data.branch}` || task("rev-parse", "HEAD") !== commit ||
+				policy(root) !== "local") throw new Error("Task or policy changed before rebase");
+			checkAdditions(cwd, commit, tip);
+			await promisify(execFile)("git", ["rebase", "--merge", "--no-update-refs", "--no-autostash", tip], { cwd, signal });
+		} };
+	} else if (!prepared) {
+		if (git("ls-tree", commit, "--", ".worktrees")) throw new Error("Refusing to land tracked .worktrees");
+		if (!git("diff", "--name-only", tip, commit)) throw new Error("No changes to land");
+		data.landing = { target, tip, commit };
+		return { prepare: tip };
+	} else {
+		if (prepared !== tip || data.landing?.commit !== commit || data.landing.tip !== tip || data.landing.target !== target ||
+			policy(root) !== "local") throw new Error("Landing candidate or authority changed; retry finish");
+		await fastForward(root, data.landing);
+	}
+	cleanPrimary(root, target, commit, undefined);
+	git("merge-base", "--is-ancestor", commit, ref);
+	delete data.landing;
+}

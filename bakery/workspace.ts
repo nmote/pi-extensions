@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -9,6 +9,7 @@ import { type BacklogItem, backlogDir, type BacklogStore } from "../exts/backlog
 import { mutateTask } from "../exts/backlog/task.ts";
 import { dirty, provision, provisioningSignal, repository } from "../exts/worktrees/git.ts";
 import { assigned } from "./model.ts";
+import { defaultBranch } from "./policy.ts";
 
 const run = promisify(execFile);
 
@@ -24,7 +25,11 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 	const repo = await realpath(expandHome(item.repos[0]));
 	const info = await repository(repo);
 	if (info.root !== repo) throw new Error(`Expected primary checkout at ${repo}`);
-	const { cwd } = await provision(info, `#${item.id}`);
+	const target = await defaultBranch(repo, signal);
+	const local = `refs/heads/${target}`;
+	const remote = `refs/remotes/origin/${target}`;
+	const refs = (await run("git", ["for-each-ref", "--format=%(refname)", local, remote], { cwd: repo, signal })).stdout.split("\n");
+	const { cwd } = await provision(info, `#${item.id}`, refs.includes(local) ? local : remote);
 	const git = async (...args: string[]) => (await run("git", args, { cwd, signal })).stdout.trim();
 	const branch = `bakery-${item.id}`;
 	const current = await git("branch", "--show-current");
@@ -44,12 +49,17 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 	} else if (state.branch !== branch || !state.base) throw new Error(`Unexpected recorded branch for ${item.id}`);
 	if (!current && !exists && !state?.sessions?.length && (!state?.base || state.base === head)) {
 		await git("switch", "--no-track", "-c", branch);
+	} else if (!current && exists && state?.branch && info.trees.some(tree => tree.path === cwd)) {
+		// Git detaches HEAD while replaying the task branch, including at conflicts.
+		const admin = await git("rev-parse", "--absolute-git-dir");
+		const name = await readFile(join(admin, "rebase-merge/head-name"), "utf8").catch(() => "");
+		if (name.trim() !== `refs/heads/${branch}`) throw new Error(`Expected ${branch} in ${cwd}`);
 	} else if (!current && exists && !info.trees.some(tree => tree.path === cwd)) {
 		await git("switch", "--no-guess", branch);
 	} else if (current !== branch) throw new Error(`Expected ${branch} in ${cwd}`);
-	await git("merge-base", "--is-ancestor", state?.base ?? head, "HEAD");
+	await git("merge-base", "--is-ancestor", state?.base ?? head, `refs/heads/${branch}`);
 	const previous = state?.sessions?.at(-1);
 	const dir = join(getAgentDir(), "bakery", "sessions");
 	const session = previous && SessionManager.findById(cwd, previous, dir) ? previous : randomUUID();
-	return { repo, cwd, session, branch, base: state?.base ?? head };
+	return { repo, cwd, session, branch, target, base: state?.base ?? head };
 }

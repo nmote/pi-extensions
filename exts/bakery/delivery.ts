@@ -1,11 +1,11 @@
-import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { Type, type Static } from "typebox";
 import { expandHome } from "../backlog/repo.ts";
 import type { BacklogItem, StoreSnapshot } from "../backlog/store.ts";
-import { nonCode } from "../backlog/task.ts";
+import { deliveryMode } from "../../bakery/model.ts";
 import { pending } from "../backlog/threads.ts";
+import { checkout, land } from "./local.ts";
 
 export const deliverySchema = Type.Object({
 	summary: Type.String({ description: "Delivered changes or investigation findings" }),
@@ -16,9 +16,7 @@ export const deliverySchema = Type.Object({
 function verifyGit(item: BacklogItem, cwd: string) {
 	const { base, branch } = item.bakery ?? {};
 	if (!branch || !base || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw new Error("Missing task branch or baseline commit");
-	const git = (...args: string[]) => execFileSync("git", ["--no-optional-locks", ...args], {
-		cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"],
-	}).trim();
+	const git = checkout(cwd);
 	const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
 	if (common !== join(realpathSync(expandHome(item.repos[0])), ".git")) throw new Error("Wrong task repository");
 	if (git("symbolic-ref", "-q", "HEAD") !== `refs/heads/${branch}`) throw new Error(`Expected task branch ${branch}`);
@@ -30,7 +28,7 @@ function verifyGit(item: BacklogItem, cwd: string) {
 	return { branch, commit };
 }
 
-export function finish(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, input: Static<typeof deliverySchema>) {
+export async function finish(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, input: Static<typeof deliverySchema>, target?: string, prepared?: string) {
 	for (const { item: child } of snapshot.items.values()) {
 		if (child.parent === item.id && child.status !== "done" && child.status !== "dropped") {
 			throw new Error(`Unfinished child ${child.id}`);
@@ -39,7 +37,18 @@ export function finish(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, 
 	if (pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id)) throw new Error("Outstanding questions");
 	const { summary, validation, integration } = input;
 	if (!summary.trim() || !validation.trim() || !integration.trim()) throw new Error("Summary, validation evidence and integration notes required");
-	const result = nonCode(item.title) ? {} : verifyGit(item, cwd);
+	const mode = deliveryMode(snapshot, item);
+	if (mode === "pr") throw new Error("Draft PR delivery is not available yet");
+	if (mode !== process.env.BAKERY_DELIVERY) throw new Error("Delivery authority changed; restart task");
+	const result = mode === "findings" ? undefined : verifyGit(item, cwd);
+	if (mode === "local" && result) {
+		if (!target || target !== process.env.BAKERY_TARGET) throw new Error("Default branch changed; restart task");
+		const root = realpathSync(expandHome(item.repos[0]));
+		if (root === realpathSync(cwd)) throw new Error("Expected a separate task worktree");
+		const next = await land(item, root, cwd, target, result.commit, prepared);
+		if (next) return next;
+		result.branch = target;
+	}
 	((item.bakery ??= {}).deliveries ??= []).push({
 		summary, validation, integration, repo: item.repos[0], at: new Date().toISOString(), ...result,
 	});

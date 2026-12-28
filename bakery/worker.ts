@@ -3,6 +3,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { backlogDir } from "../exts/backlog/store.ts";
 import { RpcProcess } from "../exts/background-tasks/subagents/rpc.ts";
 import { assertNoSurvivors, recordGroup } from "../exts/shared/bakery-groups.ts";
+import type { deliveryMode } from "./model.ts";
 
 export { assertNoSurvivors };
 
@@ -11,6 +12,8 @@ export interface LaunchOptions {
 	mode: "task" | "answer";
 	cwd: string;
 	repo: string;
+	delivery: ReturnType<typeof deliveryMode>;
+	target: string;
 	session: string;
 	prompt: string;
 	onEvent(event: Record<string, any>): void;
@@ -41,6 +44,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 	if (fixture.extension) trusted.unshift(resolve(fixture.extension));
 	const env = {
 		...process.env, BAKERY_ID: opts.id, BAKERY_MODE: opts.mode, BAKERY_SESSION: opts.session,
+		BAKERY_DELIVERY: opts.delivery, BAKERY_TARGET: opts.target,
 		BAKERY_ROOT: opts.repo, BAKERY_EXTENSIONS: JSON.stringify(trusted),
 		PI_CODING_AGENT_DIR: resolve(getAgentDir()), PI_BACKLOG_DIR: resolve(backlogDir()), PWD: opts.cwd,
 	};

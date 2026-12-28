@@ -101,7 +101,7 @@ async function exclude({ root, trees }: Repository) {
 }
 
 /** Provision a detached checkout without touching the current index or creating a branch. */
-export async function provision(repo: Repository, name: string) {
+export async function provision(repo: Repository, name: string, startRef?: string) {
 	const backlog = name.startsWith("#");
 	const key = backlog ? name.slice(1) : name;
 	if (backlog) {
@@ -121,7 +121,7 @@ export async function provision(repo: Repository, name: string) {
 		}
 		return destination;
 	}
-	const base = backlog ? await baseBranch(repo.root) : "HEAD";
+	const base = startRef ?? (backlog ? await baseBranch(repo.root) : "HEAD");
 	if (await git(repo.root, "ls-files", "--", ".worktrees")) throw new Error(".worktrees contains tracked files");
 	await directory(dirname(parent));
 	await directory(parent);
