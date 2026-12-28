@@ -37,11 +37,21 @@ function readConfig() {
 	return { config, path };
 }
 
-export function maxWorkers(): number {
+export function workerLimits() {
 	const { config, path } = readConfig();
-	const { maxWorkers: limit = defaultWorkers } = config;
-	if (!Number.isSafeInteger(limit) || limit < 1) throw new Error(`Expected a positive integer maxWorkers in ${path}`);
-	return limit;
+	function validate(limit: unknown, repo = "") {
+		if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) {
+			throw new Error(`Expected a positive integer maxWorkers in ${path}${repo && ` for ${repo}`}`);
+		}
+		return limit;
+	}
+	const repositories = new Map<string, number>();
+	for (const repo of Object.keys(config.repositories)) {
+		const limit = config.repositories[repo]?.maxWorkers;
+		if (limit !== undefined) repositories.set(expandHome(repo), validate(limit, repo));
+	}
+	const { maxWorkers = defaultWorkers } = config;
+	return { global: validate(maxWorkers), repositories };
 }
 
 function lookup(repo: string) {

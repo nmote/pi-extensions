@@ -7,9 +7,10 @@ import { BacklogStore, formatItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { Bakery } from "./app.ts";
 
-const repo = realpathSync(mkdtempSync(join(tmpdir(), "bakery-slots-")));
-const store = new BacklogStore(join(repo, "backlog"));
-const [parent, a, b, c] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd"];
+const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-slots-")));
+const repo = join(home, "capped"), other = join(home, "other");
+const store = new BacklogStore(join(home, "backlog"));
+const [parent, a1, a2, b1, b2] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeeee"];
 const live = new Set<string>();
 const starts: string[] = [];
 const app = new Bakery(store, ({ id }) => {
@@ -38,34 +39,46 @@ async function until(ready: () => boolean) {
 }
 
 try {
-	Object.assign(process.env, { PI_CODING_AGENT_DIR: repo, PI_BACKLOG_DIR: store.dir });
+	Object.assign(process.env, { HOME: home, PI_CODING_AGENT_DIR: home, PI_BACKLOG_DIR: store.dir });
 	delete process.env.BAKERY_ID;
-	writeFileSync(join(repo, "bakery.json"), JSON.stringify({ repositories: { [repo]: { delivery: "local" } } }));
-	execFileSync("git", ["init", "-qb", "main"], { cwd: repo });
-	execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "base"], { cwd: repo });
-	await store.commit(new Map([parent, a, b, c].map(id => [id, formatItem({
-		id, title: id, status: "open", repos: [repo], created: id, updated: id, body: "", assignedTo: "bakery",
+	const config = join(home, "bakery.json");
+	const repositories = { [repo]: { delivery: "local", maxWorkers: 1 }, [other]: { delivery: "local" } };
+	writeFileSync(config, JSON.stringify({ maxWorkers: 2, repositories }));
+	for (const cwd of [repo, other]) {
+		execFileSync("git", ["init", "-qb", "main", cwd]);
+		execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "base"], { cwd });
+	}
+	await store.commit(new Map([parent, a1, a2, b1, b2].map(id => [id, formatItem({
+		id, title: id, status: "open", repos: [id === b1 || id === b2 ? "~/other" : "~/capped"], created: id, updated: id, body: "", assignedTo: "bakery",
 		parent: id === parent ? undefined : parent,
 	})])), []);
 	await app.start();
 	await until(() => live.size === 2);
-	assert.deepEqual(live, new Set([a, b]));
-	app.interrupt(a);
-	await until(() => live.has(c));
-	assert.deepEqual(live, new Set([b, c]));
-	assert.match(app.view().errors.get(a)!, /Interrupted/);
-	app.retry(a);
-	app.interrupt(c);
-	await until(() => live.has(a));
-	assert.deepEqual(starts.slice(2), [c, a]);
-	assert.deepEqual([...app.view().errors.keys()], [c]);
-	await mutateTask(store, a, item => { item.parent = b; });
-	await until(() => app.view().errors.has(a));
-	assert.match(app.view().errors.get(a)!, /Active ancestor/);
-	assert.deepEqual(live, new Set([b]));
+	assert.deepEqual(live, new Set([a1, b1]));
+	assert.equal(app.view().active.length, 2, "global limit holds back b2");
+	repositories[repo].maxWorkers = 2;
+	writeFileSync(config, JSON.stringify({ maxWorkers: 4, repositories }));
+	app.interrupt(b1);
+	await until(() => live.has(b2));
+	assert.deepEqual(live, new Set([a1, b2]), "startup cap still applies to the running worker");
+	app.interrupt(a1);
+	await until(() => live.has(a2));
+	assert.deepEqual(live, new Set([b2, a2]));
+	assert.match(app.view().errors.get(a1)!, /Interrupted/);
+	app.retry(a1);
+	app.interrupt(a2);
+	await until(() => live.has(a1));
+	assert.deepEqual(starts.slice(2), [b2, a2, a1]);
+	app.retry(b1);
+	assert.deepEqual([...app.view().errors.keys()], [a2]);
+	await mutateTask(store, a1, item => { item.parent = b2; });
+	await until(() => app.view().errors.has(a1));
+	assert.match(app.view().errors.get(a1)!, /Active ancestor/);
+	await until(() => live.has(b1));
+	assert.deepEqual(live, new Set([b1, b2]));
 } finally {
 	await app.quit();
-	rmSync(repo, { recursive: true, force: true });
+	rmSync(home, { recursive: true, force: true });
 }
 assert.equal(live.size, 0);
 assert.equal(app.view().active.length, 0);

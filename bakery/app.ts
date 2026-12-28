@@ -2,7 +2,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
-import { maxWorkers } from "./policy.ts";
+import { expandHome } from "../exts/backlog/repo.ts";
+import { workerLimits } from "./policy.ts";
 import { type Activity, ancestors, type App, assigned, deliveryMode, dependencyBlock, type Run, schedule, type View } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
 import { assignment } from "./prompt.ts";
@@ -67,6 +68,7 @@ export function endSession(recent: Run[], run: Run, ended: number) {
 }
 
 interface Job {
+	repo: string;
 	run: Run;
 	cancel: AbortController;
 	worker?: Worker;
@@ -80,7 +82,7 @@ export class Bakery implements App {
 		snapshot: { items: new Map(), errors: new Map() }, inbox: [], active: [], recent: [], errors: new Map(), blockers: new Map(), missingPolicies: new Set(), stopping: false,
 	};
 	private readonly jobs = new Map<string, Job>();
-	private readonly survivors = new Set<string>();
+	private readonly survivors = new Map<string, string>();
 	private startup?: Promise<void>;
 	private loop?: Promise<void>;
 	private wake = new AbortController();
@@ -111,18 +113,18 @@ export class Bakery implements App {
 	start() { return this.startup ??= this.initialize(); }
 
 	private async initialize() {
-		const limit = maxWorkers();
+		const limits = workerLimits();
 		const release = await acquireScheduler(this.store);
-		this.loop = this.watch(limit).finally(release);
+		this.loop = this.watch(limits).finally(release);
 	}
 
-	private reservations() { return [...this.jobs.keys(), ...this.survivors]; }
+	private reservations() { return [...this.jobs.keys(), ...this.survivors.keys()]; }
 
-	private async watch(limit: number) {
+	private async watch(limits: ReturnType<typeof workerLimits>) {
 		while (!this.state.stopping) {
 			this.wake = new AbortController();
 			try {
-				for (const id of this.survivors) {
+				for (const id of this.survivors.keys()) {
 					if (this.state.errors.has(id)) continue;
 					try {
 						await assertTaskStopped(this.store, id);
@@ -137,10 +139,22 @@ export class Bakery implements App {
 					try { job.monitor?.(snapshot); }
 					catch (error) { this.interrupt(job.run.id, new Error(String(error))); }
 				}
+				const remaining = new Map(limits.repositories);
+				const reserve = (repo: string) => {
+					const slots = remaining.get(repo);
+					if (slots === undefined) return true;
+					if (slots <= 0) return false;
+					remaining.set(repo, slots - 1);
+					return true;
+				};
+				for (const job of this.jobs.values()) reserve(job.repo);
+				for (const repo of this.survivors.values()) reserve(repo);
 				for (const next of candidates) {
-					if (this.jobs.size + this.survivors.size >= limit || this.state.stopping) break;
+					if (this.jobs.size + this.survivors.size >= limits.global || this.state.stopping) break;
+					const repo = expandHome(snapshot.items.get(next.id)!.item.repos[0]);
+					if (!reserve(repo)) continue;
 					const run: Run = { ...next, started: Date.now(), tokens: 0, activity: [] };
-					const job: Job = { run, cancel: new AbortController() };
+					const job: Job = { repo, run, cancel: new AbortController() };
 					this.jobs.set(run.id, job);
 					this.state.active.push(run);
 					job.done = this.dispatch(job, snapshot);
@@ -241,7 +255,7 @@ export class Bakery implements App {
 			run.outcome = String(error);
 			try { await assertTaskStopped(this.store, id); }
 			catch (unsafe) {
-				this.survivors.add(id);
+				this.survivors.set(id, job.repo);
 				run.outcome = String(unsafe);
 			}
 			this.state.errors.set(id, run.outcome);

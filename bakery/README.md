@@ -7,10 +7,10 @@ Assign an open or in-progress item to `bakery` through `backlog`. This queues th
 On startup, Bakery creates `~/.pi/agent/bakery.json` (or its equivalent in the configured Pi agent directory) with an empty `repositories` object if missing. In Tasks, Bakery prompts once per unconfigured repository. Press `1` for local or `2` for PR, then Enter to save. Escape defers; `p` reopens the prompt. You can also edit the file using canonical backlog repository paths:
 
 ```json
-{"maxWorkers":2,"repositories":{"~/repos/pi-extensions":{"delivery":"local"},"~/repos/work":{"delivery":"pr"}}}
+{"maxWorkers":2,"repositories":{"~/repos/pi-extensions":{"delivery":"local","maxWorkers":1},"~/repos/work":{"delivery":"pr"}}}
 ```
 
-`maxWorkers` is a positive integer read at startup. It defaults to `2` even when omitted; set `1` for serial execution. Task and supervisor-answer workers share the limit. Subagents and suspended tasks don't count. Bakery fills free slots without preempting runs. Independent tasks, including siblings, can run in the same repository. A task never runs alongside its supervisor-answer session or an ancestor.
+All `maxWorkers` values must be positive integers and are read only at startup. The global limit defaults to `2`. A repository can set an additional limit; omit it to use only the global limit. In the example, only one worker can run in `pi-extensions`, leaving the other slot available for another repository. Task and supervisor-answer workers share both limits. Subagents and suspended tasks don't count. Bakery fills free slots without preempting runs. Independent tasks, including siblings, can run in the same repository. A task never runs alongside its supervisor-answer session or an ancestor.
 
 Missing or invalid policy blocks pickup, including children. Bakery selects `origin` if present, otherwise the alphabetically first remote. It checks that remote’s cached `HEAD`, then queries only that remote. Worktrees start from the local default branch if present, otherwise its remote-tracking ref. Without remotes the primary checkout must be on `main` or `master`. Inspect held items and retry after fixing discovery failures.
 
