@@ -47,6 +47,8 @@ interface Draft {
 	save(text: string): Promise<void>;
 }
 
+type WorkerAction = "Interrupt" | "Retry";
+
 export class Dashboard implements Component, Focusable {
 	focused = false;
 	readonly capturesViewportInput = true;
@@ -61,7 +63,7 @@ export class Dashboard implements Component, Focusable {
 	private policyPrompt?: { repo: string; choice?: Delivery };
 	private policyVisible = false;
 	private deferred = new Set<string>();
-	private confirm = false;
+	private confirm?: { action: "Quit" } | { action: WorkerAction; row: Row };
 	private busy = false;
 	private message = "";
 
@@ -125,17 +127,35 @@ export class Dashboard implements Component, Focusable {
 		this.offset = Math.max(0, this.offset + direction * this.page);
 	}
 
+	private workerAction(action: WorkerAction, row: Row | undefined, confirmed = false) {
+		const { active, recent, errors } = this.app.view();
+		if (!row) this.message = `Cannot ${action.toLowerCase()}: no worker selected.`;
+		else if (action === "Interrupt" && (!active || active !== row.run)) {
+			this.message = `Cannot interrupt #${row.id}: selected run is not active.`;
+		} else if (action === "Retry" && !errors.has(row.id)) {
+			this.message = `Cannot retry #${row.id}: no pending error.`;
+		} else if (action === "Retry" && (active?.id === row.id || recent.find(run => run.id === row.id) !== row.run)) {
+			this.message = `Cannot retry #${row.id}: selected run is not the latest failed run.`;
+		} else if (!confirmed) this.confirm = { action, row };
+		else if (action === "Interrupt") this.app.interrupt();
+		else this.app.retry(row.id);
+	}
+
 	async handleInput(data: string) {
 		if (this.busy || this.app.view().stopping) return;
 		this.message = "";
 		this.busy = true;
 		try {
 			if (this.confirm) {
-				if (matchesKey(data, "y")) this.quit();
-				else if (matchesKey(data, "n") || matchesKey(data, "escape")) this.confirm = false;
+				const prompt = this.confirm;
+				if (matchesKey(data, "y")) {
+					this.confirm = undefined;
+					if (prompt.action === "Quit") this.quit();
+					else this.workerAction(prompt.action, prompt.row, true);
+				} else if (matchesKey(data, "n") || matchesKey(data, "escape")) this.confirm = undefined;
 			} else if (this.policyPrompt) {
 				const prompt = this.policyPrompt;
-				if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) this.confirm = true;
+				if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) this.confirm = { action: "Quit" };
 				else if (matchesKey(data, "escape")) {
 					this.deferred.add(prompt.repo);
 					this.policyPrompt = undefined;
@@ -157,7 +177,7 @@ export class Dashboard implements Component, Focusable {
 				const saving = this.editInput(this.draft, data);
 				if (saving) await saving;
 			} else if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) {
-				this.confirm = true;
+				this.confirm = { action: "Quit" };
 			} else if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
 				this.tab = (this.tab + (matchesKey(data, "tab") ? 1 : tabs.length - 1)) % tabs.length;
 				this.rows = [];
@@ -166,6 +186,10 @@ export class Dashboard implements Component, Focusable {
 			} else {
 				const index = this.index;
 				const row = this.rows[index];
+				if (tabs[this.tab] === "Workers" && (matchesKey(data, "x") || matchesKey(data, "r"))) {
+					this.workerAction(matchesKey(data, "x") ? "Interrupt" : "Retry", row);
+					return;
+				}
 				if (!row) return;
 				const { id } = row;
 				if (matchesKey(data, "j") || matchesKey(data, "down")) this.selections[this.tab] = this.rows[index + 1]?.key ?? row.key;
@@ -175,13 +199,9 @@ export class Dashboard implements Component, Focusable {
 				else if (row.question && (matchesKey(data, "a") || matchesKey(data, "enter") || matchesKey(data, "e"))) {
 					await this.edit(row, matchesKey(data, "e"));
 					return;
-				} else if (!row.question && matchesKey(data, "r") && this.app.view().errors.has(id)) {
-					this.app.retry(id);
-				} else if (matchesKey(data, "x") && row.run) {
-					const active = this.app.view().active;
-					if (active?.id === id && active.started === row.run.started) this.app.interrupt();
 				} else if (tabs[this.tab] === "Tasks") {
-					if (matchesKey(data, "p")) {
+					if (matchesKey(data, "r") && this.app.view().errors.has(id)) this.app.retry(id);
+					else if (matchesKey(data, "p")) {
 						const view = this.app.view();
 						const repo = view.snapshot.items.get(id)?.item.repos[0];
 						if (repo && view.missingPolicies.has(repo)) this.deferred.delete(repo);
@@ -208,7 +228,7 @@ export class Dashboard implements Component, Focusable {
 	render(width: number): string[] {
 		this.policyVisible = false;
 		const height = this.tui.terminal.rows;
-		if (width < 12 || height < 5) return [truncateToWidth(this.confirm ? "Quit? y/n" : "Resize terminal", width)];
+		if (width < 12 || height < 5) return [truncateToWidth(this.confirm ? `${this.confirm.action}? y/n` : "Resize terminal", width)];
 		const view = this.app.view();
 		const tab = tabs[this.tab];
 		const count = view.inbox.length;
@@ -262,7 +282,11 @@ export class Dashboard implements Component, Focusable {
 			const actions = tab === "Tasks" ? (view.missingPolicies.size ? "p policy   h/l fold" : "h/l fold   r retry") : tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
 			hints = `Tab views   j/k move   ${actions}   ^U/D details   q quit`;
 		}
-		footer.push(this.confirm ? warning("Quit and stop workers?  y yes · n/Esc cancel") : muted(hints));
+		const prompt = this.confirm;
+		if (prompt) {
+			const question = prompt.action === "Quit" ? "Quit and stop workers" : `${prompt.action} #${prompt.row.id}`;
+			footer.push(warning(`${plain(question)}?  y yes · n/Esc cancel`));
+		} else footer.push(muted(hints));
 		const wrapped = detail.flatMap(entry => renderDetail(entry, width));
 		this.page = Math.max(1, height - lines.length - footer.length - 1);
 		const max = Math.max(0, wrapped.length - this.page);
