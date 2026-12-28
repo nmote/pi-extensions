@@ -32,7 +32,7 @@ export class RpcProcess {
 	private process?: ChildProcessWithoutNullStreams;
 	private readonly pending = new Map<
 		string,
-		{ resolve: (response: Record<string, any>) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
+		{ resolve: (response: Record<string, any>) => void; reject: (error: Error) => void; timer: NodeJS.Timeout | undefined }
 	>();
 	private requestId = 0;
 	private stderr = "";
@@ -144,7 +144,7 @@ export class RpcProcess {
 		return (await this.send({ type: "get_state" }, options.timeoutMs)).data;
 	}
 
-	async send(command: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Record<string, any>> {
+	async send(command: Record<string, unknown>, timeoutMs: number | null = REQUEST_TIMEOUT_MS): Promise<Record<string, any>> {
 		const child = this.process;
 		if (!child || child.exitCode !== null || child.signalCode !== null || !child.stdin.writable) {
 			throw new Error(`Subagent process is not running${this.stderr ? `: ${this.stderr.trim()}` : ""}`);
@@ -153,7 +153,7 @@ export class RpcProcess {
 		const id = `req_${++this.requestId}`;
 		const message = `${JSON.stringify({ ...command, id })}\n`;
 		return new Promise<Record<string, any>>((resolve, reject) => {
-			const timer = setTimeout(() => {
+			const timer = timeoutMs === null ? undefined : setTimeout(() => {
 				this.pending.delete(id);
 				reject(new Error(`Timed out waiting for RPC response to ${String(command.type)}`));
 			}, timeoutMs);

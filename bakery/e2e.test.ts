@@ -20,7 +20,7 @@ const fixture = {
 	extension: join(import.meta.dirname, "fixtures/provider.ts"),
 };
 
-async function run(count: number, liveCosts?: Set<number>) {
+async function run(count: number, liveCosts?: Set<number>, pauseAfterTool?: string) {
 	const initial = git(second, "rev-parse", "main");
 	const app = new Bakery(store, opts => {
 		if (opts.cwd.startsWith(second + "/")) assert.equal(git(second, "rev-parse", "main"), initial, "only the root can land");
@@ -33,7 +33,13 @@ async function run(count: number, liveCosts?: Set<number>) {
 			const timer = setTimeout(() => fail(new Error(JSON.stringify([app.view().notice, app.view().recent, app.view().active]))), 90_000);
 			app.subscribe(() => {
 				const { recent, notice, active } = app.view();
-				for (const run of active) if (run.cost !== undefined) liveCosts?.add(run.cost);
+				for (const run of active) {
+					if (run.cost !== undefined) liveCosts?.add(run.cost);
+					if (run.id === pauseAfterTool && run.activity.some(a => a.kind === "tool" && a.status === "success")) {
+						pauseAfterTool = undefined;
+						void app.setPaused(run.id, true).catch(fail);
+					}
+				}
 				if (notice || recent.length >= count || recent.some(r => r.id !== "cccccc" && app.view().errors.has(r.id))) {
 					clearTimeout(timer);
 					if (notice) fail(new Error(notice));
@@ -64,7 +70,7 @@ try {
 	const config = (file: string, value: unknown) => writeFileSync(join(home, file), JSON.stringify(value));
 	const repositories = { [first]: { delivery: "local" }, [second]: { delivery: "local" } };
 	config("bakery.json", { repositories });
-	config("settings.json", { defaultProvider: "bakery-fixture", defaultModel: "test", retry: { enabled: false } });
+	config("settings.json", { defaultProvider: "bakery-fixture", defaultModel: "test", retry: { enabled: false }, compaction: { keepRecentTokens: 1 } });
 	config("extensions/small-model.json", { provider: "bakery-fixture", model: "test" });
 	config("extensions/auto-approve.json", { imports: ["builtin:defaults"], deny: [{ tool: "bash", pattern: "^touch denied$" }], allow: [
 		{ tool: "bash", pattern: "^printf '(blue|green)\\\\n' > bakery\\.txt && git add -- bakery\\.txt && git commit -m 'Add bakery color' -- bakery\\.txt$", allowShellOperators: true },
@@ -178,4 +184,19 @@ try {
 	const escalated = await store.load();
 	assert.equal(escalated.items.get("kkkkkk")!.item.bakery?.wait?.until, "child_completed");
 	assert.equal(pending(escalated).find(q => q.thread.id === question)?.recipient, "human");
+
+	items.clear();
+	await new Bakery(store).setPaused("cccccc", true);
+	add("pppppp", "FIXTURE_PAUSE");
+	await store.commit(items, []);
+	const [paused] = await run(1, undefined, "pppppp");
+	assert.equal(paused.outcome, "paused", JSON.stringify(paused));
+	assert.ok((await store.load()).items.get(paused.id)!.item.bakery?.pausedAt);
+	assert.equal(git(first, "show", "main:bakery.txt"), "blue");
+	assert.equal(git(first, "show", "bakery-pppppp:bakery.txt"), "green");
+	await new Bakery(store).setPaused(paused.id, false);
+	const [continued] = await run(1);
+	assert.equal(continued.session, paused.session);
+	assert.equal(continued.outcome, "finished", JSON.stringify(continued));
+	assert.equal(git(first, "show", "main:bakery.txt"), "green");
 } finally { rmSync(root, { recursive: true, force: true }); }

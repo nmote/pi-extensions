@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { defaultBranch } from "../../bakery/policy.ts";
-import { assigned, dependencyBlock } from "../../bakery/model.ts";
+import { assigned, dependencyBlock, pausedBy } from "../../bakery/model.ts";
 import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../backlog/association.ts";
 import { expandHome } from "../backlog/repo.ts";
@@ -37,11 +37,12 @@ export default function bakery(pi: ExtensionAPI) {
 	const unsubscribe = pi.events.on("subagents:work-probe", probe => { outstanding = probe as () => boolean; });
 	pi.on("session_shutdown", () => unsubscribe());
 
-	const check = (snapshot: StoreSnapshot, signal?: AbortSignal) => {
+	const check = (snapshot: StoreSnapshot, signal?: AbortSignal, allowPaused = false) => {
 		signal?.throwIfAborted();
 		const item = snapshot.items.get(id)?.item;
 		if (stopped || !item || !assigned(item) || item.repos.length !== 1 || realpathSync(expandHome(item.repos[0])) !== root ||
 			!sessionId || item.bakery?.sessions?.at(-1) !== sessionId) throw new Error("Bakery assignment or session changed");
+		if (!allowPaused && pausedBy(snapshot, item)) throw new Error("Bakery paused; record progress and end the turn");
 		if (mode === "task") {
 			const blocker = dependencyBlock(snapshot, item) ?? item.bakery.wait?.reason;
 			if (blocker) throw new Error(blocker);
@@ -52,7 +53,7 @@ export default function bakery(pi: ExtensionAPI) {
 		try {
 			if (ctx.mode !== "rpc" || ctx.sessionManager.getSessionId() !== sessionId) throw new Error("Unexpected Bakery session");
 			assertWorkerPolicy(pi);
-			check(await store.load());
+			check(await store.load(), undefined, true);
 			const tools = workerTools(false);
 			pi.setActiveTools(tools);
 			const active = pi.getActiveTools();
@@ -97,10 +98,16 @@ export default function bakery(pi: ExtensionAPI) {
 		});
 	}
 	if (mode === "answer") {
+		let windingDown = false;
+		pi.registerCommand("bakery-pause", {
+			description: "Stop supervisor reminders for this run",
+			async handler() { windingDown = true; },
+		});
 		pi.on("agent_before_settle", async (event, ctx) => {
 			if (stopped || event.outcome !== "completed" || event.continue) return;
 			const snapshot = await store.load();
-			check(snapshot, ctx.signal);
+			if (windingDown) return;
+			check(snapshot, ctx.signal, true);
 			const owed = pending(snapshot).filter(q => q.recipient === id);
 			if (!owed.length) { complete(ctx, "answered"); return; }
 			return { entries: [...event.entries, {

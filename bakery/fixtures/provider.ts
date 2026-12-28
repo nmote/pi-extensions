@@ -29,6 +29,14 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 			const [{ origin, thread }] = JSON.parse(prompt.slice(prompt.indexOf("[{")));
 			return call("escalate", { origin, thread: thread.id, version: thread.messages.length });
 		}
+		if (prompt.includes("FIXTURE_PAUSE")) {
+			if (JSON.stringify(messages).includes("COMPACTED_GREEN")) {
+				if (!step) return call("bash", { command: validation });
+				return call("finish", evidence);
+			}
+			if (step > 20) throw new Error("Missing pause request or compacted history");
+			return call("bash", { command: step ? "git status --short" : commit("green") });
+		}
 		if (step === 0 && prompt.includes("FIXTURE_DENY")) return call("bash", { command: "touch denied" });
 		if (prompt.includes("FIXTURE_DENY")) {
 			if (step === 1) return call("ask", { question: "Policy blocked", kind: "guidance_change" });
@@ -83,7 +91,18 @@ export default function (pi: ExtensionAPI) {
 					options?.signal?.throwIfAborted();
 					const payload = await options?.onPayload?.(context, model) ?? context;
 					await options?.onResponse?.({ status: 200, headers: {} }, model);
-					const block = nextCall(payload as TranscriptContext);
+					const transcript = payload as TranscriptContext;
+					const lastUser = [...transcript.messages].reverse().find(m => m.role === "user");
+					const summary = JSON.stringify(lastUser)?.includes("<transcript>");
+					if (summary || JSON.stringify(lastUser)?.includes("Bakery pause requested")) {
+						const text = summary ? "COMPACTED_GREEN" : "Green committed; validation pending.";
+						stream.push({ type: "start", partial: message });
+						message.content.push({ type: "text", text });
+						message.stopReason = "stop";
+						stream.push({ type: "done", reason: "stop", message });
+						return;
+					}
+					const block = nextCall(transcript);
 					await options?.onProviderStreamEvent?.(block, model);
 					options?.signal?.throwIfAborted();
 					stream.push({ type: "start", partial: message });

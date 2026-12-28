@@ -4,7 +4,7 @@ import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts"
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
 import { expandHome } from "../exts/backlog/repo.ts";
 import { workerLimits } from "./policy.ts";
-import { type Activity, ancestors, type App, assigned, deliveryMode, dependencyBlock, type Run, schedule, type View } from "./model.ts";
+import { type Activity, ancestors, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
 import { assignment } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
@@ -80,6 +80,7 @@ interface Job {
 	run: Run;
 	cancel: AbortController;
 	worker?: Worker;
+	pausing?: boolean;
 	monitor?: (snapshot: StoreSnapshot) => void;
 	done?: Promise<void>;
 }
@@ -108,6 +109,26 @@ export class Bakery implements App {
 		if (!job || job.cancel.signal.aborted) return;
 		job.cancel.abort(reason);
 		void job.worker?.interrupt().catch(error => this.notice(error));
+	}
+	async setPaused(id: string, paused: boolean) {
+		const snapshot = await mutateTask(this.store, id, (item, snapshot) => {
+			if (paused) (item.bakery ??= {}).pausedAt ??= new Date().toISOString();
+			else if (item.bakery) delete item.bakery.pausedAt;
+			return snapshot;
+		});
+		this.state.snapshot = snapshot;
+		this.wake.abort();
+		if (paused) for (const job of this.jobs.values()) this.pauseIfNeeded(job, snapshot);
+		this.notify();
+	}
+	private pauseIfNeeded(job: Job, snapshot: StoreSnapshot) {
+		const { id } = job.run;
+		const item = snapshot.items.get(id)?.item;
+		if (job.pausing || !item || !pausedBy(snapshot, item)) return;
+		job.pausing = true;
+		void job.worker?.pause(true).catch(error => {
+			if (this.jobs.get(id) === job) this.interrupt(id, new Error(String(error)));
+		});
 	}
 	retry(id: string) { this.state.errors.delete(id); this.wake.abort(); this.notify(); }
 	async quit() {
@@ -186,7 +207,7 @@ export class Bakery implements App {
 			const eligible = (snapshot: StoreSnapshot) => {
 				signal.throwIfAborted();
 				const others = this.reservations().filter(key => key !== id);
-				return sameRepo(snapshot, original, id) && schedule(snapshot, this.state.errors, others).candidates
+				return !job.pausing && sameRepo(snapshot, original, id) && schedule(snapshot, this.state.errors, others).candidates
 					.some(next => next.id === id && next.mode === mode);
 			};
 			if (mode === "task" && delivery === "pr") return;
@@ -215,16 +236,21 @@ export class Bakery implements App {
 				const updates = mode === "task" ? briefing(item, snapshot) : "";
 				return { updates, prompt: assignment(item, snapshot, mode, updates, delivery) };
 			});
-			if (!start) return;
+			if (!start || job.pausing) return;
 			signal.throwIfAborted();
 			startSession(this.state.recent, run, ws.session);
 			let sent = start.updates;
 			const worker = job.worker = this.startWorker({ ...ws, store: this.store, id, mode, delivery, prompt: start.prompt, onEvent: event => {
+				if (event.type === "pause_compaction_failed") {
+					const text = `#${id} pause compaction failed: ${event.error}`;
+					append(run, { kind: "error", text });
+					return this.notice(text);
+				}
 				if (event.type === "message_end" && event.message.role === "user") sent = "";
 				if (activity(run, event)) this.notify();
 			} });
 			this.notify();
-			let paused = false;
+			let dependencyPaused = false;
 			const failed = (error: unknown) => { if (this.jobs.get(id) === job) this.interrupt(id, new Error(String(error))); };
 			job.monitor = snapshot => {
 				if (signal.aborted) return;
@@ -237,9 +263,10 @@ export class Bakery implements App {
 					if (this.jobs.has(parent) || this.survivors.has(parent)) throw new Error(`Active ancestor ${parent}; retry task`);
 				}
 				if (deliveryMode(snapshot, current.item) !== delivery) throw new Error("Delivery authority changed; retry task");
-				if (mode !== "task" || paused || current.item.bakery?.wait) return;
+				this.pauseIfNeeded(job, snapshot);
+				if (job.pausing || mode !== "task" || dependencyPaused || current.item.bakery?.wait) return;
 				if (dependencyBlock(snapshot, current.item)) {
-					paused = true;
+					dependencyPaused = true;
 					void worker.pause().catch(failed);
 				} else {
 					const updates = briefing(current.item, snapshot);

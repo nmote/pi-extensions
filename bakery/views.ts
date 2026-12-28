@@ -1,12 +1,13 @@
 import type { BacklogItem } from "../exts/backlog/store.ts";
 import { acceptedAt, type Pending } from "../exts/backlog/threads.ts";
-import type { Activity, Run, View } from "./model.ts";
+import { type Activity, ancestors, pausedBy, type Run, type View } from "./model.ts";
 
 export interface Row {
 	key: string;
 	id: string;
 	label: string;
 	taskStatus?: BacklogItem["status"];
+	explicitPause?: boolean;
 	detail: () => (string | Activity)[];
 	parent?: string;
 	branch?: boolean;
@@ -14,18 +15,18 @@ export interface Row {
 	run?: Run;
 }
 
-function taskContext(view: View, item: BacklogItem): string {
+function taskContext(view: View, item: BacklogItem, paused: boolean): string {
 	const { id, status, assignedTo } = item;
 	const active = view.active.find(run => run.id === id);
 	const blocker = view.blockers.get(id);
 	const error = view.errors.get(id);
 	const owner = assignedTo === "bakery" ? undefined : assignedTo ?? "unassigned";
-	const queued = !owner && !active && !blocker && !error && (status === "open" || status === "in_progress");
+	const queued = !paused && !owner && !active && !blocker && !error && (status === "open" || status === "in_progress");
 	return [owner, active && `running ${active.mode}`, queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
 }
 
-function taskDetail(view: View, item: BacklogItem): string[] {
-	const state = [item.status, taskContext(view, item)].filter(Boolean).join(" · ");
+function taskDetail(view: View, item: BacklogItem, pause: string, context: string): string[] {
+	const state = [item.status, pause, context].filter(Boolean).join(" · ");
 	const lines = [`#${item.id} ${item.title}`, state, item.repos.join(", ")];
 	if (item.dependsOn?.length) lines.push(`Depends on: ${item.dependsOn.join(", ")}`);
 	for (const d of [...(item.bakery?.deliveries ?? [])].reverse()) {
@@ -53,15 +54,22 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 	const { items } = view.snapshot;
 	const children = new Map<string, BacklogItem[]>();
 	const roots: BacklogItem[] = [];
+	const running = new Set<string>();
+	for (const { id } of view.active) {
+		running.add(id);
+		const item = items.get(id)?.item;
+		if (item) for (const parent of ancestors(view.snapshot, item)) running.add(parent);
+	}
+	const tracked = (item?: BacklogItem) => item?.assignedTo === "bakery" || !!item?.bakery?.pausedAt;
 	for (const { item } of items.values()) {
 		if (item.parent) {
 			if (!children.has(item.parent)) children.set(item.parent, []);
 			children.get(item.parent)!.push(item);
 		}
-		if (item.assignedTo !== "bakery") continue;
+		if (!tracked(item)) continue;
 		let parent = item.parent;
 		const seen = new Set<string>();
-		while (parent && !seen.has(parent) && items.get(parent)?.item.assignedTo !== "bakery") {
+		while (parent && !seen.has(parent) && !tracked(items.get(parent)?.item)) {
 			seen.add(parent);
 			parent = items.get(parent)?.item.parent;
 		}
@@ -69,12 +77,12 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 	}
 	// Promote descendants through hidden parents, skipping entire chains of capped history.
 	function visible(group: BacklogItem[], activeOnly = false): BacklogItem[] {
-		return group.flatMap(item => item.status === "dropped" || (activeOnly && item.status === "done")
+		return group.flatMap(item => !item.bakery?.pausedAt && (item.status === "dropped" || (activeOnly && item.status === "done"))
 			? visible(children.get(item.id) ?? [], activeOnly) : [item]);
 	}
 	const active: BacklogItem[] = [];
 	const done: BacklogItem[] = [];
-	for (const item of visible(roots)) (item.status === "done" ? done : active).push(item);
+	for (const item of visible(roots)) (item.status === "done" && !item.bakery?.pausedAt ? done : active).push(item);
 	done.sort(compareTasks);
 	for (const hidden of done.splice(10)) active.push(...visible(children.get(hidden.id) ?? [], true));
 	const rows: Row[] = [];
@@ -87,8 +95,16 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 		const branch = descendants.length > 0;
 		const open = expanded.has(id);
 		const prefix = "  ".repeat(depth) + (branch ? open ? "▾" : "▸" : "·");
-		const label = [`${prefix} #${id}  ${item.title}`, taskContext(view, item)].filter(Boolean).join("  ·  ");
-		rows.push({ key: id, id, parent, branch, taskStatus: item.status, label, detail: () => taskDetail(view, item) });
+		const source = pausedBy(view.snapshot, item);
+		let pause = "";
+		if (source) {
+			pause = running.has(id) ? "Pausing" : "Paused";
+			if (source !== id) pause += ` via #${source}`;
+		}
+		const context = taskContext(view, item, !!source);
+		const label = `${prefix} #${id}  ` + [pause, item.title, context].filter(Boolean).join(" · ");
+		rows.push({ key: id, id, parent, branch, taskStatus: item.status, explicitPause: source === id, label,
+			detail: () => taskDetail(view, item, pause, context) });
 		if (open) for (const child of descendants.sort(compareTasks)) visit(child, depth + 1, id);
 	}
 	for (const root of active.sort(compareTasks).concat(done)) visit(root, 0);

@@ -233,7 +233,8 @@ export class Dashboard implements Component, Focusable {
 					await this.edit(row, matchesKey(data, "e"));
 					return;
 				} else if (tabs[this.tab] === "Tasks") {
-					if (matchesKey(data, "r") && this.app.view().errors.has(id)) this.app.retry(id);
+					if (matchesKey(data, "space") && row.taskStatus) await this.app.setPaused(id, !row.explicitPause);
+					else if (matchesKey(data, "r") && this.app.view().errors.has(id)) this.app.retry(id);
 					else if (matchesKey(data, "p")) {
 						const view = this.app.view();
 						const repo = view.snapshot.items.get(id)?.item.repos[0];
@@ -314,7 +315,9 @@ export class Dashboard implements Component, Focusable {
 			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
 			history = row?.run?.activity;
 			discarded = row?.run?.discarded ?? 0;
-			const actions = tab === "Tasks" ? (view.missingPolicies.size ? "p policy   h/l fold" : "h/l fold   r retry") : tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
+			const actions = tab === "Tasks"
+				? `Space ${row?.explicitPause ? "resume" : "pause"}   h/l fold   ${view.missingPolicies.size ? "p policy" : "r retry"}`
+				: tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
 			hints = `Tab views   j/k move   ${actions}   ^U/D details   q quit`;
 		}
 		const prompt = this.confirm;

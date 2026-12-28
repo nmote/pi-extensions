@@ -40,6 +40,7 @@ export interface App {
 	view(): View;
 	subscribe(fn: () => void): () => void;
 	interrupt(id: string): void;
+	setPaused(id: string, paused: boolean): Promise<void>;
 	retry(id: string): void;
 	quit(): Promise<void>;
 }
@@ -61,6 +62,11 @@ export function ancestors(snapshot: StoreSnapshot, item: BacklogItem) {
 	const ids = new Set<string>();
 	for (let id = item.parent; id && !ids.has(id); id = snapshot.items.get(id)?.item.parent) ids.add(id);
 	return ids;
+}
+
+export function pausedBy(snapshot: StoreSnapshot, item: BacklogItem) {
+	if (item.bakery?.pausedAt) return item.id;
+	for (const id of ancestors(snapshot, item)) if (snapshot.items.get(id)?.item.bakery?.pausedAt) return id;
 }
 
 export function dependencyBlock(snapshot: StoreSnapshot, item: BacklogItem) {
@@ -96,6 +102,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 			if (owed.has(id)) blockers.set(id, `Cannot answer: ${item.status}`);
 			continue;
 		}
+		if (pausedBy(snapshot, item)) continue;
 		if (item.repos.length !== 1) {
 			blockers.set(id, "Bakery requires exactly one repository");
 			continue;

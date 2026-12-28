@@ -17,6 +17,7 @@ const threadSchema = Type.Object({
 	}, strict), { minItems: 1 }),
 }, strict);
 const bakerySchema = Type.Object({
+	pausedAt: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$" })),
 	sessions: Type.Optional(Type.Array(session)),
 	base: Type.Optional(ref), branch: Type.Optional(ref),
 	landing: Type.Optional(Type.Object({

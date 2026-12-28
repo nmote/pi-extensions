@@ -4,6 +4,7 @@ import type { BacklogStore } from "../exts/backlog/store.ts";
 import { RpcProcess } from "../exts/background-tasks/subagents/rpc.ts";
 import { assertTaskStopped, beginRun, finishRun, recordGroup } from "../exts/shared/bakery-groups.ts";
 import type { deliveryMode } from "./model.ts";
+import { windDown } from "./prompt.ts";
 
 export { acquireScheduler, assertTaskStopped } from "../exts/shared/bakery-groups.ts";
 
@@ -24,7 +25,7 @@ type Outcome = "suspended" | "finished" | "answered" | "paused" | "interrupted";
 export interface Worker {
 	done: Promise<Outcome>;
 	interrupt(): Promise<void>;
-	pause(): Promise<void>;
+	pause(explicit?: boolean): Promise<void>;
 	steer(text: string): Promise<void>;
 }
 
@@ -58,7 +59,9 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 	let armed = false;
 	let prompted = false;
 	let waiting = false;
-	let pausing = false;
+	let pausing: "dependency" | "explicit" | undefined;
+	let windDownReceived = false;
+	let compacting = false;
 	let closed = false;
 	let runDir: string | undefined;
 	let registered = false;
@@ -74,6 +77,11 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		complete(outcome);
 	}
 	function fail(error: unknown) {
+		if (closed) return;
+		if (compacting) {
+			opts.onEvent({ type: "pause_compaction_failed", error: String(error) });
+			return end("paused");
+		}
 		end(error instanceof Error ? error : new Error(String(error)));
 	}
 
@@ -82,13 +90,33 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		if (!closed) opts.onEvent({ type: "session_cost", cost: stats?.data?.cost });
 	}
 
+	async function compact() {
+		compacting = true;
+		try {
+			// Pi persists the summary before replying. Model work has no RPC deadline.
+			const response = await rpc.send({ type: "compact" }, null);
+			if (!response.data?.summary) throw new Error("Pi returned no summary");
+			await refreshCost();
+			end("paused");
+		} catch (error) { fail(error); }
+	}
+
 	async function event(e: Record<string, any>) {
 		if (e.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(e.method)) {
 			rpc.sendUiResponse({ type: "extension_ui_response", id: e.id, cancelled: true });
 		}
 		opts.onEvent(e);
 		if (closed) return;
-		if (e.type === "extension_error") throw new Error(`${e.extensionPath}: ${e.error}`);
+		if (e.type === "extension_error") {
+			const error = `${e.extensionPath}: ${e.error}`;
+			if (compacting) return opts.onEvent({ type: "pause_compaction_failed", error });
+			throw new Error(error);
+		}
+		if (pausing === "explicit" && e.type === "message_end" && e.message?.role === "user") {
+			const { content } = e.message;
+			const text = typeof content === "string" ? content : content.map((part: any) => part.text).join("\n");
+			if (text === windDown(opts.mode)) windDownReceived = true;
+		}
 		if (e.type === "extension_ui_request") {
 			if (e.method === "setStatus" && e.statusKey === "autonomous") armed = !!e.statusText;
 			if (e.method !== "notify" || !e.message?.startsWith("bakery:")) return;
@@ -108,11 +136,14 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		if ((e.type === "message_end" && e.message?.usage) || e.type === "compaction_end" || e.type === "agent_settled") {
 			await refreshCost();
 		}
-		if (e.type === "agent_settled") {
+		if (e.type === "agent_settled" && !closed && !compacting) {
 			if (terminal) end(terminal);
 			else if (e.aborted) fail("Worker aborted unexpectedly");
 			else if (waiting) waiting = false;
-			else if (pausing) end("paused");
+			else if (pausing === "explicit") {
+				// Disabling reminders can settle the original turn before the pause prompt arrives.
+				if (windDownReceived) void compact();
+			} else if (pausing) end("paused");
 			else fail(providerError || "Worker settled without a Bakery result");
 		}
 	}
@@ -176,14 +207,23 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 			end("interrupted");
 			await done;
 		},
-		async pause() {
-			if (closed || terminal || pausing) return;
-			pausing = true;
+		async pause(explicit = false) {
+			if (closed || terminal || (pausing && (!explicit || pausing === "explicit"))) return;
+			const reason = explicit ? "explicit" : "dependency";
+			pausing = reason;
 			if (!prompted) return end("paused");
 			try {
-				await command("/pause");
+				await started;
+				if (closed || terminal || pausing !== reason) return;
+				await command(opts.mode === "task" ? "/pause" : "/bakery-pause");
 				if (armed) throw new Error("Pi failed to pause autonomy");
-				if (!closed && !terminal) await send("steer", "A dependency is blocking this task. Stop work, record progress and end the turn.");
+				if (closed || terminal || pausing !== reason) return;
+				if (!explicit) {
+					await send("steer", "A dependency is blocking this task. Stop work, record progress and end the turn.");
+					return;
+				}
+				const response = await rpc.send({ type: "prompt", message: windDown(opts.mode), streamingBehavior: "steer" }, timeout);
+				if (!["queued", "started"].includes(response.data?.disposition)) throw new Error("Pi did not accept the pause prompt");
 			} catch (error) { fail(error); }
 		},
 		async steer(text) {

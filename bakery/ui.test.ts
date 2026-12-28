@@ -68,6 +68,12 @@ try {
 	const app: App = {
 		store, view: () => view, subscribe: () => () => {}, quit: async () => { actions.push("quit"); },
 		interrupt: id => actions.push(`interrupt ${id}`), retry: id => actions.push(`retry ${id}`),
+		async setPaused(id, paused) {
+			const item = view.snapshot.items.get(id)!.item;
+			item.bakery ??= {};
+			if (paused) item.bakery.pausedAt = new Date().toISOString();
+			else delete item.bakery.pausedAt;
+		},
 	};
 	const tui = new TuiAltScreen(new class extends ProcessTerminal {
 		get rows() { return 24; }
@@ -106,6 +112,23 @@ try {
 			assert(rows.every(line => visibleWidth(line) <= width));
 			assert.deepEqual(rows.map(line => stripTerminalSequences(line).slice(0, 8)), ["› ◐ WIP ", "  ○ OPEN", "  ✓ DONE"]);
 		}
+	}
+	{
+		view.snapshot = structuredClone(snapshot);
+		view.snapshot.items.get(child.id)!.item.assignedTo = "bakery";
+		view.active = [{ ...run, id: child.id }];
+		assert.match(await press(" "), /#aaaaaa  Pausing/);
+		view.snapshot.items.get(root.id)!.item.assignedTo = "other";
+		assert.match(await press("l"), /#bbbbbb  Pausing via #aaaaaa/);
+		view.active = [];
+		assert.match(frame(), /#aaaaaa  Paused.*\n.*#bbbbbb  Paused via #aaaaaa/);
+		assert.doesNotMatch(frame(), /queued/);
+		assert.match(await press("j", " "), /Space resume/);
+		assert.match(await press("k", " "), /#bbbbbb  Paused · Toast/);
+		assert.doesNotMatch(await press(" "), /Paused/);
+		view.snapshot = snapshot;
+		view.active = [run];
+		frame();
 	}
 	assert.match(await press("l", "j"), /Toast.*other/);
 	assert.match(await press("\t", "e"), /Inherited from #aaaaaa/);

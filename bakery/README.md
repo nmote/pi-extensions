@@ -14,9 +14,13 @@ All `maxWorkers` values must be positive integers and are read only at startup. 
 
 Missing or invalid policy blocks pickup, including children. Bakery selects `origin` if present, otherwise the alphabetically first remote. It checks that remote’s cached `HEAD`, then queries only that remote. Worktrees start from the local default branch if present, otherwise its remote-tracking ref. Without remotes the primary checkout must be on `main` or `master`. Inspect held items and retry after fixing discovery failures.
 
-- **Tasks:** `j/k` select, `h/l` fold, `Ctrl-U/D` scroll details. `Tab` switches views.
+- **Tasks:** `j/k` select, `h/l` fold, `Space` pause or resume the selected subtree, `Ctrl-U/D` scroll details. `Tab` switches views.
 - **Inbox:** `a` answer; `e` edit evaluator guidance. `Ctrl-S` saves, Escape cancels. Guidance requests require a human reply here. Editing policy and replying are separate; neither grants filesystem access.
 - **Workers:** Running Pi sessions appear first, then suspended sessions, then the 20 most recently completed sessions. During this Bakery process, resuming a session preserves its last 200 activity entries and scroll position. `Ctrl-U/D` scrolls; return to the bottom to follow. Time excludes suspension, tokens accumulate across runs, and cost is Pi’s session total. Use `j/k` to select a session, `x` to interrupt or `r` to retry after inspecting the error and workspace. Check the task ID and confirm with `y`. Interruptions and failures hold only that task until retry or restart. `q` then `y` stops all workers and exits; `n` or Escape cancels.
+
+Only Tasks can set or clear a pause. Pause works even on idle roots and blocks new work, including supervisor replies and new descendants, across restarts. `via #ID` identifies an inherited pause. Space on an inherited pause adds an independent pause. Resume clears only the selected item's pause; other pauses, waits, dependencies and error holds still apply.
+
+**Pausing** means workers are winding down without a deadline. They should validate and commit coherent work when practical, leave unfinished changes in place and record progress and next steps, not checkpoint or finish. Bakery asks Pi to compact each session after its final turn and waits for the summary before shutdown. If compaction fails, inspect Workers for the warning; the session remains resumable. **Paused** means no workers remain in the subtree. Interrupt (`x` in Workers) or quit stops work immediately without clearing pauses. Bakery won't restart workers just to wind down or compact.
 
 Review `.worktrees/backlog/ID`, branch `bakery-ID`, and delivery evidence in `backlog read`. `checkpoint` publishes a validated, independently useful commit without ending the session or releasing the workspace. `finish` alone signals final delivery, even when HEAD matches the latest checkpoint. Retry an interrupted delivery with the same tool and commit.
 

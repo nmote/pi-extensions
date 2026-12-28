@@ -13,6 +13,7 @@ const store = new BacklogStore(join(home, "backlog"));
 const [parent, a1, a2, b1, b2] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeeee"];
 const live = new Set<string>();
 const starts: string[] = [];
+const pauses: string[] = [];
 const app = new Bakery(store, ({ id }) => {
 	starts.push(id);
 	live.add(id);
@@ -20,20 +21,23 @@ const app = new Bakery(store, ({ id }) => {
 	return {
 		done: new Promise<"interrupted">(resolve => { stop = () => resolve("interrupted"); }),
 		async interrupt() { live.delete(id); stop(); },
-		async pause() {}, async steer() {},
+		async pause(explicit) {
+			if (explicit) pauses.push(id);
+		},
+		async steer() {},
 	};
 });
 
-async function until(ready: () => boolean) {
+async function until(ready: () => boolean, scheduler = app) {
 	await new Promise<void>((resolve, reject) => {
-		const timer = setTimeout(() => reject(new Error(JSON.stringify([starts, ...app.view().errors]))), 15_000);
+		const timer = setTimeout(() => reject(new Error(JSON.stringify([starts, ...scheduler.view().errors]))), 15_000);
 		const check = () => {
 			if (!ready()) return;
 			clearTimeout(timer);
 			unsubscribe();
 			resolve();
 		};
-		const unsubscribe = app.subscribe(check);
+		const unsubscribe = scheduler.subscribe(check);
 		check();
 	});
 }
@@ -76,6 +80,25 @@ try {
 	assert.match(app.view().errors.get(a1)!, /Active ancestor/);
 	await until(() => live.has(b1));
 	assert.deepEqual(live, new Set([b1, b2]));
+	const status = (await store.load()).items.get(parent)!.item.status;
+	await app.setPaused(parent, true);
+	assert.deepEqual(new Set(pauses), live, "both active descendants wind down");
+	assert.equal((await store.load()).items.get(parent)!.item.status, status);
+	await app.quit(); // Interrupt during wind-down.
+	const added = "ffffff";
+	const root = (await store.load()).items.get(parent)!.item;
+	await store.commit(new Map([[added, formatItem({ ...root, id: added, parent, bakery: undefined })]]), []);
+	const restart = new Bakery(store, () => { throw new Error("unexpected worker"); });
+	try {
+		await restart.start();
+		await until(() => restart.view().snapshot.items.has(added), restart);
+		assert.deepEqual(restart.view().active, [], "no restart to finish winding down, including new children");
+		await restart.setPaused(parent, false);
+		await until(() => restart.view().active.length > 0, restart);
+		await restart.setPaused(parent, true);
+		await until(() => !restart.view().active.length, restart);
+	} finally { await restart.quit(); }
+	assert.deepEqual([...restart.view().errors], [], "pause during provisioning prevents launch");
 } finally {
 	await app.quit();
 	rmSync(home, { recursive: true, force: true });

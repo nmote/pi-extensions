@@ -10,7 +10,7 @@ const ui = (fields: object) => output({ type: "extension_ui_request", ...fields 
 const notify = (type: string) => ui({ method: "notify", message: `bakery:${JSON.stringify({ type })}` });
 let active = false;
 for await (const line of createInterface({ input: process.stdin })) {
-	const { type, id, message, cancelled } = JSON.parse(line);
+	const { type, id, message, cancelled, streamingBehavior } = JSON.parse(line);
 	appendFileSync("commands", `${message ?? type}\n`);
 	const reply = (data?: object) => output({ type: "response", id, success: true, data });
 	if (type === "get_state") {
@@ -19,7 +19,13 @@ for await (const line of createInterface({ input: process.stdin })) {
 		reply({ sessionId, model: { id: "test" }, sessionFile: join(arg("--session-dir"), "test.jsonl") });
 	} else if (type === "prompt" && message.startsWith("/")) {
 		ui({ method: "setStatus", statusKey: "autonomous", statusText: message === "/autonomous" ? "armed" : undefined });
+		if (message === "/bakery-pause") output({ type: "agent_settled" });
 		reply({ disposition: "handled" });
+	} else if (type === "prompt" && streamingBehavior === "steer") {
+		reply({ disposition: sessionId === "pause-answer" ? "started" : "queued" });
+		output({ type: "message_end", message: { role: "user", content: message } });
+		appendFileSync("commands", "settling\n");
+		output({ type: "agent_settled" });
 	} else if (type === "prompt") {
 		active = true;
 		reply({ disposition: "started" });
@@ -39,6 +45,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 		if (!cancelled || id !== "unexpected") process.exit(1);
 		notify("answered");
 		output({ type: "agent_settled" });
+	} else if (type === "compact") {
+		if (sessionId === "pause-answer") output({ type: "response", id, success: false, error: "No compaction model" });
+		else reply({ summary: "Work in progress" });
 	} else if (type === "steer") {
 		reply({ disposition: "queued" });
 		output({ type: "agent_settled" });

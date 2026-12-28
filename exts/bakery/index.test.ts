@@ -28,6 +28,7 @@ function worker(mode: "task" | "answer") {
 	bakery({
 		on(name: string, handler: typeof messageEnd) { if (name === "message_end") messageEnd = handler; },
 		events: { on(_name: string, probe: (fn: () => boolean) => void) { probe(() => busy); } },
+		registerCommand() {},
 		registerTool(tool: { name: string }) { tools.set(tool.name, tool); },
 	} as unknown as ExtensionAPI);
 	const ctx = {
@@ -71,6 +72,10 @@ try {
 	await assert.rejects(task.call("finish", { ...input, validation: " " }), /evidence/);
 	await store.commit(new Map([[child, formatItem({ ...item, id: child, parent: id, bakery: undefined })]]), []);
 	await assert.rejects(deliver(), /Unfinished child/);
+	await mutateTask(store, item.parent, parent => { parent.bakery = { pausedAt: timestamp() }; });
+	await assert.rejects(task.call("checkpoint", input), /Bakery paused/);
+	await assert.rejects(deliver(), /Bakery paused/);
+	await mutateTask(store, item.parent, parent => { delete parent.bakery!.pausedAt; });
 	const first = git("rev-parse", "HEAD");
 	assert.equal((await task.call("checkpoint", input)).terminate, false);
 	await worker("task").call("checkpoint", input);
