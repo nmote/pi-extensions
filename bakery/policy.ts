@@ -79,26 +79,31 @@ export function policy(repo: string): Delivery {
 const run = promisify(execFile);
 
 export async function defaultBranch(repo: string, signal?: AbortSignal): Promise<string> {
+	return (await defaultBranchInfo(repo, signal)).branch;
+}
+
+export async function defaultBranchInfo(repo: string, signal?: AbortSignal): Promise<{ branch: string; trackingRef?: string }> {
 	const timeout = AbortSignal.timeout(15_000);
 	const options = {
 		cwd: expandHome(repo), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 		env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "false", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" },
 	};
 	const git = async (...args: string[]) => (await run("git", args, options)).stdout.trim();
-	const remotes = await git("remote");
-	if (!remotes) {
+	const remotes = (await git("remote")).split("\n");
+	const remote = remotes.includes("origin") ? "origin" : remotes.sort()[0];
+	if (!remote) {
 		const branch = await git("branch", "--show-current");
-		if (branch === "main" || branch === "master") return branch;
-	} else if (remotes.split("\n").includes("origin")) {
-		const head = await git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD").catch(error => {
+		if (branch === "main" || branch === "master") return { branch };
+	} else {
+		const prefix = `refs/remotes/${remote}/`;
+		const head = await git("symbolic-ref", "--quiet", `${prefix}HEAD`).catch(error => {
 			if (error.code !== 1) throw error;
 			return "";
 		});
-		const cached = /^refs\/remotes\/origin\/(.+)$/.exec(head)?.[1];
-		if (cached) return cached;
-		const remote = await git("ls-remote", "--symref", "origin", "HEAD");
-		const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(remote)?.[1];
-		if (branch) return branch;
+		if (head.startsWith(prefix)) return { branch: head.slice(prefix.length), trackingRef: head };
+		const advertised = await git("ls-remote", "--symref", "--", remote, "HEAD");
+		const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(advertised)?.[1];
+		if (branch) return { branch, trackingRef: prefix + branch };
 	}
 	throw new Error(`Cannot determine default branch for ${repo}`);
 }

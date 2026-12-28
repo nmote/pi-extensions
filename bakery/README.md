@@ -12,7 +12,7 @@ On startup, Bakery creates `~/.pi/agent/bakery.json` (or its equivalent in the c
 
 `maxWorkers` is a positive integer read at startup. It defaults to `2` even when omitted; set `1` for serial execution. Task and supervisor-answer workers share the limit. Subagents and suspended tasks don't count. Bakery fills free slots without preempting runs. Independent tasks, including siblings, can run in the same repository. A task never runs alongside its supervisor-answer session or an ancestor.
 
-Missing or invalid policy blocks pickup, including children. Bakery resolves `origin/HEAD`, then queries origin; without remotes the primary checkout must be on `main` or `master`. Inspect held items and retry after fixing discovery failures.
+Missing or invalid policy blocks pickup, including children. Bakery selects `origin` if present, otherwise the alphabetically first remote. It checks that remote’s cached `HEAD`, then queries only that remote. Worktrees start from the local default branch if present, otherwise its remote-tracking ref. Without remotes the primary checkout must be on `main` or `master`. Inspect held items and retry after fixing discovery failures.
 
 - **Tasks:** `j/k` select, `h/l` fold, `Ctrl-U/D` scroll details. `Tab` switches views.
 - **Inbox:** `a` answer; `e` edit evaluator guidance. `Ctrl-S` saves, Escape cancels. Guidance requests require a human reply here. Editing policy and replying are separate; neither grants filesystem access.

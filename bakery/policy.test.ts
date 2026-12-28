@@ -43,6 +43,10 @@ try {
 	await assert.rejects(defaultBranch(repo), /default branch/);
 	git("init", "-q", "-b", "stable/current", origin);
 	git("-C", origin, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-q", "--allow-empty", "-m", "initial");
+	git("-C", repo, "remote", "add", "pi", origin);
+	assert.equal(await defaultBranch(repo), "stable/current");
+	git("-C", repo, "remote", "add", "alpha", join(home, "offline"));
+	await assert.rejects(defaultBranch(repo), /ls-remote.*alpha/);
 	git("-C", repo, "remote", "add", "origin", origin);
 	configure({ [origin]: { delivery: "local" } });
 	assert.throws(() => policy(repo), /Missing/, "local remotes cannot grant delivery authority");

@@ -17,9 +17,14 @@ const root = checkout(repo);
 Object.assign(process.env, { PI_BACKLOG_DIR: store.dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test",
 	GIT_COMMITTER_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.org", GIT_COMMITTER_EMAIL: "test@example.org" });
 
-async function task(id: string) {
+async function assignment(id: string) {
 	const item: BacklogItem = { id, title: id, assignedTo: "bakery", status: "in_progress", repos: [repo], body: "", created: "0", updated: "0" };
 	await store.commit(new Map([[id, formatItem(item)]]), []);
+	return item;
+}
+
+async function task(id: string) {
+	const item = await assignment(id);
 	const reused = await provision(await repository(repo), `#${id}`);
 	const ws = await workspace(store, item, new AbortController().signal);
 	assert.equal(ws.managed.token, reused.managed.token);
@@ -108,4 +113,11 @@ try {
 	changed.git("commit", "--allow-empty", "-m", "follow-up");
 	assert.match(await stale(), /skipped: Worktree changed/);
 	assert.equal(changed.git("log", "-1", "--format=%s"), "follow-up");
+
+	root("remote", "add", "pi", repo);
+	root("update-ref", "refs/remotes/pi/stable", "main~1");
+	root("remote", "set-head", "pi", "stable");
+	const ws = await workspace(store, await assignment("hhhhhh"), new AbortController().signal);
+	assert.equal(ws.target, "stable");
+	assert.equal(ws.base, root("rev-parse", "main~1"));
 } finally { rmSync(dir, { recursive: true, force: true }); }
