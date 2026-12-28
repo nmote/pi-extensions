@@ -10,14 +10,17 @@ import { workspace } from "./workspace.ts";
 
 function activity(run: Run, event: Record<string, any>) {
 	const { message, assistantMessageEvent: delta } = event;
-	if (event.type === "message_end" && message.role === "assistant") {
+	if (event.type === "message_end" && message.role === "user") {
+		const text = typeof message.content === "string" ? message.content : message.content.map((part: any) => part.text).join("\n");
+		run.lines.push(`Bakery: ${text.slice(-2_000)}`);
+	} else if (event.type === "message_end" && message.role === "assistant") {
 		run.model = message.model;
 		run.tokens += message.usage?.totalTokens ?? 0;
 		if (message.errorMessage) run.lines.push(message.errorMessage);
 	} else if (delta?.type === "text_start") run.lines.push("");
 	else if (delta?.type === "text_delta") {
 		const last = run.lines.pop() ?? "";
-		run.lines.push(...(last + delta.delta).split("\n"));
+		run.lines.push(...(last + delta.delta).slice(-8_000).split("\n"));
 	} else if (event.type === "tool_execution_start") {
 		run.lines.push(`→ ${event.toolName} ${JSON.stringify(event.args).slice(0, 500)}`);
 	} else if (event.type === "tool_execution_end") {
@@ -75,6 +78,8 @@ export class Bakery implements App {
 				const next = await this.refresh();
 				if (next && !this.state.stopping) {
 					await assertNoSurvivors();
+					if (this.state.stopping) return;
+					delete this.state.notice;
 					await this.dispatch(next);
 					continue;
 				}
@@ -127,15 +132,12 @@ export class Bakery implements App {
 				if (activity(run, event)) this.notify();
 			} });
 			let paused = false;
-			const done = worker.done.then(outcome => ({ outcome }), error => ({ error }));
-			for (;;) {
-				const result = await Promise.race([done, delay(700)]);
-				if (result) {
-					if ("error" in result) throw result.error;
-					run.outcome = result.outcome;
-					if (signal.aborted || result.outcome === "interrupted") throw new Error("Interrupted; retry when ready");
-					break;
-				}
+			const settled = new AbortController();
+			const wake = () => settled.abort();
+			void worker.done.then(wake, wake);
+			while (!settled.signal.aborted) {
+				await delay(700, undefined, { signal: settled.signal }).catch(() => {});
+				if (settled.signal.aborted) break;
 				await this.refresh();
 				if (signal.aborted) continue;
 				const snapshot = this.state.snapshot;
@@ -157,6 +159,8 @@ export class Bakery implements App {
 					}
 				}
 			}
+			run.outcome = await worker.done;
+			if (signal.aborted || run.outcome === "interrupted") throw new Error("Interrupted; retry when ready");
 		} catch (error) {
 			await this.worker?.interrupt().catch(e => { if (e !== error) this.notice(e); });
 			run.outcome = String(error);
