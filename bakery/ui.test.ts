@@ -144,10 +144,16 @@ try {
 	start("d", "bash");
 	end("d", "bash", "界".repeat(80) + "\n" + "line\n".repeat(15) + "\x1b]52;c;secret\x07result");
 	assert.match(frame(15), /│ .*result/);
-	frame();
 	const history = (text: string) => text.split("\n").slice(3, -1);
+	const bottom = history(frame());
 	const previous = history(await press("\x15"));
-	assert(previous.includes("  │ first"));
+	assert.deepEqual(previous.slice(10), bottom.slice(0, 10));
+	const top = history(await press("\x15", "\x15"));
+	assert(top.includes("  │ first"));
+	assert.deepEqual(history(await press("\x15")), top);
+	assert.deepEqual(history(await press("\x04")).slice(0, 10), top.slice(10));
+	assert.deepEqual(history(await press("\x04", "\x04", "\x04")), bottom);
+	assert.deepEqual(history(await press("\x15")), previous);
 	activity(run, { assistantMessageEvent: { type: "text_delta", delta: "live" } });
 	assert.deepEqual(history(frame()), previous);
 	view.active.pop();

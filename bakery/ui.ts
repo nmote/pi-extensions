@@ -130,8 +130,8 @@ export class Dashboard implements Component, Focusable {
 		this.offset = 0;
 	}
 
-	private scroll(direction: number) {
-		this.offset = Math.max(0, this.offset + direction * this.page);
+	private scroll(lines: number) {
+		this.offset = Math.max(0, this.offset + lines);
 		const history = this.rows[this.index]?.run?.activity;
 		if (history) this.positions.set(history, { offset: this.offset });
 	}
@@ -199,10 +199,14 @@ export class Dashboard implements Component, Focusable {
 						this.policyPrompt = undefined;
 					}
 				}
-			} else if (matchesKey(data, "ctrl+d") || matchesKey(data, "pageDown")) {
-				this.scroll(1);
-			} else if (matchesKey(data, "ctrl+u") || matchesKey(data, "pageUp")) {
-				this.scroll(-1);
+			} else if (matchesKey(data, "ctrl+d")) {
+				this.scroll(Math.ceil(this.page / 2));
+			} else if (matchesKey(data, "ctrl+u")) {
+				this.scroll(-Math.ceil(this.page / 2));
+			} else if (matchesKey(data, "pageDown")) {
+				this.scroll(this.page);
+			} else if (matchesKey(data, "pageUp")) {
+				this.scroll(-this.page);
 			} else if (this.draft) {
 				const saving = this.editInput(this.draft, data);
 				if (saving) await saving;
