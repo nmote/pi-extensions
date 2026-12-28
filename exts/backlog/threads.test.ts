@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BacklogStore, formatItem, timestamp, type BacklogItem, type StoreSnapshot } from "./store.ts";
+import { mutateTask } from "./task.ts";
+import { ask, pending, respond, suspend, takeUpdates, wakeReason } from "./threads.ts";
+
+const [root, parent, child, other] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd"];
+function task(id: string, parent?: string): BacklogItem {
+	return {
+		id, parent, status: "in_progress", assignedTo: "bakery", title: id, body: "original", repos: ["/tmp/example"],
+		created: timestamp(), updated: timestamp(),
+	};
+}
+
+const store = new BacklogStore(await mkdtemp(join(tmpdir(), "bakery-threads-")));
+async function reset(...items: BacklogItem[]): Promise<StoreSnapshot> {
+	const writes = new Map(items.map((item) => [item.id, formatItem(item)]));
+	await store.commit(writes, [...(await store.load()).items.keys()].filter((id) => !writes.has(id)));
+	return store.load();
+}
+
+try {
+	const s = await reset(task(root), task(parent, root), task(child, parent), task(other, root));
+	const item = s.items.get(child)!.item;
+	const thread = ask(item, "Choose?", "question");
+	const target = () => pending(s)[0]?.recipient;
+	assert.equal(target(), parent);
+	respond(s, child, thread.id, 1, parent, "escalate", "");
+	assert.equal(target(), root);
+	item.parent = other;
+	assert.equal(target(), other);
+	assert.throws(() => respond(s, child, thread.id, 2, root, "answer", "wrong route"));
+	delete s.items.get(other)!.item.assignedTo;
+	assert.equal(target(), "human");
+	item.parent = parent;
+	assert.equal(target(), root);
+	respond(s, child, thread.id, 2, root, "answer", "A");
+	assert.equal(ask(item, "Why?", "question", thread.id), thread);
+	assert.equal(target(), parent);
+	assert.throws(() => respond(s, child, thread.id, 1, parent, "answer", "stale"));
+	respond(s, child, thread.id, 4, parent, "answer", "Because");
+	assert.equal(takeUpdates(s, child).length, 2);
+	const guidance = ask(item, "Allow?", "guidance_change");
+	assert.equal(target(), "human");
+	for (const author of [parent, "session:interactive"]) {
+		assert.throws(() => respond(s, child, guidance.id, 1, author, "answer", "yes"), /human/);
+	}
+	respond(s, child, guidance.id, 1, "human", "answer", "No");
+	assert.equal(item.guidance, undefined);
+	assert.equal(target(), undefined);
+
+	await reset(task(root));
+	const question = await mutateTask(store, root, (item) => ask(item, "Which?\n---\n\"", "question"));
+	await mutateTask(store, root, (item) => { item.body = "edited"; });
+	const answer = (version: number) => mutateTask(store, root, (_, s) =>
+		respond(s, root, question.id, version, "session:interactive", "answer", "First"));
+	const replies = await Promise.allSettled([answer(1), answer(1)]);
+	assert.equal(replies.filter((r) => r.status === "fulfilled").length, 1);
+	await mutateTask(store, root, (item, s) => {
+		assert.equal(item.body, "edited");
+		ask(item, "Independent?", "question");
+		assert.equal(suspend(s, root, "question_answered", "Need either"), false);
+		assert.match(takeUpdates(s, root).join(), /session:interactive: First/);
+		ask(item, "Second?", "question", question.id);
+		assert.equal(suspend(s, root, "question_answered", "Need either"), true);
+	});
+	assert.equal(wakeReason(await store.load(), root), undefined);
+	await answer(3);
+	await mutateTask(store, root, (_, s) => {
+		assert.equal(wakeReason(s, root), "question_answered");
+		assert.equal(takeUpdates(s, root).length, 1);
+	});
+	const resumed = await store.load();
+	assert.equal(wakeReason(resumed, root), "question_answered");
+	assert.deepEqual(takeUpdates(resumed, root), []);
+
+	const children = await reset(task(root), task(parent, root), task(other, root));
+	const first = children.items.get(parent)!.item;
+	assert.throws(() => suspend(children, root, "question_answered", "none"));
+	first.status = "dropped";
+	assert.equal(suspend(children, root, "child_completed", "Need a result"), false);
+	assert.match(takeUpdates(children, root).join(), /dropped/);
+	assert.equal(suspend(children, root, "child_completed", "Need another"), true);
+	assert.equal(wakeReason(children, root), undefined);
+	delete children.items.get(other)!.item.parent;
+	assert.equal(wakeReason(children, root), "child_completed");
+	first.status = "done";
+	const delivery = { summary: "result", validation: "tested", branch: "work", commit: "abc", repo: "/tmp/example", at: timestamp() };
+	first.bakery = { sessions: ["worker-1"], edit: { session: "worker-1", before: "a", after: "b" }, deliveries: [delivery] };
+	const persisted = await reset(first, children.items.get(root)!.item);
+	assert.deepEqual(persisted.items.get(parent)!.item.bakery, first.bakery);
+	assert.match(takeUpdates(persisted, root).join(), /abc/);
+	assert.deepEqual(takeUpdates(persisted, root), []);
+	assert.throws(() => suspend(persisted, root, "child_completed", "none"));
+
+	const malformed = formatItem(first).replace(/^bakery: .*$/m, `bakery: ${JSON.stringify('{"sessions":["../elsewhere"]}')}`);
+	await store.commit(new Map([[parent, malformed]]), []);
+	const loaded = await store.load();
+	assert.match(loaded.errors.get(parent)!, /bakery/);
+	assert(loaded.items.has(root));
+} finally {
+	await rm(store.dir, { recursive: true, force: true });
+}

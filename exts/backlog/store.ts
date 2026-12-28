@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } 
 import { join, resolve } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { expandHome } from "./repo.ts";
+import { parseBakery, type BakeryData } from "./threads.ts";
 
 export const BACKLOG_STATUSES = ["open", "in_progress", "done", "dropped"] as const;
 export type BacklogStatus = (typeof BACKLOG_STATUSES)[number];
@@ -19,6 +20,7 @@ export interface BacklogItem {
 	parent?: string;
 	dependsOn?: string[];
 	guidance?: string;
+	bakery?: BakeryData;
 	body: string;
 }
 
@@ -107,6 +109,7 @@ export function formatItem(item: BacklogItem): string {
 	if (item.parent) lines.push(`parent: ${JSON.stringify(item.parent)}`);
 	if (item.dependsOn?.length) lines.push("dependsOn:", ...item.dependsOn.map((id) => `  - ${JSON.stringify(id)}`));
 	if (item.guidance) lines.push(`guidance: ${JSON.stringify(item.guidance)}`);
+	if (item.bakery) lines.push(`bakery: ${JSON.stringify(JSON.stringify(item.bakery))}`);
 	lines.push("---", "");
 	const frontmatter = lines.join("\n");
 	return item.body ? `${frontmatter}\n${item.body}\n` : frontmatter;
@@ -143,6 +146,7 @@ export function parseItem(id: string, content: string): BacklogItem {
 		...(parent ? { parent } : {}),
 		...(dependsOn?.length ? { dependsOn } : {}),
 		...(guidance ? { guidance } : {}),
+		...(frontmatter.bakery !== undefined ? { bakery: parseBakery(id, frontmatter.bakery) } : {}),
 		body,
 	};
 }
