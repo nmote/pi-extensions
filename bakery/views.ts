@@ -6,6 +6,7 @@ export interface Row {
 	key: string;
 	id: string;
 	label: string;
+	taskStatus?: BacklogItem["status"];
 	detail: () => (string | Activity)[];
 	parent?: string;
 	branch?: boolean;
@@ -13,18 +14,19 @@ export interface Row {
 	run?: Run;
 }
 
-function state(view: View, item: BacklogItem): string {
+function taskContext(view: View, item: BacklogItem): string {
 	const { id, status, assignedTo } = item;
 	const active = view.active.find(run => run.id === id);
 	const blocker = view.blockers.get(id);
 	const error = view.errors.get(id);
 	const owner = assignedTo === "bakery" ? undefined : assignedTo ?? "unassigned";
 	const queued = !owner && !active && !blocker && !error && (status === "open" || status === "in_progress");
-	return [status, owner, active && `running ${active.mode}`, queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
+	return [owner, active && `running ${active.mode}`, queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
 }
 
 function taskDetail(view: View, item: BacklogItem): string[] {
-	const lines = [`#${item.id} ${item.title}`, state(view, item), item.repos.join(", ")];
+	const state = [item.status, taskContext(view, item)].filter(Boolean).join(" · ");
+	const lines = [`#${item.id} ${item.title}`, state, item.repos.join(", ")];
 	if (item.dependsOn?.length) lines.push(`Depends on: ${item.dependsOn.join(", ")}`);
 	for (const d of [...(item.bakery?.deliveries ?? [])].reverse()) {
 		lines.push("", `Delivered ${d.at} · ${d.repo}`, [d.branch, d.commit].filter(Boolean).join(" "), d.summary,
@@ -80,8 +82,8 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 		const branch = descendants.length > 0;
 		const open = expanded.has(id);
 		const prefix = "  ".repeat(depth) + (branch ? open ? "▾" : "▸" : "·");
-		rows.push({ key: id, id, parent, branch,
-			label: `${prefix} #${id}  ${item.title}  ·  ${state(view, item)}`, detail: () => taskDetail(view, item) });
+		const label = [`${prefix} #${id}  ${item.title}`, taskContext(view, item)].filter(Boolean).join("  ·  ");
+		rows.push({ key: id, id, parent, branch, taskStatus: item.status, label, detail: () => taskDetail(view, item) });
 		if (open) for (const child of descendants.sort(compareTasks)) visit(child, depth + 1, id);
 	}
 	for (const root of active.sort(compareTasks).concat(done)) visit(root, 0);

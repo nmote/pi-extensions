@@ -95,6 +95,18 @@ try {
 	assert.equal(policy(dir), "local");
 	Object.assign(view, schedule(snapshot, errors));
 	assert.doesNotMatch(frame(), /Toast|Choose delivery policy/);
+	{
+		const items = new Map(snapshot.items);
+		for (const status of ["in_progress", "done"] as const) {
+			items.set(status, { item: { ...root, id: status, status, title: "🍞".repeat(100) }, revision: "" });
+		}
+		const dashboard = new Dashboard({ ...app, view: () => ({ ...view, snapshot: { ...snapshot, items } }) }, tui, () => {});
+		for (const width of [90, 12]) {
+			const rows = dashboard.render(width).slice(1, 4);
+			assert(rows.every(line => visibleWidth(line) <= width));
+			assert.deepEqual(rows.map(line => stripTerminalSequences(line).slice(0, 8)), ["› ◐ WIP ", "  ○ OPEN", "  ✓ DONE"]);
+		}
+	}
 	assert.match(await press("l", "j"), /Toast.*other/);
 	assert.match(await press("\t", "e"), /Inherited from #aaaaaa/);
 	assert.match(await press("q", "\r", "y", "\x13"), /Reply separately/);

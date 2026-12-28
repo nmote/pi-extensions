@@ -23,6 +23,13 @@ type Detail = string | Activity;
 const failure = (s: string) => `\x1b[1;31m${s}\x1b[0m`;
 const success = (s: string) => `\x1b[1;32m${s}\x1b[0m`;
 
+const taskBadges = {
+	open: "○ OPEN",
+	in_progress: warning("◐ WIP "),
+	done: success("✓ DONE"),
+	dropped: muted("× DROP"),
+};
+
 function renderDetail(entry: Detail, width: number): string[] {
 	const wrap = (text: string, indent = 0) => text.split("\n").flatMap(line => wrapTextWithAnsi(plain(line), width - indent));
 	if (typeof entry === "string") return wrap(entry);
@@ -295,7 +302,9 @@ export class Dashboard implements Component, Focusable {
 			const size = Math.min(this.rows.length, Math.max(1, Math.floor(height / 3)));
 			const start = Math.max(0, Math.min(index - Math.floor(size / 2), this.rows.length - size));
 			for (const r of this.rows.slice(start, start + size)) {
-				lines.push(r === row ? accent(`› ${plain(r.label)}`) : `  ${plain(r.label)}`);
+				const badge = r.taskStatus ? `${taskBadges[r.taskStatus]}  ` : "";
+				const label = plain(r.label);
+				lines.push(r === row ? accent("› ") + badge + accent(label) : `  ${badge}${label}`);
 			}
 			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
 			history = row?.run?.activity;
