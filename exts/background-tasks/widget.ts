@@ -29,7 +29,7 @@ function wrapped(text: string, width: number): string[] {
 	return wrapTextWithAnsi(plain(text), width).map((line) => truncateToWidth(line, width, "…"));
 }
 
-function waiting(run: SubagentSnapshot): boolean {
+function waiting(run: { phase: string }): boolean {
 	return /^waiting for user (approval|input)\b/.test(run.phase);
 }
 
@@ -42,15 +42,36 @@ function activity(run: SubagentSnapshot): string[] {
 	return text ? text.split("\n") : [];
 }
 
-function compact(run: SubagentSnapshot, width: number, cwd: string, theme: Theme, now: number, summary: boolean): string[] {
+type CompactTheme = { fg(color: "accent" | "warning" | "dim", text: string): string };
+type CompactRun = Pick<SubagentSnapshot, "id" | "status" | "phase" | "startedAt" | "taskEndedAt" | "updatedAt" | "task" | "taskNumber" | "cwd"> & {
+	model: string; context: string; cost: string;
+};
+type CompactJob = Omit<BashJob, "output" | "exitCode">;
+export type CompactTask = { run: CompactRun } | { job: CompactJob; recent?: string };
+
+function compactTasks(tasks: BackgroundTask[], cwd: string, limit?: number): CompactTask[] {
+	const preview = (text: string) => plain(text).replace(/\s+/g, " ").trim().slice(0, limit);
+	return tasks.map(task => {
+		if ("job" in task) {
+			const { id, command, timeout, startedAt, endedAt, status } = task.job;
+			return { job: { id, command: preview(command), timeout, startedAt, endedAt, status }, recent: task.output.at(-1)?.trim().slice(0, limit) };
+		}
+		const { run } = task;
+		const { id, status, phase, startedAt, taskEndedAt, updatedAt, taskNumber } = run;
+		return { run: { id, status, phase: phase.slice(0, limit), startedAt, taskEndedAt, updatedAt, taskNumber,
+			task: preview(run.task), cwd: run.cwd === cwd ? "" : run.cwd, model: formatModel(run),
+			context: formatContextUsage(run), cost: formatCost(run) } };
+	});
+}
+
+function compact(run: CompactRun, width: number, theme: CompactTheme, now: number, summary: boolean): string[] {
 	const icon = waiting(run) ? "!" : statusIcon(run.status);
 	const color = waiting(run) ? "warning" : "accent";
 	const line = (text: string) => theme.fg(color, truncateToWidth(plain(text), width, "…"));
-	const task = plain(run.task).replace(/\s+/g, " ").trim();
-	const context = formatContextUsage(run);
-	const details = `${formatElapsedTime(run, now)} · ${formatCost(run)}`;
-	const model = `task ${run.taskNumber} · ${formatModel(run)}`;
-	const directory = run.cwd === cwd ? "" : `cwd: ${run.cwd}`;
+	const { task, context } = run;
+	const details = `${formatElapsedTime(run, now)} · ${run.cost}`;
+	const model = `task ${run.taskNumber} · ${run.model}`;
+	const directory = run.cwd ? `cwd: ${run.cwd}` : "";
 	if (summary) {
 		return [line(`${icon} ${run.id} · ${details} · ${run.phase} · ${context} · ${model} — ${task}${directory ? ` · ${directory}` : ""}`)];
 	}
@@ -75,18 +96,17 @@ function agentDetails(run: SubagentSnapshot, width: number, theme: Theme): strin
 	return lines;
 }
 
-function jobTiming(job: BashJob, now: number): string {
+function jobTiming(job: CompactJob, now: number): string {
 	const elapsed = formatDuration((job.endedAt ?? now) - job.startedAt);
 	if (job.status !== "running") return `pending delivery · ${elapsed}`;
 	return job.timeout ? `${elapsed} / ${formatDuration(job.timeout * 1_000)} timeout` : elapsed;
 }
 
-function compactJob(job: BashJob, output: string[], width: number, theme: Theme, now: number, summary: boolean): string[] {
+function compactJob(job: CompactJob, recent: string | undefined, width: number, theme: CompactTheme, now: number, summary: boolean): string[] {
 	const icon = job.status === "running" ? "◐" : job.status === "completed" ? "✓" : "✗";
 	const label = `${icon} bash ${plain(job.id)}`;
-	const command = plain(job.command).replace(/\s+/g, " ").trim();
+	const { command } = job;
 	const timing = jobTiming(job, now);
-	const recent = output.at(-1)?.trim();
 	const clip = (text: string) => truncateToWidth(text, width, "…");
 	if (summary) return [theme.fg("accent", clip(`${label} · ${timing} — ${command}${recent ? ` · ${recent}` : ""}`))];
 	return [theme.fg("accent", clip(`${label} — ${command}`)), theme.fg("dim", clip(`  ${timing} · ${recent ?? "(no output yet)"}`))];
@@ -104,25 +124,27 @@ function taskDetails(task: BackgroundTask, width: number, theme: Theme, now: num
 	];
 }
 
-function renderWidget(
-	tasks: BackgroundTask[], width: number, height: number, cwd: string, theme: Theme,
+export function renderWidget(
+	tasks: CompactTask[], width: number, height: number, theme: CompactTheme,
+	{ available = height, jobsHint = true }: { available?: number; jobsHint?: boolean } = {},
 ): string[] {
-	if (width < 1 || height < 1 || !tasks.length) return [];
-	const budget = Math.max(1, Math.min(8, Math.floor(height * 0.3)));
+	if (width < 1 || height < 1 || available < 1 || !tasks.length) return [];
+	const budget = Math.min(available, Math.max(1, Math.min(8, Math.floor(height * 0.3))));
 	const header = budget >= 3 ? [theme.fg("dim", "─ Background tasks ".padEnd(width, "─").slice(0, width))] : [];
 	const maxRows = budget - header.length;
-	const needsUser = (task: BackgroundTask) => "run" in task && waiting(task.run);
+	const needsUser = (task: CompactTask) => "run" in task && waiting(task.run);
 	const ordered = tasks.slice().sort((a, b) => Number(needsUser(b)) - Number(needsUser(a)));
 	const hint = (hidden: number) => {
+		if (!jobsHint) return theme.fg("dim", truncateToWidth(`${hidden} hidden`, width, "…"));
 		const full = `${hidden} hidden · /jobs`;
 		const short = `+${hidden} /jobs`;
 		return theme.fg("dim", truncateToWidth(visibleWidth(full) <= width ? full : short, width, "…"));
 	};
 	const now = Date.now();
-	const renderTask = (task: BackgroundTask, summary: boolean) => "run" in task
-		? compact(task.run, width, cwd, theme, now, summary)
-		: compactJob(task.job, task.output, width, theme, now, summary);
-	const totalRows = ordered.reduce((sum, task) => sum + ("run" in task && task.run.cwd !== cwd ? 3 : 2), 0);
+	const renderTask = (task: CompactTask, summary: boolean) => "run" in task
+		? compact(task.run, width, theme, now, summary)
+		: compactJob(task.job, task.recent, width, theme, now, summary);
+	const totalRows = ordered.reduce((sum, task) => sum + ("run" in task && task.run.cwd ? 3 : 2), 0);
 	if (totalRows <= maxRows) return [...header, ...ordered.flatMap((task) => renderTask(task, false))];
 	const visible = ordered.length <= maxRows ? ordered.length : maxRows - 1;
 	const lines = ordered.slice(0, visible).flatMap((task) => renderTask(task, true));
@@ -142,16 +164,17 @@ export class BackgroundTaskWidget {
 	constructor(
 		private readonly ctx: ExtensionContext,
 		private readonly coordinator: Pick<SubagentCoordinator, "widgetTasks">,
+		private readonly publish?: (tasks: CompactTask[]) => void,
 	) {
 		this.cwd = ctx.cwd;
-		if (ctx.mode === "tui") {
+		if (ctx.mode === "tui" || publish) {
 			try { this.cwd = realpathSync(ctx.cwd); } catch { /* The session cwd can disappear. */ }
 			this.update();
 		}
 	}
 
 	update(): void {
-		if (this.ctx.mode !== "tui" || this.disposed || this.pending) return;
+		if ((!this.publish && this.ctx.mode !== "tui") || this.disposed || this.pending) return;
 		this.pending = true;
 		queueMicrotask(() => {
 			this.pending = false;
@@ -161,6 +184,12 @@ export class BackgroundTaskWidget {
 			for (const job of jobs) this.tasks.push({ job, output: latestOutput(job) });
 			const startedAt = (task: BackgroundTask) => ("run" in task ? task.run : task.job).startedAt;
 			this.tasks.sort((a, b) => startedAt(a) - startedAt(b));
+			if (this.publish) {
+				this.publish(compactTasks(this.tasks, this.cwd, 512));
+				if (!this.tasks.length) this.hide();
+				else this.startTimer();
+				return;
+			}
 			if (this.tasks.length === 0) {
 				this.hide();
 			} else if (!this.requestWidgetRender) {
@@ -174,7 +203,7 @@ export class BackgroundTaskWidget {
 							const height = tui.terminal.rows;
 							if (!cache || cache.width !== width || cache.height !== height) {
 								cache = { width, height, lines: renderWidget(
-									this.tasks, width, height, this.cwd, this.ctx.ui.theme,
+									compactTasks(this.tasks, this.cwd), width, height, this.ctx.ui.theme,
 								) };
 							}
 							return cache.lines;
@@ -182,8 +211,7 @@ export class BackgroundTaskWidget {
 						invalidate,
 					};
 				}, { placement: "aboveEditor" });
-				this.timer = setInterval(() => this.refresh(), 1_000);
-				this.timer.unref();
+				this.startTimer();
 			} else {
 				this.requestWidgetRender();
 			}
@@ -191,8 +219,13 @@ export class BackgroundTaskWidget {
 		});
 	}
 
+	private startTimer(): void {
+		this.timer ??= setInterval(() => this.refresh(), 1_000);
+		this.timer.unref();
+	}
+
 	private refresh(): void {
-		if (this.tasks.some((task) => "job" in task && task.job.status === "running")) {
+		if (this.publish || this.tasks.some((task) => "job" in task && task.job.status === "running")) {
 			this.update();
 			return;
 		}
@@ -214,6 +247,7 @@ export class BackgroundTaskWidget {
 		this.disposed = true;
 		this.hide();
 		this.inspector?.close();
+		if (this.tasks.length) this.publish?.([]);
 		this.tasks = [];
 	}
 

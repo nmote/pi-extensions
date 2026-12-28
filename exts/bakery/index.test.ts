@@ -27,7 +27,7 @@ function worker(mode: "task" | "answer") {
 	let messageEnd: (event: object) => Promise<void>;
 	bakery({
 		on(name: string, handler: typeof messageEnd) { if (name === "message_end") messageEnd = handler; },
-		events: { on(_name: string, probe: (fn: () => boolean) => void) { probe(() => busy); } },
+		events: { on(name: string, probe: (fn: () => boolean) => void) { if (name === "subagents:work-probe") probe(() => busy); } },
 		registerCommand() {},
 		registerTool(tool: { name: string }) { tools.set(tool.name, tool); },
 	} as unknown as ExtensionAPI);

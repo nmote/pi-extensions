@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { defaultBranch } from "../../bakery/policy.ts";
 import { assigned, dependencyBlock, pausedBy } from "../../bakery/model.ts";
 import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
+import type { CompactTask } from "../background-tasks/widget.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../backlog/association.ts";
 import { expandHome } from "../backlog/repo.ts";
 import { backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
@@ -35,7 +36,15 @@ export default function bakery(pi: ExtensionAPI) {
 	let stopped = false;
 	let outstanding: (() => boolean) | undefined;
 	const unsubscribe = pi.events.on("subagents:work-probe", probe => { outstanding = probe as () => boolean; });
-	pi.on("session_shutdown", () => unsubscribe());
+	let lastSnapshot = JSON.stringify({ type: "background_tasks", tasks: [] });
+	const unsubscribeTasks = pi.events.on("background-tasks:snapshot", event => {
+		const { ctx, tasks } = event as { ctx: ExtensionContext; tasks: CompactTask[] };
+		const snapshot = JSON.stringify({ type: "background_tasks", tasks });
+		if (stopped || snapshot === lastSnapshot) return;
+		lastSnapshot = snapshot;
+		ctx.ui.notify(`bakery:${snapshot}`, "info");
+	});
+	pi.on("session_shutdown", () => { unsubscribe(); unsubscribeTasks(); });
 
 	const check = (snapshot: StoreSnapshot, signal?: AbortSignal, allowPaused = false) => {
 		signal?.throwIfAborted();

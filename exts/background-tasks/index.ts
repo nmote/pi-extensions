@@ -48,7 +48,7 @@ import {
 import { SubagentCoordinator } from "./coordinator.ts";
 import { registerOutcomeRenderer } from "./subagents/outcome.ts";
 import { renderReceipt } from "./subagents/receipt.ts";
-import { BackgroundTaskWidget, JOBS_SHORTCUT } from "./widget.ts";
+import { BackgroundTaskWidget, type CompactTask, JOBS_SHORTCUT } from "./widget.ts";
 import { completeWord, type Choice } from "../shared/completions.ts";
 import { commandPreview } from "./bash/render.ts";
 import { canCancel, SubagentManager, type SubagentSnapshot } from "./subagents/manager.ts";
@@ -323,7 +323,8 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			onEvaluateCall: (ctx, tool, rawInput) => evaluateVibeCall(
 				pi, ctx, tool, rawInput, ctx.cwd, createBestEffortUsageReporter(pi, ctx, usageLifecycle),
 			),
-			onActivity: () => widget?.update(),
+			// RPC samples streaming activity on the widget clock, not per token.
+			onActivity: ctx.mode === "tui" ? () => widget?.update() : undefined,
 			onTaskStart: (snapshot, toolCallId) => coordinator.onTaskStart(snapshot, toolCallId),
 			onTaskEnd: (snapshot, delta) => coordinator.onTaskEnd(snapshot, delta),
 			onStateChange: (runs) => {
@@ -339,7 +340,9 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			widget?.update();
 			refreshBashStatus(ctx, coordinator.jobs.activeCount());
 		});
-		const widget = ctx.mode === "tui" ? new BackgroundTaskWidget(ctx, coordinator) : undefined;
+		const publish = worker && ctx.mode === "rpc"
+			? (tasks: CompactTask[]) => pi.events.emit("background-tasks:snapshot", { ctx, tasks }) : undefined;
+		const widget = ctx.mode === "tui" || publish ? new BackgroundTaskWidget(ctx, coordinator, publish) : undefined;
 		const next = { ctx, manager, coordinator, widget };
 		history = next;
 		coordinator.restore();
@@ -567,7 +570,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		handler: async (args, ctx) => {
 			const { manager, widget } = requireHistory(ctx);
 			const [action, id] = (args ?? "").trim().split(/\s+/, 2);
-			if (action === "live" && widget) return widget.inspect();
+			if (action === "live" && ctx.mode === "tui" && widget) return widget.inspect();
 			if (action === "cancel") {
 				const results = await manager.cancel(id && id !== "all" ? id : undefined);
 				ctx.ui.notify(formatStatusResults(results), "info");
@@ -584,7 +587,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			const { coordinator: { jobs }, manager, widget } = requireHistory(ctx);
 			const [action, id, extra] = args.trim().split(/\s+/);
 			if (!action) {
-				if (widget) return widget.inspect();
+				if (ctx.mode === "tui" && widget) return widget.inspect();
 				ctx.ui.notify("The jobs inspector requires interactive mode.", "info");
 				return;
 			}

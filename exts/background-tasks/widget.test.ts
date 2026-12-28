@@ -4,7 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import type { BashJob } from "./bash/jobs.ts";
 import { emptyUsage, type SubagentSnapshot } from "./subagents/manager.ts";
-import { BackgroundTaskWidget } from "./widget.ts";
+import { BackgroundTaskWidget, type CompactTask, renderWidget } from "./widget.ts";
 
 function snapshot(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
 	const usage = emptyUsage();
@@ -21,7 +21,7 @@ function snapshot(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
 	};
 }
 
-function harness(mode = "tui") {
+function harness(mode = "tui", publish?: (tasks: CompactTask[]) => void) {
 	const terminal = { rows: 24 };
 	let installs = 0;
 	let clears = 0;
@@ -59,7 +59,7 @@ function harness(mode = "tui") {
 	} } as unknown as ExtensionContext;
 	const widgetTasks = () => { reads++; return { runs, jobs: jobs.map((job) => ({ ...job })) }; };
 	return {
-		widget: new BackgroundTaskWidget(ctx, { widgetTasks }), terminal,
+		widget: new BackgroundTaskWidget(ctx, { widgetTasks }, publish), terminal,
 		counts: () => ({ installs, clears, renders, reads, disposals }),
 		setRuns: (...value: SubagentSnapshot[]) => { runs = value; },
 		setJobs: (...value: BashJob[]) => { jobs = value; },
@@ -120,6 +120,33 @@ await test("active widget batches streamed updates, ticks elapsed time, and stop
 	await rpc.widget.inspect();
 	rpc.widget.dispose();
 	assert.deepEqual(rpc.counts(), { installs: 0, clears: 0, renders: 0, reads: 0, disposals: 0 });
+});
+
+await test("worker snapshots sample live activity without sending transcripts or installing UI", async t => {
+	t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+	const updates: CompactTask[][] = [];
+	const h = harness("rpc", tasks => updates.push(JSON.parse(JSON.stringify(tasks))));
+	const run = snapshot({ output: "private result", activity: [{ at: 0, message: "private history" }] });
+	const job: BashJob = { id: "b1", startedAt: Date.now(), status: "running", command: "build", output: "private line\nstarting" };
+	h.setRuns(run);
+	h.setJobs(job);
+	await Promise.resolve();
+	assert.doesNotMatch(JSON.stringify(updates), /private/);
+	run.phase = "checking";
+	job.output += "\nprogress";
+	t.mock.timers.tick(1000);
+	await Promise.resolve();
+	const lines = renderWidget(updates[1], 100, 24, { fg: (_, text) => text });
+	assert.match(lines.join("\n"), /Review tests\n  1s .*checking\n◐ bash b1 — build\n  1s · progress/);
+	h.setRuns();
+	h.setJobs();
+	h.widget.update();
+	await Promise.resolve();
+	assert.deepEqual(updates[2], []);
+	t.mock.timers.tick(1000);
+	h.widget.dispose();
+	assert.equal(h.counts().reads, 3);
+	assert.equal(h.counts().installs, 0);
 });
 
 await test("widget condenses whole runs before hiding them and prioritizes approvals", async () => {

@@ -183,10 +183,18 @@ try {
 	assert.deepEqual(history(await press("\x15")), previous);
 	activity(run, { assistantMessageEvent: { type: "text_delta", delta: "live" } });
 	assert.deepEqual(history(frame()), previous);
+	const job = (id: string) => ({ job: { id, command: "compile", startedAt: Date.now(), status: "running" as const } });
+	activity(run, { type: "background_tasks", tasks: [job("b1")] });
+	assert.deepEqual(history(frame()).slice(0, -3), previous.slice(0, -3));
+	assert.match(frame(), /─ Background tasks .*\n◐ bash b1 — compile\n  .*\nTab views/);
+	activity(run, { type: "background_tasks", tasks: Array.from({ length: 8 }, (_, i) => job(`j${i}`)) });
+	assert.match(frame(), /bash j4 .*\n3 hidden\nTab views/);
+	assert.doesNotMatch(frame(), /bash b1|\/jobs/);
 	view.active.pop();
 	run.suspended = true;
 	view.recent = endSession(view.recent, run, run.started + 5000);
-	const other: Run = { id: "cccccc", session: "second", mode: "answer", started: Date.now(), tokens: 0, activity: [] };
+	assert.equal(run.backgroundTasks, undefined);
+	const other: Run = { id: "cccccc", session: "second", mode: "answer", started: Date.now(), tokens: 0, activity: [], backgroundTasks: [job("other")] };
 	view.active.push(other);
 	assert.match(frame(), /› #aaaaaa .*0:05 · suspended/);
 	await press("k");
@@ -196,6 +204,7 @@ try {
 	activity(run, { type: "message_end", message: { role: "assistant", model: "test-model", usage: { totalTokens: 8 } } });
 	activity(run, { type: "session_cost", cost: 1.5 });
 	assert.match(frame(), /› #cccccc/);
+	assert.match(frame(), /bash other/);
 	assert.deepEqual((await press("k")).split("\n").slice(4, -1), previous.slice(0, -1));
 	view.active.pop();
 	const resumed = await press("\x04", "\x04");

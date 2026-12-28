@@ -2,10 +2,11 @@ import {
 	Editor, matchesKey, ProcessTerminal, TuiAltScreen, truncateToWidth, wrapTextWithAnsi,
 	type Component, type Focusable, type TUI,
 } from "@earendil-works/pi-tui";
+import { renderWidget } from "../exts/background-tasks/widget.ts";
 import { loadGuidance, saveGuidance } from "../exts/backlog/guidance.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
-import type { Activity, App } from "./model.ts";
+import type { Activity, App, Run } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
 import { failedRun, inbox, type Row, tasks, workers } from "./views.ts";
 
@@ -15,6 +16,9 @@ const warning = (s: string) => `\x1b[1;33m${s}\x1b[0m`;
 const muted = (s: string) => `\x1b[2m${s}\x1b[0m`;
 // Backlog and worker output may contain terminal commands, including OSC clipboard writes.
 const plain = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
+const taskTheme = {
+	fg: (color: "accent" | "warning" | "dim", text: string) => ({ accent, warning, dim: muted })[color](plain(text)),
+};
 const editorTheme = { borderColor: accent, selectList: {
 	selectedPrefix: accent, selectedText: accent, description: muted, scrollInfo: muted, noMatch: muted,
 } };
@@ -294,8 +298,7 @@ export class Dashboard implements Component, Focusable {
 		}
 		let detail: Detail[];
 		let hints: string;
-		let history: Activity[] | undefined;
-		let discarded = 0;
+		let run: Run | undefined;
 		if (draft) {
 			draft.editor.focused = this.focused;
 			detail = draft.context;
@@ -315,8 +318,7 @@ export class Dashboard implements Component, Focusable {
 				lines.push(r === row ? accent("› ") + badge + accent(label) : `  ${badge}${label}`);
 			}
 			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
-			history = row?.run?.activity;
-			discarded = row?.run?.discarded ?? 0;
+			run = row?.run;
 			const actions = tab === "Tasks"
 				? `Space ${row?.explicitPause ? "resume" : "pause"}   h/l fold   ${view.missingPolicies.size ? "p policy" : "r retry"}`
 				: tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
@@ -327,6 +329,11 @@ export class Dashboard implements Component, Focusable {
 			const question = prompt.action === "Quit" ? "Quit and stop workers" : `${prompt.action} #${prompt.row.id}`;
 			footer.push(warning(`${plain(question)}?  y yes · n/Esc cancel`));
 		} else footer.push(muted(hints));
+		const { activity: history, discarded, backgroundTasks: background } = run ?? {};
+		if (background?.length) {
+			const available = height - lines.length - footer.length - 2; // Divider and one activity row.
+			footer.unshift(...renderWidget(background, width, height, taskTheme, { available, jobsHint: false }));
+		}
 		const chunks = detail.map(entry => renderDetail(entry, width));
 		const wrapped = chunks.flat();
 		this.page = Math.max(1, height - lines.length - footer.length - 1);

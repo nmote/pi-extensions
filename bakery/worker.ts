@@ -122,6 +122,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 			if (e.method !== "notify" || !e.message?.startsWith("bakery:")) return;
 			const notice = JSON.parse(e.message.slice("bakery:".length));
 			switch (notice.type) {
+				case "background_tasks": opts.onEvent(notice); break;
 				case "ready": ready = true; break;
 				case "failure": throw new Error(notice.reason);
 				case "waiting": waiting = true; break;

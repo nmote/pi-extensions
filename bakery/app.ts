@@ -25,7 +25,9 @@ function preview(text: string) {
 export function activity(run: Run, event: Record<string, any>) {
 	const { message, assistantMessageEvent: delta, toolCallId: id, toolName: name } = event;
 	const entries = run.activity;
-	if (event.type === "session_cost") {
+	if (event.type === "background_tasks") {
+		run.backgroundTasks = event.tasks;
+	} else if (event.type === "session_cost") {
 		if (Number.isFinite(event.cost)) run.cost = event.cost;
 	} else if (event.type === "message_end" && message.role === "user") {
 		const text = typeof message.content === "string" ? message.content : message.content.map((part: any) => part.text).join("\n");
@@ -69,6 +71,7 @@ export function startSession(recent: Run[], run: Run, session: string) {
 }
 
 export function endSession(recent: Run[], run: Run, ended: number) {
+	delete run.backgroundTasks;
 	run.ended = ended;
 	if (run.suspended) append(run, { kind: "marker", text: `${new Date(ended).toISOString()} · Suspended` });
 	let completed = 0;

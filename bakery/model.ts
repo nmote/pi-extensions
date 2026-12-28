@@ -1,3 +1,4 @@
+import type { CompactTask } from "../exts/background-tasks/widget.ts";
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
 import { pending, type Pending, unseenCheckpoints, wakeReason } from "../exts/backlog/threads.ts";
 import { nonCode } from "../exts/backlog/task.ts";
@@ -21,6 +22,7 @@ export interface Run extends Dispatch {
 	tokens: number;
 	cost?: number;
 	activity: Activity[];
+	backgroundTasks?: CompactTask[];
 	discarded?: number;
 	outcome?: string;
 }

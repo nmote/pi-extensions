@@ -39,7 +39,7 @@ export function statusIcon(status: SubagentStatus): string {
 	}[status];
 }
 
-export function formatElapsedTime(result: SubagentSnapshot, now = Date.now()): string {
+export function formatElapsedTime(result: Pick<SubagentSnapshot, "startedAt" | "taskEndedAt" | "status" | "updatedAt">, now = Date.now()): string {
 	const end = result.taskEndedAt ?? (TERMINAL_STATUSES.has(result.status) ? result.updatedAt : now);
 	return formatDuration(end - result.startedAt);
 }
