@@ -1,0 +1,101 @@
+import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
+import { pending, type Pending, wakeReason } from "../exts/backlog/threads.ts";
+
+export interface Dispatch {
+	id: string;
+	mode: "task" | "answer";
+}
+export interface Run extends Dispatch {
+	started: number;
+	ended?: number;
+	model?: string;
+	tokens: number;
+	lines: string[];
+	outcome?: string;
+}
+export interface View {
+	snapshot: StoreSnapshot;
+	inbox: Pending[];
+	active?: Run;
+	recent: Run[];
+	errors: Map<string, string>;
+	blockers: Map<string, string>;
+	notice?: string;
+	stopping: boolean;
+}
+export interface App {
+	store: BacklogStore;
+	view(): View;
+	subscribe(fn: () => void): () => void;
+	interrupt(): void;
+	retry(id: string): void;
+	quit(): Promise<void>;
+}
+
+export function assigned(item?: BacklogItem) {
+	return item?.assignedTo === "bakery" && (item.status === "open" || item.status === "in_progress");
+}
+
+function ancestors(snapshot: StoreSnapshot, item: BacklogItem) {
+	const ids = new Set<string>();
+	for (let id = item.parent; id && !ids.has(id); id = snapshot.items.get(id)?.item.parent) ids.add(id);
+	return ids;
+}
+
+export function dependencyBlock(snapshot: StoreSnapshot, item: BacklogItem) {
+	const blocked = item.dependsOn?.filter(id => snapshot.items.get(id)?.item.status !== "done");
+	if (!blocked?.length) return;
+	const parents = ancestors(snapshot, item);
+	return "Depends on " + blocked.map(id => {
+		const status = snapshot.items.get(id)?.item.status ?? "missing";
+		return `${id} (${parents.has(id) ? "ancestor cannot finish first; " : ""}${status})`;
+	}).join(", ");
+}
+
+function oldest(a: BacklogItem, b: BacklogItem) {
+	return a.created.localeCompare(b.created) || a.id.localeCompare(b.id);
+}
+
+export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, string>) {
+	const requests = pending(snapshot);
+	const owed = new Set(requests.map(q => q.recipient));
+	const inbox = requests.filter(q => q.recipient === "human");
+	const blockers = new Map(snapshot.errors);
+	const supervisors: BacklogItem[] = [];
+	const tasks: BacklogItem[] = [];
+	const ancestorsOfReady = new Set<string>();
+	const awakened = new Set<string>();
+	for (const { item } of snapshot.items.values()) {
+		const { id } = item;
+		if (!assigned(item)) {
+			if (owed.has(id)) blockers.set(id, `Cannot answer: ${item.status}`);
+			continue;
+		}
+		if (item.repos.length !== 1) {
+			blockers.set(id, "Bakery requires exactly one repository");
+			continue;
+		}
+		if (errors.has(id)) continue;
+		if (owed.has(id)) supervisors.push(item);
+		const dependency = dependencyBlock(snapshot, item);
+		if (dependency) { blockers.set(id, dependency); continue; }
+		if (item.bakery?.wait) {
+			if (!wakeReason(snapshot, id)) { blockers.set(id, item.bakery.wait.reason); continue; }
+			awakened.add(id);
+		}
+		tasks.push(item);
+		for (const parent of ancestors(snapshot, item)) ancestorsOfReady.add(parent);
+	}
+	for (const request of requests) {
+		if (request.recipient === "human") continue;
+		const reason = errors.get(request.recipient) ?? blockers.get(request.recipient);
+		if (reason && !supervisors.some(s => s.id === request.recipient)) {
+			blockers.set(request.origin, `Awaiting ${request.recipient}: ${reason}`);
+		}
+	}
+	const rank = (item: BacklogItem) => awakened.has(item.id) ? 0 : item.status === "in_progress" ? 1 : 2;
+	const supervisor = supervisors.sort(oldest)[0];
+	const next = tasks.filter(item => !ancestorsOfReady.has(item.id)).sort((a, b) => rank(a) - rank(b) || oldest(a, b))[0];
+	const dispatch: Dispatch | undefined = supervisor ? { id: supervisor.id, mode: "answer" } : next ? { id: next.id, mode: "task" } : undefined;
+	return { dispatch, inbox, blockers };
+}
