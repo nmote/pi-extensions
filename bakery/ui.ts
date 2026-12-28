@@ -6,6 +6,7 @@ import { loadGuidance, saveGuidance } from "../exts/backlog/guidance.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
 import type { Activity, App } from "./model.ts";
+import { addPolicy, type Delivery } from "./policy.ts";
 import { inbox, type Row, tasks, workers } from "./views.ts";
 
 const tabs = ["Tasks", "Inbox", "Workers"] as const;
@@ -57,6 +58,9 @@ export class Dashboard implements Component, Focusable {
 	private following = true;
 	private page = 1;
 	private draft?: Draft;
+	private policyPrompt?: { repo: string; choice?: Delivery };
+	private policyVisible = false;
+	private deferred = new Set<string>();
 	private confirm = false;
 	private busy = false;
 	private message = "";
@@ -129,6 +133,22 @@ export class Dashboard implements Component, Focusable {
 			if (this.confirm) {
 				if (matchesKey(data, "y")) this.quit();
 				else if (matchesKey(data, "n") || matchesKey(data, "escape")) this.confirm = false;
+			} else if (this.policyPrompt) {
+				const prompt = this.policyPrompt;
+				if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) this.confirm = true;
+				else if (matchesKey(data, "escape")) {
+					this.deferred.add(prompt.repo);
+					this.policyPrompt = undefined;
+				} else if (this.policyVisible && this.app.view().missingPolicies.has(prompt.repo)) {
+					if (matchesKey(data, "1")) prompt.choice = "local";
+					else if (matchesKey(data, "2")) prompt.choice = "pr";
+					else if (matchesKey(data, "enter") && prompt.choice) {
+						addPolicy(prompt.repo, prompt.choice);
+						this.message = `Saved ${prompt.choice} policy for ${prompt.repo}`;
+						this.deferred.add(prompt.repo);
+						this.policyPrompt = undefined;
+					}
+				}
 			} else if (matchesKey(data, "ctrl+d") || matchesKey(data, "pageDown")) {
 				this.scroll(1);
 			} else if (matchesKey(data, "ctrl+u") || matchesKey(data, "pageUp")) {
@@ -161,7 +181,12 @@ export class Dashboard implements Component, Focusable {
 					const active = this.app.view().active;
 					if (active?.id === id && active.started === row.run.started) this.app.interrupt();
 				} else if (tabs[this.tab] === "Tasks") {
-					if (matchesKey(data, "h") || matchesKey(data, "left") || (matchesKey(data, "enter") && this.expanded.has(id))) {
+					if (matchesKey(data, "p")) {
+						const view = this.app.view();
+						const repo = view.snapshot.items.get(id)?.item.repos[0];
+						if (repo && view.missingPolicies.has(repo)) this.deferred.delete(repo);
+						else this.deferred.clear();
+					} else if (matchesKey(data, "h") || matchesKey(data, "left") || (matchesKey(data, "enter") && this.expanded.has(id))) {
 						if (!this.expanded.delete(id) && row.parent) this.selections[this.tab] = row.parent;
 					} else if (row.branch && (matchesKey(data, "l") || matchesKey(data, "right") || matchesKey(data, "enter"))) {
 						this.expanded.add(id);
@@ -181,6 +206,7 @@ export class Dashboard implements Component, Focusable {
 	}
 
 	render(width: number): string[] {
+		this.policyVisible = false;
 		const height = this.tui.terminal.rows;
 		if (width < 12 || height < 5) return [truncateToWidth(this.confirm ? "Quit? y/n" : "Resize terminal", width)];
 		const view = this.app.view();
@@ -195,6 +221,23 @@ export class Dashboard implements Component, Focusable {
 		const draft = this.draft;
 		const message = view.stopping ? "Stopping…" : this.busy ? "Working…" : this.message || view.notice;
 		const footer = message ? [warning(plain(message))] : [];
+		if (tab === "Tasks" && !this.confirm && !view.stopping) {
+			if (this.policyPrompt && !view.missingPolicies.has(this.policyPrompt.repo)) this.policyPrompt = undefined;
+			for (const repo of view.missingPolicies) {
+				if (!this.deferred.has(repo)) this.policyPrompt ??= { repo };
+			}
+			if (this.policyPrompt) {
+				const { repo, choice } = this.policyPrompt;
+				const prompt = ["Choose delivery policy for all tasks in:", JSON.stringify(repo), "",
+					"1  Local — rebase and fast-forward the clean default branch after validation.",
+					"2  PR — draft PR delivery is unavailable; root code tasks stay blocked.", "",
+					choice ? `Enter saves ${choice} · Esc defers` : "1/2 select · Esc defer · q quit"];
+				const body = prompt.flatMap(line => renderDetail(line, width));
+				if (body.length > height) return [truncateToWidth("Resize terminal or Esc to defer", width)];
+				this.policyVisible = true;
+				return [...body, ...footer].slice(0, height).map(line => truncateToWidth(line, width));
+			}
+		}
 		let detail: Detail[];
 		let hints: string;
 		let tail = false;
@@ -216,7 +259,7 @@ export class Dashboard implements Component, Focusable {
 			}
 			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
 			tail = tab === "Workers";
-			const actions = tab === "Tasks" ? "h/l fold   r retry" : tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
+			const actions = tab === "Tasks" ? (view.missingPolicies.size ? "p policy   h/l fold" : "h/l fold   r retry") : tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
 			hints = `Tab views   j/k move   ${actions}   ^U/D details   q quit`;
 		}
 		footer.push(this.confirm ? warning("Quit and stop workers?  y yes · n/Esc cancel") : muted(hints));

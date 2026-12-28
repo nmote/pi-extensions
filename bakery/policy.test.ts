@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultBranch, ensurePolicyFile, policy } from "./policy.ts";
+import { addPolicy, defaultBranch, ensurePolicyFile, policy } from "./policy.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-policy-")));
 const repo = join(home, "checkout"), origin = join(home, "upstream");
@@ -18,6 +18,9 @@ try {
 	assert.throws(() => policy(repo), /bakery\.json/);
 	configure({ "~/checkout": { delivery: "local" } });
 	ensurePolicyFile();
+	assert.throws(() => addPolicy(repo, "pr"), /already exists/);
+	addPolicy(origin, "pr");
+	assert.equal(policy(origin), "pr");
 	assert.equal(policy(repo), "local");
 	configure({ [repo]: { delivery: "pr" } });
 	assert.equal(policy("~/checkout"), "pr");

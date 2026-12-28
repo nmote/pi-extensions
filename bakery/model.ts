@@ -1,7 +1,7 @@
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
 import { pending, type Pending, wakeReason } from "../exts/backlog/threads.ts";
 import { nonCode } from "../exts/backlog/task.ts";
-import { policy } from "./policy.ts";
+import { MissingPolicy, policy } from "./policy.ts";
 
 export interface Dispatch {
 	id: string;
@@ -26,6 +26,7 @@ export interface View {
 	recent: Run[];
 	errors: Map<string, string>;
 	blockers: Map<string, string>;
+	missingPolicies: Set<string>;
 	notice?: string;
 	stopping: boolean;
 }
@@ -76,6 +77,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 	const owed = new Set(requests.map(q => q.recipient));
 	const inbox = requests.filter(q => q.recipient === "human");
 	const blockers = new Map(snapshot.errors);
+	const missingPolicies = new Set<string>();
 	const supervisors: BacklogItem[] = [];
 	const tasks: BacklogItem[] = [];
 	const ancestorsOfReady = new Set<string>();
@@ -92,7 +94,13 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		}
 		let mode;
 		try { mode = deliveryMode(snapshot, item); }
-		catch (error) { blockers.set(id, String(error)); continue; }
+		catch (error) {
+			if (error instanceof MissingPolicy) {
+				missingPolicies.add(item.repos[0]);
+				blockers.set(id, "Choose delivery policy (p)");
+			} else blockers.set(id, String(error));
+			continue;
+		}
 		if (errors.has(id)) continue;
 		if (owed.has(id)) supervisors.push(item);
 		if (mode === "pr") { blockers.set(id, "Draft PR delivery is not available yet"); continue; }
@@ -116,5 +124,5 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 	const supervisor = supervisors.sort(oldest)[0];
 	const next = tasks.filter(item => !ancestorsOfReady.has(item.id)).sort((a, b) => rank(a) - rank(b) || oldest(a, b))[0];
 	const dispatch: Dispatch | undefined = supervisor ? { id: supervisor.id, mode: "answer" } : next ? { id: next.id, mode: "task" } : undefined;
-	return { dispatch, inbox, blockers };
+	return { dispatch, inbox, blockers, missingPolicies };
 }

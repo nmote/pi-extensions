@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -16,23 +17,47 @@ export function ensurePolicyFile() {
 	}
 }
 
-export function policy(repo: string): "local" | "pr" {
+export type Delivery = "local" | "pr";
+export class MissingPolicy extends Error {}
+
+function lookup(repo: string) {
 	const path = policyPath();
 	// The backlog already supplies the repository label. Never follow a checkout's remotes for authority.
 	const absolute = expandHome(repo);
 	if (!isAbsolute(absolute)) throw new Error(`Expected an absolute repository path: ${repo}`);
-	let repositories;
+	let config;
 	try {
-		repositories = JSON.parse(readFileSync(path, "utf8"))?.repositories;
+		config = JSON.parse(readFileSync(path, "utf8"));
 	} catch (error) {
 		throw new Error(`Cannot read ${path}: ${error}`);
 	}
+	const repositories = config?.repositories;
 	if (!repositories || typeof repositories !== "object" || Array.isArray(repositories)) {
 		throw new Error(`Expected a repositories object in ${path}`);
 	}
 	const keys = [...new Set([absolute, abbreviateHome(absolute)])].filter(key => Object.hasOwn(repositories, key));
-	if (keys.length !== 1) throw new Error(`${keys.length ? "Ambiguous" : "Missing"} delivery policy for ${repo} in ${path}`);
-	const delivery = repositories[keys[0]]?.delivery;
+	if (keys.length > 1) throw new Error(`Ambiguous delivery policy for ${repo} in ${path}`);
+	return { config, key: keys[0], path };
+}
+
+export function addPolicy(repo: string, delivery: Delivery) {
+	const { config, key, path } = lookup(repo);
+	if (key) throw new Error(`Delivery policy already exists for ${repo}`);
+	config.repositories[repo] = { delivery };
+	const target = realpathSync(path);
+	const temp = `${target}.${randomUUID()}`;
+	try {
+		writeFileSync(temp, JSON.stringify(config, null, "\t") + "\n", { flag: "wx", mode: 0o600 });
+		renameSync(temp, target);
+	} finally {
+		rmSync(temp, { force: true });
+	}
+}
+
+export function policy(repo: string): Delivery {
+	const { config, key, path } = lookup(repo);
+	if (!key) throw new MissingPolicy(`Missing delivery policy for ${repo} in ${path}`);
+	const delivery = config.repositories[key]?.delivery;
 	if (delivery !== "local" && delivery !== "pr") throw new Error(`Expected delivery "local" or "pr" for ${repo} in ${path}`);
 	return delivery;
 }

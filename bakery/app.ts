@@ -41,7 +41,7 @@ export function activity(run: Run, event: Record<string, any>) {
 export class Bakery implements App {
 	private readonly listeners = new Set<() => void>();
 	private readonly state: View = {
-		snapshot: { items: new Map(), errors: new Map() }, inbox: [], recent: [], errors: new Map(), blockers: new Map(), stopping: false,
+		snapshot: { items: new Map(), errors: new Map() }, inbox: [], recent: [], errors: new Map(), blockers: new Map(), missingPolicies: new Set(), stopping: false,
 	};
 	private worker?: Worker;
 	private cancellation = new AbortController();
@@ -73,8 +73,8 @@ export class Bakery implements App {
 
 	private async refresh() {
 		const snapshot = await this.store.withLock(() => this.store.load());
-		const { dispatch, inbox, blockers } = schedule(snapshot, this.state.errors);
-		Object.assign(this.state, { snapshot, inbox, blockers });
+		const { dispatch, ...status } = schedule(snapshot, this.state.errors);
+		Object.assign(this.state, { snapshot, ...status });
 		this.notify();
 		return dispatch;
 	}

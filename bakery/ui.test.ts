@@ -8,10 +8,13 @@ import { mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond } from "../exts/backlog/threads.ts";
 import { activity } from "./app.ts";
 import { type App, schedule, type View } from "./model.ts";
+import { ensurePolicyFile, policy } from "./policy.ts";
 import { Dashboard } from "./ui.ts";
 
 const dir = await mkdtemp(join(tmpdir(), "bakery-ui-"));
 try {
+	process.env.PI_CODING_AGENT_DIR = join(dir, "agent");
+	ensurePolicyFile();
 	const store = new BacklogStore(dir);
 	const root: BacklogItem = {
 		id: "aaaaaa", title: "Bread 🍞", repos: [dir], body: "plan", assignedTo: "bakery", status: "open",
@@ -54,7 +57,15 @@ try {
 		}
 		return frame();
 	}
-	assert.doesNotMatch(frame(), /Toast/);
+	assert.match(frame(), /Choose delivery policy/);
+	assert(frame().includes(dir));
+	assert.match(await press("2"), /Enter saves pr/);
+	assert.match(await press("\x1b"), /p policy/);
+	assert.throws(() => policy(dir), /Missing delivery policy/);
+	assert.match(await press("p", "1", "\r"), /Saved local policy/);
+	assert.equal(policy(dir), "local");
+	Object.assign(view, schedule(snapshot, errors));
+	assert.doesNotMatch(frame(), /Toast|Choose delivery policy/);
 	assert.match(await press("l", "j"), /Toast.*other/);
 	assert.match(await press("\t", "e"), /Inherited from #aaaaaa/);
 	assert.match(await press("q", "\r", "y", "\x13"), /Reply separately/);
