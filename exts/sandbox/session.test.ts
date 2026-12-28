@@ -25,8 +25,13 @@ test("tool temp reuse rejects shared directories and symlinks", t => {
 
 test("Bakery preflight cannot restore a sandbox-off override over an unusable enabled policy", async t => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-bakery-sandbox-"));
-	const saved = { ...process.env };
-	t.after(() => { process.env = saved; rmSync(dir, { recursive: true, force: true }); });
+	const { PI_CODING_AGENT_DIR, BAKERY_ID } = process.env;
+	t.after(() => {
+		for (const [key, value] of Object.entries({ PI_CODING_AGENT_DIR, BAKERY_ID })) {
+			if (value === undefined) delete process.env[key]; else process.env[key] = value;
+		}
+		rmSync(dir, { recursive: true, force: true });
+	});
 	process.env.PI_CODING_AGENT_DIR = dir;
 	process.env.BAKERY_ID = "abc123";
 	mkdirSync(join(dir, "extensions"));

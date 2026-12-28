@@ -1307,7 +1307,9 @@ export class SubagentManager {
 			if (!ctx || ctx.signal?.aborted || !run.isActive() || !this.options.sandbox) return reply(null);
 			const { cwd, taskNumber } = run.snapshot(false);
 			try {
-				const policy = this.options.sandbox.snapshot(cwd);
+				const root = workerId() && realpathSync(ctx.cwd);
+				if (root && (realpathSync(cwd) !== cwd || outside(root, cwd))) return reply(null);
+				const policy = this.options.sandbox.snapshot(root || cwd);
 				reply({ ...policy, generation: `${run.id}:${taskNumber}:${policy.generation}` });
 			} catch { reply(null); }
 			return;

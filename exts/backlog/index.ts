@@ -27,6 +27,7 @@ import {
 	statusSummary,
 } from "./operations.ts";
 import { loadBacklogConfig } from "./config.ts";
+import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { workerId } from "./task.ts";
 import { type GraphFormat, type GraphOptions, openBacklogGraph } from "./graph.ts";
 import { abbreviateHome } from "./repo.ts";
@@ -137,7 +138,8 @@ export default function backlog(pi: ExtensionAPI): void {
 	const store = new BacklogStore(backlogDir());
 	const worker = workerId();
 	const actions = ["list", "read"];
-	if (!worker || process.env.BAKERY_MODE === "task") actions.push("add", "update", "append");
+	const readOnly = worker && (process.env.BAKERY_MODE !== "task" || !!process.env[SUBAGENT_TOKEN_ENV]);
+	if (!readOnly) actions.push("add", "update", "append");
 	if (!worker) actions.push("delete", "reply");
 
 	let selection = 0;
@@ -173,7 +175,7 @@ export default function backlog(pi: ExtensionAPI): void {
 			description: `Manage persistent backlog items: session-sized work labeled with one or more repositories, shared across sessions. Batched operations; at most ${MAX_BATCH_SIZE} operations.`,
 			promptSnippet: "Query or update persistent, repository-labeled work items that span sessions",
 			promptGuidelines: worker ? [
-				process.env.BAKERY_MODE === "answer" ? "Use backlog only to list and read items." :
+				readOnly ? "Use backlog only to list and read items." :
 					`Use backlog to maintain ${worker} and its descendants. Children inherit assignment; omit assignedTo and repos. Never delete, reply or mark done through backlog.`,
 				"Never edit backlog files or evaluator guidance directly.",
 			] : [
