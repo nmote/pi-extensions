@@ -360,7 +360,7 @@ function appendLog(
 }
 
 function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: BacklogOperation, repo: string): void {
-	assert(process.env.BAKERY_MODE === "task", "Answer workers can only list and read backlog items");
+	assert(process.env.BAKERY_MODE === "task" && !process.env[SUBAGENT_TOKEN_ENV], "Bakery assistants and answer workers can only list and read backlog items");
 	assert(root.assignedTo === "bakery" && !isTerminal(root) && !root.bakery?.wait, "Inactive Bakery assignment");
 	const session = root.bakery?.sessions?.at(-1);
 	assert(session && session === process.env.BAKERY_SESSION, "Missing or stale Bakery session");

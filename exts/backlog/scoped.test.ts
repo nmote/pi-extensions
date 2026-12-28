@@ -78,6 +78,8 @@ try {
 	await mutateTask(store, id, root => { root.bakery!.reviewed = descriptionKey(root); });
 	await run(append);
 	process.env[SUBAGENT_TOKEN_ENV] = "fixture";
+	await assert.rejects(run(append), /only list and read/);
+	delete process.env[SUBAGENT_TOKEN_ENV];
 	await run({ ...update, id, title: "Worker edit" });
 	const edited = await item(id);
 	assert.equal(edited.bakery?.reviewed, descriptionKey(edited));
