@@ -1,6 +1,6 @@
 # Bakery
 
-Run `./scripts/bakery` in this checkout with the repository dev dependencies and matching `pi` on PATH. Run one instance per shared backlog. **Reload all Pi sessions that write backlog items first**: older writers discard Bakery metadata. Don't roll back writers over those items.
+Run `bakery` after the [global install](../README.md#bakery-and-extensions), or `./scripts/bakery` in a development checkout with `npm ci` dependencies. Keep a matching `pi` on PATH. Run one instance per shared backlog. **Reload all Pi sessions that write backlog items first**: older writers discard Bakery metadata. Don't roll back writers over those items.
 
 Assign an open or in-progress item to `bakery` through `backlog`. This queues the described work across all repositories, without granting new permissions. Specify one local Git repository, scope, validation and handoff. Prefix the title with `[non-code] ` only for findings instead of code. Children inherit assignment at creation. Explicit prerequisites must be done, not dropped. Bakery prioritizes supervisor replies. Ready descendants normally run first, but a child handoff lets the parent resume once active descendants stop.
 

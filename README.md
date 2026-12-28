@@ -44,6 +44,35 @@ extension's README lists its commands, agent tools, and usage requirements.
 
 ## Install
 
+### Bakery and extensions
+
+Use npm 12 with a compatible Node.js, automatic peer installation, Git and
+`pi` on PATH. npm 10 and 11 can overwrite the global install while preparing
+Git dependencies. Remove any other Pi registration of this package first.
+Run as your usual user with a writable global npm prefix and its `bin` on PATH:
+
+```sh
+npm install -g github:nmote/pi-extensions --allow-git=root --allow-scripts=github:nmote/pi-extensions
+bakery
+```
+
+If npm already allows Git and this package's scripts, just run
+`npm install -g github:nmote/pi-extensions`.
+
+The global postinstall registers the same directory with Pi. If lifecycle
+scripts are disabled, run `pi install "$(npm root -g)/pi-extensions"` manually.
+To update, quit Bakery, repeat the npm install and restart Pi and Bakery.
+`pi update` doesn't manage this directory.
+
+Remove the registration before uninstalling:
+
+```sh
+pi remove "$(npm root -g)/pi-extensions"
+npm uninstall -g pi-extensions
+```
+
+### Extensions only
+
 To get updates as I make improvements:
 
 ```sh
