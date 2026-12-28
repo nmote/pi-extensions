@@ -17,6 +17,10 @@ The footer shows `#ID` across reloads, tree navigation and resumes. Association 
 
 - `backlog` — List, read, add, update, append to, or delete items in atomic batches of up to 20 operations. Supports repository/status/text filters, parent links, dependencies, and revision-checked updates. Legacy `approved` items read as `open`; status grants no permissions.
 
+`read` includes Bakery threads. In interactive Pi, ask the agent to relay an answer with `reply` (`id`, `threadId`, `version` from `read`, and `text`). Replies identify the session and reject stale thread versions. Answer guidance requests yourself in Bakery.
+
+Bakery task workers and their subagents can read all items but only maintain their assigned item and descendants. New children inherit assignment and use the worker’s repository. Only the worker’s `finish` can complete its item; answer-only workers have read-only backlog access.
+
 Parent links allow five levels, counting roots as level one. Reparenting must fit the entire subtree within that limit.
 
 Use `assignedTo` on add/update or as an exact list filter. `""` means unassigned. New children inherit the parent's current assignee unless overridden. Reassignment and reparenting never propagate. Assignment grants no permissions and does not affect status.

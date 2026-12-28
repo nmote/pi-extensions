@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
+import { type BacklogOperation, runBacklogOperations } from "./operations.ts";
+import { BacklogStore } from "./store.ts";
+import { descriptionKey, mutateTask } from "./task.ts";
+import { ask } from "./threads.ts";
+
+const cwd = mkdtempSync(join(tmpdir(), "backlog-scope-"));
+const store = new BacklogStore(join(cwd, "store"));
+const env = { ...process.env };
+const ctx = { cwd, interactive: true, sessionId: "interactive" };
+const run = (...ops: BacklogOperation[]) => runBacklogOperations(store, ops, ctx);
+const item = async (id: string) => (await store.load()).items.get(id)!.item;
+async function add(title: string, options: Partial<BacklogOperation> = {}) {
+	const [line] = await run({ action: "add", title, ...options });
+	return line.split(" ")[1];
+}
+
+try {
+	delete process.env.BAKERY_ID;
+	delete process.env[SUBAGENT_TOKEN_ENV];
+	const outside = await add("Outside");
+	const id = await add("Root", { assignedTo: "bakery", parent: outside, status: "in_progress" });
+	const child = await add("Child", { parent: id, assignedTo: "other" });
+	const other = await add("Other", { parent: id });
+	const done = await add("Done", { parent: id, status: "done" });
+	const threadId = await mutateTask(store, id, root => ask(root, "Which target?", "question").id);
+	const guidance = await mutateTask(store, id, root => ask(root, "Change policy?", "guidance_change").id);
+	const reply = { action: "reply", id, threadId, version: 1, text: "Linux" };
+	const [read] = await run({ action: "read", id });
+	assert.ok(read.includes(threadId) && read.includes("version: 1") && read.includes("Which target?"));
+	await assert.rejects(run({ ...reply, threadId: guidance }), /human/);
+	await assert.rejects(runBacklogOperations(store, [reply], { ...ctx, interactive: false }), /interactive/);
+	process.env[SUBAGENT_TOKEN_ENV] = "fixture";
+	await assert.rejects(run(reply), /interactive/);
+	delete process.env[SUBAGENT_TOKEN_ENV];
+	await Promise.all([run(reply), run({ action: "update", id, title: "New title" })]);
+	const answered = await item(id);
+	assert.equal(answered.title, "New title");
+	assert.equal(answered.bakery?.threads?.[0].messages.at(-1)?.author, "session:interactive");
+	await mutateTask(store, id, root => ask(root, "Which arch?", "question", threadId));
+	await assert.rejects(run(reply), /stale/);
+
+	process.env.BAKERY_ID = id;
+	process.env.BAKERY_MODE = "task";
+	process.env.BAKERY_SESSION = "worker";
+	await assert.rejects(add("Stale", { parent: child }), /stale Bakery session/);
+	await mutateTask(store, id, root => { root.bakery!.sessions = ["worker"]; });
+	const grandchild = await add("Grandchild", { parent: child });
+	assert.equal((await item(grandchild)).assignedTo, "other");
+	await run({ action: "update", id: grandchild, parent: other }, { action: "append", id: child, text: "Progress" });
+	assert.equal((await item(grandchild)).assignedTo, "other");
+	assert.equal((await item(grandchild)).parent, other);
+	const update = { action: "update", id: child };
+	const append = { action: "append", id, text: "Progress" };
+	for (const denied of [
+		{ action: "add", title: "Root" }, { action: "add", title: "Override", parent: id, assignedTo: "bakery" },
+		{ action: "add", title: "Other repo", parent: id, repos: [join(cwd, "elsewhere")] },
+		{ action: "add", title: "Done", parent: id, status: "done" },
+		{ ...update, parent: "" }, { ...update, parent: outside }, { ...update, id, parent: child },
+		{ ...update, id: outside, parent: id }, { ...update, assignedTo: "" }, { ...update, repos: [cwd] },
+		{ ...update, status: "done" }, { ...update, id, status: "dropped" }, { ...update, id: done, status: "open" },
+		{ ...update, dependsOn: [outside] }, { ...append, id: outside }, { action: "delete", id: child }, { ...reply, version: 3 },
+	]) await assert.rejects(run(append, denied), /Bakery|outside/, JSON.stringify(denied));
+	assert.equal((await item(id)).body, "");
+	await assert.rejects(run({ ...update, id: grandchild, dependsOn: [id] }), /deadlock/);
+	await assert.rejects(run({ ...update, dependsOn: [other] }, { ...update, id: grandchild, dependsOn: [child] }), /deadlock/);
+	await assert.rejects(run({ ...update, dependsOn: [other] }, { ...update, parent: other }), /deadlock/);
+	await assert.rejects(run({ ...update, dependsOn: [other] }, { ...update, id: other, status: "dropped" }), /prerequisite/);
+	assert.equal((await item(child)).dependsOn, undefined);
+	await run({ ...update, status: "dropped" });
+	await assert.rejects(run({ ...update, id: other, dependsOn: [child] }), /dropped/);
+
+	const before = descriptionKey(await item(id));
+	await run(append);
+	process.env[SUBAGENT_TOKEN_ENV] = "fixture";
+	await run({ ...update, id, title: "Worker edit" });
+	const edited = await item(id);
+	assert.deepEqual(edited.bakery?.edit, { session: "worker", before, after: descriptionKey(edited) });
+	await assert.rejects(run({ ...reply, version: 3 }), /Bakery/);
+	await mutateTask(store, id, root => { root.title = "External"; });
+	const external = descriptionKey(await item(id));
+	await run(append, append);
+	assert.equal((await item(id)).bakery?.edit?.before, external);
+	process.env.BAKERY_MODE = "answer";
+	await run({ action: "read", id: outside });
+	await assert.rejects(run(append), /only list and read/);
+	process.env.BAKERY_MODE = "task";
+	await mutateTask(store, id, root => { delete root.assignedTo; });
+	await assert.rejects(run({ ...append, id: other }), /Inactive/);
+} finally {
+	for (const key of ["BAKERY_ID", "BAKERY_MODE", "BAKERY_SESSION", SUBAGENT_TOKEN_ENV]) {
+		if (env[key] === undefined) delete process.env[key];
+		else process.env[key] = env[key];
+	}
+	rmSync(cwd, { recursive: true, force: true });
+}
