@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import { createBashOperations } from "../exts/background-tasks/bash/sandbox.ts";
 import { assertNoSurvivors, launch, type Worker } from "./worker.ts";
 
 function run(cwd: string, session: string, onStart?: (worker: Worker) => void) {
@@ -15,7 +16,21 @@ function run(cwd: string, session: string, onStart?: (worker: Worker) => void) {
 	return worker.done;
 }
 
-if (process.argv[2] === "crash") {
+if (process.argv[2] === "bash-crash") {
+	const cwd = process.argv[3];
+	const ops = createBashOperations({}, {
+		nativePreview: () => true,
+		async generation() { return "test"; },
+		async prepare(_, command) {
+			return { command, sandboxed: false, generation: "test", async authorize() {}, release() {} };
+		},
+	});
+	await ops.exec("true", cwd, { onData() {} });
+	assert.deepEqual((await readdir(join(cwd, "bakery"))).filter(name => name.endsWith(".pid")), []);
+	await ops.exec('echo $$ > shell.pid; echo ready; exec sleep 15', cwd, {
+		onData() { process.kill(process.pid, "SIGKILL"); },
+	});
+} else if (process.argv[2] === "crash") {
 	await run(process.argv[3], "survivor", () => process.exit(0));
 } else {
 	const dir = await mkdtemp(join(tmpdir(), "bakery-worker-"));
@@ -47,6 +62,17 @@ if (process.argv[2] === "crash") {
 		for (let i = 0; i < 100; i++) {
 			try { await assertNoSurvivors(); break; }
 			catch { await sleep(20); }
+		}
+		await assertNoSurvivors();
+
+		await assert.rejects(promisify(execFile)(process.execPath, ["--import", "tsx", import.meta.filename, "bash-crash", dir], {
+			cwd: import.meta.dirname, timeout: 10_000, env: { ...process.env, BAKERY_ID: "abcdef" },
+		}), { signal: "SIGKILL" });
+		const shell = Number(await readFile(join(dir, "shell.pid"), "utf8"));
+		try {
+			await assert.rejects(assertNoSurvivors(), new RegExp(`Bash group still running.*bash-${shell}`));
+		} finally {
+			process.kill(shell, "SIGTERM");
 		}
 		await assertNoSurvivors();
 	} finally { await rm(dir, { recursive: true, force: true }); }

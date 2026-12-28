@@ -4,6 +4,7 @@ import { constants } from "node:os";
 import { type BashOperations, type BashToolOptions, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
 import { denialNote, type SandboxAccess } from "../../sandbox/access.ts";
 import { toolTempDir } from "../../sandbox/temp.ts";
+import { pruneGroup, recordGroup } from "../../shared/bakery-groups.ts";
 
 export type ShellSettings = Pick<BashToolOptions, "shellPath" | "commandPrefix">;
 
@@ -62,9 +63,12 @@ export function createBashOperations(settings: ShellSettings, sandbox?: SandboxA
 				// Pi's local exec awaits cwd access internally. Nothing may await between authorization and spawn.
 				await launch.authorize();
 				if (signal?.aborted) throw new Error("aborted");
-				const child = spawn(shell, [...args, launch.sandboxed ? launch.command : command], {
-					cwd, env: childEnv, detached: true, stdio: ["ignore", "pipe", "pipe"],
-				});
+				const argv = [...args, launch.sandboxed ? launch.command : command];
+				const options = { cwd, env: childEnv, detached: true };
+				// A crash between spawn and registration closes the pipe without releasing the command.
+				const child = process.env.BAKERY_ID
+					? spawn("/bin/sh", ["-c", 'read -r go && exec "$@" </dev/null', "bakery", shell, ...argv], options)
+					: spawn(shell, argv, { ...options, stdio: ["ignore", "pipe", "pipe"] });
 				const pid = child.pid;
 				if (pid && !active.size) process.once("exit", killActive);
 				if (pid) active.add(pid);
@@ -75,13 +79,27 @@ export function createBashOperations(settings: ShellSettings, sandbox?: SandboxA
 					abort();
 				}, timeout * 1000);
 				signal?.addEventListener("abort", abort, { once: true });
+				let marker: string | undefined;
 				try {
-					await waitForShell(child, onData);
+					const closed = waitForShell(child, onData);
+					if (pid && child.stdin) {
+						try {
+							marker = recordGroup(pid, "bash");
+						} catch (error) {
+							child.stdin.destroy();
+							await closed;
+							throw error;
+						}
+						child.stdin.on("error", () => {}); // Early shell exit is reported by waitForShell.
+						child.stdin.end("go\n");
+					}
+					await closed;
 				} finally {
 					clearTimeout(timer);
 					signal?.removeEventListener("abort", abort);
 					if (pid) active.delete(pid);
 					if (!active.size) process.off("exit", killActive);
+					if (marker) pruneGroup(marker);
 				}
 				if (signal?.aborted) throw new Error("aborted");
 				if (timedOut) throw new Error(`timeout:${timeout}`);

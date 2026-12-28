@@ -1,8 +1,10 @@
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { backlogDir } from "../exts/backlog/store.ts";
 import { RpcProcess } from "../exts/background-tasks/subagents/rpc.ts";
+import { assertNoSurvivors, recordGroup } from "../exts/shared/bakery-groups.ts";
+
+export { assertNoSurvivors };
 
 export interface LaunchOptions {
 	id: string;
@@ -27,28 +29,6 @@ const extensions = [
 	"model-list", "session-memory", "background-tasks", "web",
 ];
 const entry = (name: string) => resolve(import.meta.dirname, "../exts", name, "index.ts");
-const marker = () => join(getAgentDir(), "bakery", "worker.pid");
-
-// Pi leads a separate process group. A surviving subagent also blocks dispatch.
-export async function assertNoSurvivors(): Promise<void> {
-	const path = marker();
-	let pid: number;
-	try {
-		pid = Number(readFileSync(path, "utf8"));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-		throw error;
-	}
-	if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid worker PID in ${path}`);
-	try {
-		process.kill(-pid, 0);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-		unlinkSync(path);
-		return;
-	}
-	throw new Error(`Bakery worker group ${pid} is still running. Inspect it before restarting (${path}).`);
-}
 
 interface Fixture {
 	cli?: string;
@@ -140,9 +120,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		const state = await rpc.connect(args, {
 			detached: true, timeoutMs: timeout,
 			onSpawn(pid) {
-				const path = marker();
-				mkdirSync(dirname(path), { recursive: true });
-				writeFileSync(path, String(pid), { flag: "wx", mode: 0o600 });
+				recordGroup(pid, "worker");
 				registered = true;
 			},
 		});
