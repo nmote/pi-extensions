@@ -1,0 +1,54 @@
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { abbreviateHome, expandHome } from "../exts/backlog/repo.ts";
+
+export function policy(repo: string): "local" | "pr" {
+	const path = join(getAgentDir(), "bakery.json");
+	// The backlog already supplies the repository label. Never follow a checkout's remotes for authority.
+	const absolute = expandHome(repo);
+	if (!isAbsolute(absolute)) throw new Error(`Expected an absolute repository path: ${repo}`);
+	let repositories;
+	try {
+		repositories = JSON.parse(readFileSync(path, "utf8"))?.repositories;
+	} catch (error) {
+		throw new Error(`Cannot read ${path}: ${error}`);
+	}
+	if (!repositories || typeof repositories !== "object" || Array.isArray(repositories)) {
+		throw new Error(`Expected a repositories object in ${path}`);
+	}
+	const keys = [...new Set([absolute, abbreviateHome(absolute)])].filter(key => Object.hasOwn(repositories, key));
+	if (keys.length !== 1) throw new Error(`${keys.length ? "Ambiguous" : "Missing"} delivery policy for ${repo} in ${path}`);
+	const delivery = repositories[keys[0]]?.delivery;
+	if (delivery !== "local" && delivery !== "pr") throw new Error(`Expected delivery "local" or "pr" for ${repo} in ${path}`);
+	return delivery;
+}
+
+const run = promisify(execFile);
+
+export async function defaultBranch(repo: string, signal?: AbortSignal): Promise<string> {
+	const timeout = AbortSignal.timeout(15_000);
+	const options = {
+		cwd: expandHome(repo), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+		env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "false", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" },
+	};
+	const git = async (...args: string[]) => (await run("git", args, options)).stdout.trim();
+	const remotes = await git("remote");
+	if (!remotes) {
+		const branch = await git("branch", "--show-current");
+		if (branch === "main" || branch === "master") return branch;
+	} else if (remotes.split("\n").includes("origin")) {
+		const head = await git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD").catch(error => {
+			if (error.code !== 1) throw error;
+			return "";
+		});
+		const cached = /^refs\/remotes\/origin\/(.+)$/.exec(head)?.[1];
+		if (cached) return cached;
+		const remote = await git("ls-remote", "--symref", "origin", "HEAD");
+		const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(remote)?.[1];
+		if (branch) return branch;
+	}
+	throw new Error(`Cannot determine default branch for ${repo}`);
+}
