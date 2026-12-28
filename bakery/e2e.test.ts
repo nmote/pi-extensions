@@ -7,6 +7,7 @@ import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/stor
 import { mutateTask } from "../exts/backlog/task.ts";
 import { ask, pending, respond, suspend } from "../exts/backlog/threads.ts";
 import { Bakery } from "./app.ts";
+import "./fixtures/proc.ts";
 import { launch } from "./worker.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "bakery-e2e-")));

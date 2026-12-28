@@ -7,6 +7,7 @@ import { mutateTask } from "../exts/backlog/task.ts";
 import { checkout } from "../exts/bakery/local.ts";
 import { markActive, provision, repository } from "../exts/worktrees/git.ts";
 import { cleanup } from "./cleanup.ts";
+import "./fixtures/proc.ts";
 import { workspace } from "./workspace.ts";
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "bakery-cleanup-")));
@@ -73,6 +74,14 @@ try {
 	await release!();
 	assert.match(await attempt(), /skipped/);
 	assert.ok(existsSync(active.ws.cwd));
+
+	const occupied = await task("gggggg");
+	const check = await occupied.deliver();
+	const cwd = process.cwd();
+	try {
+		process.chdir(occupied.ws.cwd);
+		assert.equal(await check(), "skipped: worktree in use");
+	} finally { process.chdir(cwd); }
 
 	const unrelated = await task("cccccc");
 	unrelated.git("switch", "--detach");
