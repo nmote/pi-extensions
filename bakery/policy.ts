@@ -7,11 +7,13 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { abbreviateHome, expandHome } from "../exts/backlog/repo.ts";
 
 const policyPath = () => join(getAgentDir(), "bakery.json");
+const defaultWorkers = 2;
 
 export function ensurePolicyFile() {
 	mkdirSync(getAgentDir(), { recursive: true });
 	try {
-		writeFileSync(policyPath(), '{\n\t"repositories": {}\n}\n', { flag: "wx", mode: 0o600 });
+		const defaults = { maxWorkers: defaultWorkers, repositories: {} };
+		writeFileSync(policyPath(), JSON.stringify(defaults, null, "\t") + "\n", { flag: "wx", mode: 0o600 });
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 	}
@@ -20,11 +22,8 @@ export function ensurePolicyFile() {
 export type Delivery = "local" | "pr";
 export class MissingPolicy extends Error {}
 
-function lookup(repo: string) {
+function readConfig() {
 	const path = policyPath();
-	// The backlog already supplies the repository label. Never follow a checkout's remotes for authority.
-	const absolute = expandHome(repo);
-	if (!isAbsolute(absolute)) throw new Error(`Expected an absolute repository path: ${repo}`);
 	let config;
 	try {
 		config = JSON.parse(readFileSync(path, "utf8"));
@@ -35,7 +34,22 @@ function lookup(repo: string) {
 	if (!repositories || typeof repositories !== "object" || Array.isArray(repositories)) {
 		throw new Error(`Expected a repositories object in ${path}`);
 	}
-	const keys = [...new Set([absolute, abbreviateHome(absolute)])].filter(key => Object.hasOwn(repositories, key));
+	return { config, path };
+}
+
+export function maxWorkers(): number {
+	const { config, path } = readConfig();
+	const { maxWorkers: limit = defaultWorkers } = config;
+	if (!Number.isSafeInteger(limit) || limit < 1) throw new Error(`Expected a positive integer maxWorkers in ${path}`);
+	return limit;
+}
+
+function lookup(repo: string) {
+	// The backlog already supplies the repository label. Never follow a checkout's remotes for authority.
+	const absolute = expandHome(repo);
+	if (!isAbsolute(absolute)) throw new Error(`Expected an absolute repository path: ${repo}`);
+	const { config, path } = readConfig();
+	const keys = [...new Set([absolute, abbreviateHome(absolute)])].filter(key => Object.hasOwn(config.repositories, key));
 	if (keys.length > 1) throw new Error(`Ambiguous delivery policy for ${repo} in ${path}`);
 	return { config, key: keys[0], path };
 }

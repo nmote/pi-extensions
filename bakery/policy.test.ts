@@ -3,23 +3,31 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addPolicy, defaultBranch, ensurePolicyFile, policy } from "./policy.ts";
+import { addPolicy, defaultBranch, ensurePolicyFile, maxWorkers, policy } from "./policy.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-policy-")));
 const repo = join(home, "checkout"), origin = join(home, "upstream");
 const config = join(home, "bakery.json");
-const configure = (repositories: object) => writeFileSync(config, JSON.stringify({ repositories }));
+const configure = (repositories: object, maxWorkers?: unknown) => writeFileSync(config, JSON.stringify({ repositories, maxWorkers }));
 const git = (...args: string[]) => execFileSync("git", args, { cwd: home });
 try {
 	Object.assign(process.env, { HOME: home, PI_CODING_AGENT_DIR: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
 	ensurePolicyFile();
 	assert.throws(() => policy(repo), /Missing delivery policy/);
+	assert.equal(maxWorkers(), 2);
+	configure({});
+	assert.equal(maxWorkers(), 2);
+	for (const invalid of [null, 0, -1, 1.5, "2"]) {
+		configure({}, invalid);
+		assert.throws(maxWorkers, /positive integer maxWorkers/);
+	}
 	writeFileSync(config, "{");
 	assert.throws(() => policy(repo), /bakery\.json/);
-	configure({ "~/checkout": { delivery: "local" } });
+	configure({ "~/checkout": { delivery: "local" } }, 1);
 	ensurePolicyFile();
 	assert.throws(() => addPolicy(repo, "pr"), /already exists/);
 	addPolicy(origin, "pr");
+	assert.equal(maxWorkers(), 1);
 	assert.equal(policy(origin), "pr");
 	assert.equal(policy(repo), "local");
 	configure({ [repo]: { delivery: "pr" } });
