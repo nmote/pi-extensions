@@ -3,31 +3,36 @@ import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
 import { maxWorkers } from "./policy.ts";
-import { ancestors, type App, assigned, deliveryMode, dependencyBlock, type Dispatch, type Run, schedule, type View } from "./model.ts";
+import { type Activity, ancestors, type App, assigned, deliveryMode, dependencyBlock, type Run, schedule, type View } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
 import { assignment } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
 
+function append(entries: Activity[], entry: Activity) {
+	entries.push(entry);
+	if (entries.length > 200) entries.shift();
+}
+
 export function activity(run: Run, event: Record<string, any>) {
 	const { message, assistantMessageEvent: delta, toolCallId: id, toolName: name } = event;
 	const entries = run.activity;
 	if (event.type === "session_cost") {
-		run.cost = Number.isFinite(event.cost) ? event.cost : undefined;
+		if (Number.isFinite(event.cost)) run.cost = event.cost;
 	} else if (event.type === "message_end" && message.role === "user") {
 		const text = typeof message.content === "string" ? message.content : message.content.map((part: any) => part.text).join("\n");
-		entries.push({ kind: "bakery", text: text.slice(-2_000) });
+		append(entries, { kind: "bakery", text: text.slice(-2_000) });
 	} else if (event.type === "message_end" && message.role === "assistant") {
 		run.model = message.model;
 		run.tokens += message.usage?.totalTokens ?? 0;
-		if (message.errorMessage) entries.push({ kind: "error", text: message.errorMessage });
-	} else if (delta?.type === "text_start") entries.push({ kind: "assistant", text: "" });
+		if (message.errorMessage) append(entries, { kind: "error", text: message.errorMessage });
+	} else if (delta?.type === "text_start") append(entries, { kind: "assistant", text: "" });
 	else if (delta?.type === "text_delta") {
 		const last = entries.at(-1);
 		if (last?.kind === "assistant") last.text = (last.text + delta.delta).slice(-8_000);
-		else entries.push({ kind: "assistant", text: delta.delta.slice(-8_000) });
+		else append(entries, { kind: "assistant", text: delta.delta.slice(-8_000) });
 	} else if (event.type === "tool_execution_start") {
-		entries.push({ kind: "tool", id, name, args: JSON.stringify(event.args).slice(0, 500), status: "running", text: "" });
+		append(entries, { kind: "tool", id, name, args: JSON.stringify(event.args).slice(0, 500), status: "running", text: "" });
 	} else if (event.type === "tool_execution_end") {
 		const text = event.result?.content?.find((part: any) => part.type === "text")?.text?.slice(0, 500) ?? "";
 		const status = event.isError ? "error" : "success";
@@ -35,10 +40,30 @@ export function activity(run: Run, event: Record<string, any>) {
 		if (call?.kind === "tool") {
 			call.status = status;
 			call.text = text;
-		} else entries.push({ kind: "tool", id, name, args: "", status, text });
+		} else append(entries, { kind: "tool", id, name, args: "", status, text });
 	} else return false;
-	if (entries.length > 200) entries.splice(0, entries.length - 200);
 	return true;
+}
+
+// Keep dispatch identity distinct so a pending confirmation cannot target a later run.
+export function startSession(recent: Run[], run: Run, session: string) {
+	run.session = session;
+	const index = recent.findIndex(previous => previous.session === session);
+	if (index < 0) return;
+	const [previous] = recent.splice(index, 1);
+	run.priorMs = (previous.priorMs ?? 0) + Math.max(0, previous.ended! - previous.started);
+	run.tokens = previous.tokens;
+	run.cost = previous.cost;
+	run.model = previous.model;
+	run.activity = previous.activity;
+	append(run.activity, { kind: "marker", text: `${new Date(run.started).toISOString()} · Resumed (${run.mode})` });
+}
+
+export function endSession(recent: Run[], run: Run, ended: number) {
+	run.ended = ended;
+	if (run.suspended) append(run.activity, { kind: "marker", text: `${new Date(ended).toISOString()} · Suspended` });
+	let completed = 0;
+	return [run, ...recent].filter(entry => entry.suspended || ++completed <= 20);
 }
 
 interface Job {
@@ -170,11 +195,13 @@ export class Bakery implements App {
 			});
 			if (!start) return;
 			signal.throwIfAborted();
+			startSession(this.state.recent, run, ws.session);
 			let sent = start.updates;
 			const worker = job.worker = this.startWorker({ ...ws, store: this.store, id, mode, delivery, prompt: start.prompt, onEvent: event => {
 				if (event.type === "message_end" && event.message.role === "user") sent = "";
 				if (activity(run, event)) this.notify();
 			} });
+			this.notify();
 			let paused = false;
 			const failed = (error: unknown) => { if (this.jobs.get(id) === job) this.interrupt(id, new Error(String(error))); };
 			job.monitor = snapshot => {
@@ -207,6 +234,8 @@ export class Bakery implements App {
 					await cleanup(this.store, stored.item, ws, delivery).catch(error => this.notice(`Cleanup: ${error}`));
 				}
 			} else if (signal.aborted || run.outcome === "interrupted") throw signal.reason ?? new Error("Interrupted; retry when ready");
+			run.suspended = run.outcome === "suspended" || run.outcome === "paused" ||
+				(run.outcome === "answered" && !!stored.item.bakery?.wait);
 		} catch (error) {
 			await job.worker?.interrupt().catch(e => { if (e !== error) this.notice(e); });
 			run.outcome = String(error);
@@ -217,12 +246,10 @@ export class Bakery implements App {
 			}
 			this.state.errors.set(id, run.outcome);
 		} finally {
-			run.ended = Date.now();
 			this.jobs.delete(id);
 			this.state.active.splice(this.state.active.indexOf(run), 1);
 			this.wake.abort();
-			this.state.recent.unshift(run);
-			this.state.recent.length = Math.min(this.state.recent.length, 20);
+			if (run.session) this.state.recent = endSession(this.state.recent, run, Date.now());
 			this.notify();
 		}
 	}

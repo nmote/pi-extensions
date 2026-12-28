@@ -6,8 +6,8 @@ import { ProcessTerminal, stripTerminalSequences, TuiAltScreen, visibleWidth } f
 import { type BacklogItem, BacklogStore, formatItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond } from "../exts/backlog/threads.ts";
-import { activity } from "./app.ts";
-import { type App, schedule, type View } from "./model.ts";
+import { activity, endSession, startSession } from "./app.ts";
+import { type App, type Run, schedule, type View } from "./model.ts";
 import { ensurePolicyFile, policy } from "./policy.ts";
 import { Dashboard } from "./ui.ts";
 
@@ -26,9 +26,9 @@ try {
 	const snapshot = await store.load();
 	const errors = new Map<string, string>();
 	const view: View = { snapshot, errors, ...schedule(snapshot, errors), recent: [], stopping: false,
-		active: [{ id: root.id, mode: "task", model: "test-model", started: Date.now(), tokens: 42,
+		active: [{ id: root.id, session: "first", mode: "task", model: "test-model", started: Date.now() - 60000, tokens: 42,
 			activity: [] }] };
-	const [run] = view.active;
+	let [run] = view.active;
 	function start(toolCallId: string, toolName: string) {
 		activity(run, { type: "tool_execution_start", toolCallId, toolName, args: { path: toolCallId } });
 	}
@@ -109,7 +109,24 @@ try {
 	assert(previous.includes("  │ first"));
 	activity(run, { assistantMessageEvent: { type: "text_delta", delta: "live" } });
 	assert.deepEqual(history(frame()), previous);
-	assert.match(await press("\x04", "\x04"), /live/);
+	view.active.pop();
+	run.suspended = true;
+	view.recent = endSession(view.recent, run, run.started + 5000);
+	const other: Run = { id: "cccccc", session: "second", mode: "answer", started: Date.now(), tokens: 0, activity: [] };
+	view.active.push(other);
+	assert.match(frame(), /› #aaaaaa .*0:05 · suspended/);
+	await press("k");
+	run = { id: root.id, mode: "task", started: run.started + 60000, tokens: 0, activity: [] };
+	startSession(view.recent, run, "first");
+	view.active.unshift(run);
+	activity(run, { type: "message_end", message: { role: "assistant", model: "test-model", usage: { totalTokens: 8 } } });
+	activity(run, { type: "session_cost", cost: 1.5 });
+	assert.match(frame(), /› #cccccc/);
+	assert.deepEqual((await press("k")).split("\n").slice(4, -1), previous.slice(0, -1));
+	view.active.pop();
+	const resumed = await press("\x04", "\x04");
+	assert.match(resumed, /live.*\n\n.*Z · Suspended\n\n.*Z · Resumed/s);
+	assert.match(resumed, /running · test-model · 50 tokens · \$1\.500/);
 	activity(run, { assistantMessageEvent: { type: "text_delta", delta: " update\n".repeat(24) + "latest" } });
 	assert.match(frame(), /latest/);
 	assert.match(await press("q", "x", "\r"), /Quit and stop/);
@@ -119,9 +136,8 @@ try {
 	assert.match(await press("x", "r", "\t"), /Interrupt #aaaaaa\?  y yes · n\/Esc cancel/);
 	await press("n", "y", "x", "\x1b", "y", "x");
 	assert.deepEqual(actions, []);
-	view.active = [{ id: "cccccc", mode: "answer", started: Date.now(), tokens: 0, activity: [] },
-		{ ...run, started: run.started + 1 }];
-	assert.match(frame(), /#cccccc  answer .*running.*\n  #aaaaaa  task .*running/);
+	view.active = [other, { ...run, started: run.started + 1 }];
+	assert.match(frame(), /#cccccc  answer .*running.*\n.*› #aaaaaa  task .*running/);
 	assert.match(await press("y"), /Cannot interrupt #aaaaaa: selected run is not active/);
 	await press("j", "x", "y");
 	assert.deepEqual(actions, ["interrupt aaaaaa"]);
@@ -132,7 +148,7 @@ try {
 	assert.match(await press("r"), /Retry #aaaaaa\?  y yes · n\/Esc cancel/);
 	await press("\x1b", "y", "r", "n", "y", "r");
 	assert.deepEqual(actions, ["interrupt aaaaaa"]);
-	view.recent.unshift({ ...view.recent[0], started: run.started + 2 });
+	view.recent.unshift({ ...view.recent[0], session: "third", started: run.started + 2 });
 	frame();
 	assert.match(await press("y"), /Cannot retry #aaaaaa: selected run is not the latest/);
 	await press("k", "r");

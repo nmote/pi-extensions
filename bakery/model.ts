@@ -8,10 +8,13 @@ export interface Dispatch {
 	mode: "task" | "answer";
 }
 export type Activity =
-	| { kind: "bakery" | "assistant" | "error"; text: string }
+	| { kind: "bakery" | "assistant" | "error" | "marker"; text: string }
 	| { kind: "tool"; id: string; name: string; args: string; status: "running" | "success" | "error"; text: string };
 
 export interface Run extends Dispatch {
+	session?: string;
+	priorMs?: number;
+	suspended?: boolean;
 	started: number;
 	ended?: number;
 	model?: string;

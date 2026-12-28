@@ -6,12 +6,29 @@ import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { acknowledge, briefing, mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond, suspend } from "../exts/backlog/threads.ts";
-import { schedule } from "./model.ts";
+import { endSession, startSession } from "./app.ts";
+import { type Run, schedule } from "./model.ts";
 
 const cwd = mkdtempSync(join(tmpdir(), "bakery-monitor-"));
 const store = new BacklogStore(join(cwd, "backlog"));
 const id = "aaaaaa", child = "bbbbbb", other = "cccccc";
 const worker = "session";
+const session = (session: string): Run => ({ id, session, mode: "task", started: 0, tokens: 0, activity: [] });
+const waiting = session("waiting");
+waiting.suspended = true;
+waiting.activity = Array.from({ length: 200 }, (_, i) => ({ kind: "assistant", text: String(i) }));
+let recent = endSession([], waiting, 1000);
+for (let i = 0; i < 21; i++) recent = endSession(recent, session(String(i)), 2000 + i);
+assert.equal(recent.length, 21);
+assert.equal(recent[0].session, "20");
+assert.equal(recent[19].session, "1");
+const resumed = { ...session("waiting"), started: 9000 };
+startSession(recent, resumed, "waiting");
+assert.equal(recent.length, 20);
+assert.equal(resumed.priorMs, 1000);
+assert.equal(resumed.activity.length, 200);
+assert.equal(resumed.activity[0].text, "2");
+
 const held = new Map<string, string>();
 const next = async () => schedule(await store.load(), held).candidates[0];
 try {

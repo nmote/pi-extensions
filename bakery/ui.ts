@@ -7,7 +7,7 @@ import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
 import type { Activity, App } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
-import { inbox, type Row, tasks, workers } from "./views.ts";
+import { failedRun, inbox, type Row, tasks, workers } from "./views.ts";
 
 const tabs = ["Tasks", "Inbox", "Workers"] as const;
 const accent = (s: string) => `\x1b[1;36m${s}\x1b[0m`;
@@ -28,6 +28,7 @@ function renderDetail(entry: Detail, width: number): string[] {
 	if (typeof entry === "string") return wrap(entry);
 	if (entry.kind !== "tool") {
 		const lines = wrap(entry.text);
+		if (entry.kind === "marker") return ["", ...lines.map(muted)];
 		if (entry.kind === "bakery") lines.unshift(accent("Bakery"));
 		if (entry.kind === "error") lines.unshift(failure("✗ Error"));
 		return ["", ...lines];
@@ -57,7 +58,7 @@ export class Dashboard implements Component, Focusable {
 	private expanded = new Set<string>();
 	private rows: Row[] = [];
 	private offset = 0;
-	private following = true;
+	private positions = new WeakMap<Activity[], { anchor?: Activity; offset: number }>();
 	private page = 1;
 	private draft?: Draft;
 	private policyPrompt?: { repo: string; choice?: Delivery };
@@ -123,18 +124,40 @@ export class Dashboard implements Component, Focusable {
 	}
 
 	private scroll(direction: number) {
-		this.following = false;
 		this.offset = Math.max(0, this.offset + direction * this.page);
+		const history = this.rows[this.index]?.run?.activity;
+		if (history) this.positions.set(history, { offset: this.offset });
+	}
+
+	// Anchor to an entry so trimming older activity doesn't move the viewport.
+	private workerOffset(history: Activity[], detail: Detail[], chunks: string[][], max: number) {
+		const position = this.positions.get(history);
+		if (!position) return max;
+		let { offset, anchor } = position;
+		if (anchor) {
+			const index = detail.indexOf(anchor);
+			if (index < 0) offset = 0;
+			else for (let i = 0; i < index; i++) offset += chunks[i].length;
+		}
+		if (offset >= max) this.positions.delete(history);
+		else {
+			let line = offset, i = 0;
+			while (line >= chunks[i].length) line -= chunks[i++].length;
+			const entry = detail[i];
+			this.positions.set(history, typeof entry === "string" ? { offset } : { anchor: entry, offset: line });
+		}
+		return Math.min(offset, max);
 	}
 
 	private workerAction(action: WorkerAction, row: Row | undefined, confirmed = false) {
-		const { active, recent, errors } = this.app.view();
+		const view = this.app.view();
+		const { active, errors } = view;
 		if (!row) this.message = `Cannot ${action.toLowerCase()}: no worker selected.`;
 		else if (action === "Interrupt" && (!row.run || !active.includes(row.run))) {
 			this.message = `Cannot interrupt #${row.id}: selected run is not active.`;
 		} else if (action === "Retry" && !errors.has(row.id)) {
 			this.message = `Cannot retry #${row.id}: no pending error.`;
-		} else if (action === "Retry" && (active.some(run => run.id === row.id) || recent.find(run => run.id === row.id) !== row.run)) {
+		} else if (action === "Retry" && (active.some(run => run.id === row.id) || failedRun(view, row.id) !== row.run)) {
 			this.message = `Cannot retry #${row.id}: selected run is not the latest failed run.`;
 		} else if (!confirmed) this.confirm = { action, row };
 		else if (action === "Interrupt") this.app.interrupt(row.id);
@@ -181,7 +204,6 @@ export class Dashboard implements Component, Focusable {
 			} else if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
 				this.tab = (this.tab + (matchesKey(data, "tab") ? 1 : tabs.length - 1)) % tabs.length;
 				this.rows = [];
-				this.following = true;
 				this.offset = 0;
 			} else {
 				const index = this.index;
@@ -212,10 +234,7 @@ export class Dashboard implements Component, Focusable {
 						this.expanded.add(id);
 					}
 				}
-				if (this.index !== index) {
-					this.following = true;
-					this.offset = 0;
-				}
+				if (this.index !== index) this.offset = 0;
 			}
 		} catch (error) {
 			this.message = error instanceof Error ? error.message : String(error);
@@ -261,7 +280,7 @@ export class Dashboard implements Component, Focusable {
 		}
 		let detail: Detail[];
 		let hints: string;
-		let tail = false;
+		let history: Activity[] | undefined;
 		if (draft) {
 			draft.editor.focused = this.focused;
 			detail = draft.context;
@@ -272,14 +291,14 @@ export class Dashboard implements Component, Focusable {
 			this.rows = tab === "Tasks" ? tasks(view, this.expanded) : tab === "Inbox" ? inbox(view) : workers(view);
 			const index = this.index;
 			const row = this.rows[index];
-			if (tab !== "Workers" || this.selections[this.tab]) this.selections[this.tab] = row?.key;
+			this.selections[this.tab] = row?.key;
 			const size = Math.min(this.rows.length, Math.max(1, Math.floor(height / 3)));
 			const start = Math.max(0, Math.min(index - Math.floor(size / 2), this.rows.length - size));
 			for (const r of this.rows.slice(start, start + size)) {
 				lines.push(r === row ? accent(`› ${plain(r.label)}`) : `  ${plain(r.label)}`);
 			}
 			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
-			tail = tab === "Workers";
+			history = row?.run?.activity;
 			const actions = tab === "Tasks" ? (view.missingPolicies.size ? "p policy   h/l fold" : "h/l fold   r retry") : tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
 			hints = `Tab views   j/k move   ${actions}   ^U/D details   q quit`;
 		}
@@ -288,11 +307,11 @@ export class Dashboard implements Component, Focusable {
 			const question = prompt.action === "Quit" ? "Quit and stop workers" : `${prompt.action} #${prompt.row.id}`;
 			footer.push(warning(`${plain(question)}?  y yes · n/Esc cancel`));
 		} else footer.push(muted(hints));
-		const wrapped = detail.flatMap(entry => renderDetail(entry, width));
+		const chunks = detail.map(entry => renderDetail(entry, width));
+		const wrapped = chunks.flat();
 		this.page = Math.max(1, height - lines.length - footer.length - 1);
 		const max = Math.max(0, wrapped.length - this.page);
-		const from = this.offset = tail && this.following ? max : Math.min(this.offset, max);
-		this.following = from === max;
+		const from = this.offset = history ? this.workerOffset(history, detail, chunks, max) : Math.min(this.offset, max);
 		lines.push(muted((max ? ` ${from + 1}–${from + this.page}/${wrapped.length} ` : "").padEnd(width, "─")),
 			...wrapped.slice(from, from + this.page));
 		while (lines.length + footer.length < height) lines.push("");

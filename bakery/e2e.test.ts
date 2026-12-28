@@ -103,6 +103,7 @@ try {
 	const waiting = before.items.get("aaaaaa")!.item.bakery!;
 	assert.equal(waiting.wait?.until, "question_answered");
 	assert.equal(waiting.sessions?.length, 1);
+	assert.equal(byId("aaaaaa").session, waiting.sessions[0]);
 	await mutateTask(store, "aaaaaa", (_, snapshot) => respond(snapshot, "aaaaaa", waiting.threads![0].id, 1, "human", "answer", "blue"));
 	const liveCosts = new Set<number>();
 	const resumed = await run(1, liveCosts);

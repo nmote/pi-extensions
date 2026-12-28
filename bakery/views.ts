@@ -87,20 +87,30 @@ export function inbox(view: View): Row[] {
 	});
 }
 
+export function failedRun(view: View, id: string) {
+	const latest = view.recent.find(run => run.id === id);
+	return latest?.outcome === view.errors.get(id) ? latest : undefined;
+}
+
 export function workers(view: View): Row[] {
 	const rows: Row[] = [];
-	const runs = [...view.active, ...view.recent];
+	const runs = [
+		...view.active.filter(run => run.session),
+		...view.recent.filter(run => run.suspended),
+		...view.recent.filter(run => !run.suspended),
+	];
 	for (const run of runs) {
 		const { id, mode, started, ended, model, tokens, outcome } = run;
-		const seconds = Math.max(0, Math.floor(((ended ?? Date.now()) - started) / 1000));
+		const seconds = Math.max(0, Math.floor(((run.priorMs ?? 0) + (ended ?? Date.now()) - started) / 1000));
 		const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 		const cost = run.cost === undefined ? "cost n/a" : `$${run.cost.toFixed(3)}`;
-		const label = `#${id}  ${mode} · ${elapsed} · ${outcome ?? "running"} · ${model ?? "…"} · ${tokens} tokens · ${cost}`;
-		rows.push({ key: `${id}:${started}`, id, label, run,
+		const status = run.suspended ? "suspended" : outcome ?? "running";
+		const label = `#${id}  ${mode} · ${elapsed} · ${status} · ${model ?? "…"} · ${tokens} tokens · ${cost}`;
+		rows.push({ key: run.session ?? `${id}:${started}`, id, label, run,
 			detail: () => [view.snapshot.items.get(id)?.item.title ?? "", ...run.activity, "", label] });
 	}
 	for (const [id, error] of view.errors) {
-		if (!runs.some(run => run.id === id)) rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [{ kind: "error", text: error }] });
+		if (!failedRun(view, id)) rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [{ kind: "error", text: error }] });
 	}
 	return rows;
 }
