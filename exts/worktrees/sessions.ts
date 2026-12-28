@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { SessionManager, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { ASSOCIATION_ENTRY } from "../backlog/association.ts";
@@ -7,11 +8,16 @@ export async function startSession(ctx: ExtensionCommandContext, { cwd, backlogI
 	const dir = source.getSessionDir();
 	// Preserve an explicit session directory, not the source checkout's default.
 	const customDir = dir === SessionManager.create(source.getCwd()).getSessionDir() ? undefined : dir;
-	const session = SessionManager.create(cwd, customDir);
+	const session = SessionManager.create(cwd, customDir, { parentSession: source.getSessionFile() });
 	const path = session.getSessionFile()!;
-	if (backlogId) session.appendCustomEntry(ASSOCIATION_ENTRY, { id: backlogId, sessionId: session.getSessionId() });
-	// Switching requires a file, but Pi defers persistence until the first message.
-	const lines = [session.getHeader(), ...session.getEntries()].map(entry => JSON.stringify(entry));
+	// forkFrom reads the whole file, which may end on a different branch after /tree.
+	const entries = source.getBranch();
+	if (backlogId) entries.push({
+		type: "custom", customType: ASSOCIATION_ENTRY,
+		id: randomUUID(), parentId: source.getLeafId(), timestamp: new Date().toISOString(),
+		data: { id: backlogId, sessionId: session.getSessionId() },
+	});
+	const lines = [session.getHeader(), ...entries].map(entry => JSON.stringify(entry));
 	mkdirSync(session.getSessionDir(), { recursive: true });
 	writeFileSync(path, `${lines.join("\n")}\n`, { flag: "wx", mode: 0o600 });
 	const { cancelled } = await ctx.switchSession(path);

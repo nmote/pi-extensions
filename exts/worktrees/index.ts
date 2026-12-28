@@ -47,7 +47,7 @@ export default function worktrees(pi: ExtensionAPI) {
 		}
 	});
 	pi.registerCommand("wt", {
-		description: `Start a fresh session in a Git worktree or clean up: ${usage}`,
+		description: `Fork this session into a Git worktree or clean up: ${usage}`,
 		async getArgumentCompletions(prefix) {
 			if (!cwd) return null;
 			try {
