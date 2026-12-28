@@ -6,7 +6,7 @@ Autonomy grants no approvals. The footer shows whether the objective is armed or
 
 After a final response, Pi nudges the agent to continue unless the item is done, dropped or unreadable. Outstanding subagents and background Bash jobs deliver their own results instead. Successful runs have no nudge, time or cost limit.
 
-After Pi finishes its own retries, one provider error allows the usual nudge. A successful settlement resets the count. Two consecutive errors stop autonomy, regardless of cause. The footer shows `Autonomy aborted: <id>`. Background results can still arrive but do not reactivate autonomy.
+After Pi finishes its own retries, one provider error allows the usual nudge. A successful settlement resets the count. Two consecutive errors stop autonomy, regardless of cause. The footer shows `Autonomy aborted`. Background results can still arrive but do not reactivate autonomy.
 
 `/pause` stops nudges without cancelling current work or background result delivery. Steering messages, queued follow-ups and new prompts while idle keep autonomy active. Aborts stop nudges immediately. The agent can call `autonomy_escape` when a blocker prevents all authorized progress.
 

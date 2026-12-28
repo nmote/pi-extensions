@@ -59,8 +59,8 @@ export default function autonomous(pi: ExtensionAPI) {
 	function refresh(ctx: ExtensionContext) {
 		const active = state && !state.stopped && !state.armed;
 		const label = state?.armed ? "autonomy armed" : "autonomous";
-		let status = state && !state.stopped ? `${label}: ${state.id}` : undefined;
-		if (state?.errorLimit) status = `Autonomy aborted: ${state.id}`;
+		let status = state && !state.stopped ? label : undefined;
+		if (state?.errorLimit) status = "Autonomy aborted";
 		ctx.ui.setStatus(STATE, status);
 		const tools = pi.getActiveTools();
 		if (active && !tools.includes(ESCAPE)) pi.setActiveTools([...tools, ESCAPE]);

@@ -207,7 +207,7 @@ try {
 				await session.sendCustomMessage({ customType: "result", content: "Late result", display: true }, { triggerTurn: true });
 				assert.equal(requests.length, expected + 1, "a late result does not restart nudges");
 			}
-			assert.equal(footer, interrupt ? undefined : "Autonomy aborted: abc123");
+			assert.equal(footer, interrupt ? undefined : "Autonomy aborted");
 			const last = session.sessionManager.getBranch().reverse().find((entry) =>
 				entry.type === "custom" && entry.customType === "autonomous");
 			assert.ok(last?.type === "custom");
