@@ -8,6 +8,10 @@ export function workerId(): string | undefined {
 	return id;
 }
 
+export function nonCode(title: string): boolean {
+	return /^\[non-code\]\s+\S/i.test(title.trim());
+}
+
 export function descriptionKey(item: BacklogItem): string {
 	return createHash("sha256").update(JSON.stringify([item.title, item.body])).digest("hex");
 }

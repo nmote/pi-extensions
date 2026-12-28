@@ -107,10 +107,9 @@ try {
 	assert.deepEqual(supervisor.notices, ["answered"]);
 	assert.deepEqual((await read()).bakery?.wait, prior);
 
-	await store.commit(new Map([[id, formatItem({ ...item, title: "Investigation only" })]]), [child]);
+	await store.commit(new Map([[id, formatItem({ ...item, title: "[non-code] Investigation only" })]]), [child]);
 	const investigation = worker("task");
-	await assert.rejects(investigation.call("finish", { ...input, nonCode: "unrelated" }), /scope/);
-	await investigation.call("finish", { ...input, nonCode: "Investigation only" });
+	await investigation.call("finish", input);
 	assert.equal((await read()).bakery?.deliveries?.[0].commit, undefined);
 } finally {
 	await rm(cwd, { recursive: true, force: true });

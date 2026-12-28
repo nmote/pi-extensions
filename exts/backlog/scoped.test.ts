@@ -60,6 +60,7 @@ try {
 		{ action: "add", title: "Root" }, { action: "add", title: "Override", parent: id, assignedTo: "bakery" },
 		{ action: "add", title: "Other repo", parent: id, repos: [join(cwd, "elsewhere")] },
 		{ action: "add", title: "Done", parent: id, status: "done" },
+		{ ...update, id, title: "[non-code] Skip delivery" },
 		{ ...update, parent: "" }, { ...update, parent: outside }, { ...update, id, parent: child },
 		{ ...update, id: outside, parent: id }, { ...update, assignedTo: "" }, { ...update, repos: [cwd] },
 		{ ...update, status: "done" }, { ...update, id, status: "dropped" }, { ...update, id: done, status: "open" },

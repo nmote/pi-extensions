@@ -4,13 +4,13 @@ import { join } from "node:path";
 import { Type, type Static } from "typebox";
 import { expandHome } from "../backlog/repo.ts";
 import type { BacklogItem, StoreSnapshot } from "../backlog/store.ts";
+import { nonCode } from "../backlog/task.ts";
 import { pending } from "../backlog/threads.ts";
 
 export const deliverySchema = Type.Object({
 	summary: Type.String({ description: "Delivered changes or investigation findings" }),
 	validation: Type.String({ description: "Validation performed and results, or concrete supporting evidence" }),
 	integration: Type.String({ description: "Integration notes or handoff" }),
-	nonCode: Type.Optional(Type.String({ description: "Only for explicitly non-code assignments: quote the scope from the title or description. Never waive requested changes." })),
 }, { additionalProperties: false });
 
 function verifyGit(item: BacklogItem, cwd: string) {
@@ -37,12 +37,9 @@ export function finish(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, 
 		}
 	}
 	if (pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id)) throw new Error("Outstanding questions");
-	const { summary, validation, integration, nonCode } = input;
+	const { summary, validation, integration } = input;
 	if (!summary.trim() || !validation.trim() || !integration.trim()) throw new Error("Summary, validation evidence and integration notes required");
-	if (nonCode !== undefined && (!nonCode.trim() || !`${item.title}\n${item.body}`.includes(nonCode))) {
-		throw new Error("Quote the explicitly non-code scope of the assignment");
-	}
-	const result = nonCode === undefined ? verifyGit(item, cwd) : {};
+	const result = nonCode(item.title) ? {} : verifyGit(item, cwd);
 	((item.bakery ??= {}).deliveries ??= []).push({
 		summary, validation, integration, repo: item.repos[0], at: new Date().toISOString(), ...result,
 	});

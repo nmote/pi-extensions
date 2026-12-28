@@ -1,6 +1,6 @@
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { repoLabel } from "./repo.ts";
-import { descriptionKey, workerId } from "./task.ts";
+import { descriptionKey, nonCode, workerId } from "./task.ts";
 import { pending, respond } from "./threads.ts";
 import {
 	BACKLOG_STATUSES,
@@ -374,6 +374,7 @@ function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: Backlog
 	if (op.action !== "add") {
 		assert(target && inScope(target.id), "Item outside Bakery assignment");
 		assert(op.repos === undefined, "Bakery cannot change repository labels");
+		if (typeof op.title === "string") assert(nonCode(op.title) === nonCode(target.title), "Bakery cannot change delivery scope");
 	} else {
 		const repos = op.repos as string[] | undefined;
 		assert(!repos || (repos.length === 1 && repos[0] === repo), "Bakery children must target the assigned repository");
