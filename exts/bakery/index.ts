@@ -10,6 +10,7 @@ import { expandHome } from "../backlog/repo.ts";
 import { backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
 import { acknowledge, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
 import { ask, pending, preview, respond, suspend, takeUpdates } from "../backlog/threads.ts";
+import { runPaused } from "../shared/bakery-groups.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { deliverySchema, deliver } from "./delivery.ts";
 import { withRepoLock } from "./local.ts";
@@ -51,7 +52,7 @@ export default function bakery(pi: ExtensionAPI) {
 		const item = snapshot.items.get(id)?.item;
 		if (stopped || !item || !assigned(item) || item.repos.length !== 1 || realpathSync(expandHome(item.repos[0])) !== root ||
 			!sessionId || item.bakery?.sessions?.at(-1) !== sessionId) throw new Error("Bakery assignment or session changed");
-		if (!allowPaused && pausedBy(snapshot, item)) throw new Error("Bakery paused; record progress and end the turn");
+		if (!allowPaused && (runPaused() || pausedBy(snapshot, item))) throw new Error("Bakery paused; record progress and end the turn");
 		if (mode === "task") {
 			const blocker = dependencyBlock(snapshot, item) ?? item.bakery.wait?.reason;
 			if (blocker) throw new Error(blocker);

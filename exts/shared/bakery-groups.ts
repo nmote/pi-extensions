@@ -70,6 +70,15 @@ export function beginRun(store: BacklogStore, id: string): string {
 	return dir;
 }
 
+// The hold belongs to this run, even if scheduling resumes during wind-down.
+export function pauseRun(dir: string) {
+	writeFileSync(join(dir, "paused"), "", { mode: 0o600 });
+}
+
+export function runPaused(dir = process.env.BAKERY_RUN_DIR) {
+	return !!dir && entries(dir).includes("paused");
+}
+
 export function recordGroup(pid: number, kind: "worker" | "bash", dir = process.env.BAKERY_RUN_DIR): string {
 	if (!dir) throw new Error("Missing Bakery run directory");
 	const path = join(dir, kind === "worker" ? "worker.pid" : `bash-${pid}.pid`);
@@ -107,5 +116,6 @@ export async function finishRun(dir: string): Promise<void> {
 	const name = basename(dir);
 	if (name.slice(name.indexOf(".") + 1) !== hostname()) throw new Error(`Cannot check Bakery groups on another host: ${dir}`);
 	await checkGroups(dir);
+	if (runPaused(dir)) unlinkSync(join(dir, "paused"));
 	rmdirSync(dir);
 }

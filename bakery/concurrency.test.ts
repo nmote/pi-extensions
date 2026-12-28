@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BacklogStore, formatItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
+import { ask } from "../exts/backlog/threads.ts";
 import { Bakery } from "./app.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-slots-")));
@@ -14,12 +15,16 @@ const [parent, a1, a2, b1, b2] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeee
 const live = new Set<string>();
 const starts: string[] = [];
 const pauses: string[] = [];
+const settle = new Map<string, () => void>();
 const app = new Bakery(store, ({ id }) => {
 	starts.push(id);
 	live.add(id);
 	let stop!: () => void;
 	return {
-		done: new Promise<"interrupted">(resolve => { stop = () => resolve("interrupted"); }),
+		done: new Promise<"interrupted" | "paused">(resolve => {
+			stop = () => resolve("interrupted");
+			settle.set(id, () => { live.delete(id); resolve("paused"); });
+		}),
 		async interrupt() { live.delete(id); stop(); },
 		async pause(explicit) {
 			if (explicit) pauses.push(id);
@@ -56,7 +61,11 @@ try {
 		id, title: id, status: "open", repos: [id === b1 || id === b2 ? "~/other" : "~/capped"], created: id, updated: id, body: "", assignedTo: "bakery",
 		parent: id === parent ? undefined : parent,
 	})])), []);
+	app.toggleGlobalPause();
 	await app.start();
+	await until(() => app.view().snapshot.items.has(a1));
+	assert.deepEqual(app.view().active, []);
+	app.toggleGlobalPause();
 	await until(() => live.size === 2);
 	assert.deepEqual(live, new Set([a1, b1]));
 	assert.equal(app.view().active.length, 2, "global limit holds back b2");
@@ -80,9 +89,18 @@ try {
 	assert.match(app.view().errors.get(a1)!, /Active ancestor/);
 	await until(() => live.has(b1));
 	assert.deepEqual(live, new Set([b1, b2]));
+	app.toggleGlobalPause();
+	assert.deepEqual(new Set(pauses), live);
+	settle.get(b1)!();
+	await until(() => app.view().active.length === 1);
+	app.toggleGlobalPause();
+	await until(() => live.has(b1));
+	assert.equal(starts.filter(id => id === b2).length, 1, "resume keeps winding-down jobs reserved");
+	assert(app.view().errors.has(a2));
+	pauses.length = 0;
 	const status = (await store.load()).items.get(parent)!.item.status;
 	await app.setPaused(parent, true);
-	assert.deepEqual(new Set(pauses), live, "both active descendants wind down");
+	assert.deepEqual(pauses, [b1], "the individual pause only needs to wind down the restarted worker");
 	assert.equal((await store.load()).items.get(parent)!.item.status, status);
 	await app.quit(); // Interrupt during wind-down.
 	const added = "ffffff";
@@ -93,10 +111,17 @@ try {
 		await restart.start();
 		await until(() => restart.view().snapshot.items.has(added), restart);
 		assert.deepEqual(restart.view().active, [], "no restart to finish winding down, including new children");
+		restart.toggleGlobalPause();
 		await restart.setPaused(parent, false);
+		await mutateTask(store, added, item => ask(item, "Which branch?", "question"));
+		await until(() => !!restart.view().snapshot.items.get(added)?.item.bakery?.threads?.length, restart);
+		assert.deepEqual(restart.view().active, [], "global pause blocks supervisor replies");
+		restart.toggleGlobalPause();
 		await until(() => restart.view().active.length > 0, restart);
-		await restart.setPaused(parent, true);
+		assert.equal(restart.view().active[0].mode, "answer");
+		restart.toggleGlobalPause();
 		await until(() => !restart.view().active.length, restart);
+		assert.equal((await store.load()).items.get(parent)!.item.bakery?.pausedAt, undefined);
 	} finally { await restart.quit(); }
 	assert.deepEqual([...restart.view().errors], [], "pause during provisioning prevents launch");
 } finally {

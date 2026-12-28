@@ -36,12 +36,15 @@ export interface View {
 	missingPolicies: Set<string>;
 	notice?: string;
 	stopping: boolean;
+	globalPaused: boolean;
+	survivors: Map<string, string>;
 }
 export interface App {
 	store: BacklogStore;
 	view(): View;
 	subscribe(fn: () => void): () => void;
 	interrupt(id: string): void;
+	toggleGlobalPause(): void;
 	setPaused(id: string, paused: boolean): Promise<void>;
 	retry(id: string): void;
 	quit(): Promise<void>;

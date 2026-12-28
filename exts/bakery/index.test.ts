@@ -7,6 +7,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BacklogStore, formatItem, timestamp, type BacklogItem } from "../backlog/store.ts";
 import { descriptionKey, mutateTask } from "../backlog/task.ts";
 import { ask, respond } from "../backlog/threads.ts";
+import { pauseRun } from "../shared/bakery-groups.ts";
 import bakery from "./index.ts";
 
 const cwd = await realpath(await mkdtemp(join(tmpdir(), "bakery-actions-")));
@@ -59,6 +60,7 @@ try {
 	item.parent = "abcdef";
 	await store.commit(new Map([[id, formatItem(item)], [item.parent, formatItem({ ...item, id: item.parent, parent: undefined, bakery: undefined })]]), []);
 	await writeFile(join(store.dir, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery: "pr" } } }));
+	process.env.BAKERY_RUN_DIR = await mkdtemp(join(store.dir, "run-"));
 	const task = worker("task");
 	const deliver = () => task.call("finish", input);
 	await assert.rejects(deliver(), /task branch/);
@@ -76,6 +78,10 @@ try {
 	await assert.rejects(task.call("checkpoint", input), /Bakery paused/);
 	await assert.rejects(deliver(), /Bakery paused/);
 	await mutateTask(store, item.parent, parent => { delete parent.bakery!.pausedAt; });
+	pauseRun(process.env.BAKERY_RUN_DIR);
+	await assert.rejects(task.call("checkpoint", input), /Bakery paused/);
+	await assert.rejects(deliver(), /Bakery paused/);
+	delete process.env.BAKERY_RUN_DIR;
 	const first = git("rev-parse", "HEAD");
 	assert.equal((await task.call("checkpoint", input)).terminate, false);
 	await worker("task").call("checkpoint", input);

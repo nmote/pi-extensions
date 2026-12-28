@@ -176,6 +176,7 @@ export class Dashboard implements Component, Focusable {
 	}
 
 	async handleInput(data: string) {
+		if (matchesKey(data, "ctrl+c")) return this.quit();
 		if (this.busy || this.app.view().stopping) return;
 		this.message = "";
 		this.busy = true;
@@ -191,7 +192,7 @@ export class Dashboard implements Component, Focusable {
 				} else if (matchesKey(data, "n") || matchesKey(data, "escape")) this.confirm = undefined;
 			} else if (this.policyPrompt) {
 				const prompt = this.policyPrompt;
-				if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) this.confirm = { action: "Quit" };
+				if (matchesKey(data, "q")) this.confirm = { action: "Quit" };
 				else if (matchesKey(data, "escape")) {
 					this.deferred.add(prompt.repo);
 					this.policyPrompt = undefined;
@@ -216,7 +217,9 @@ export class Dashboard implements Component, Focusable {
 			} else if (this.draft) {
 				const saving = this.editInput(this.draft, data);
 				if (saving) await saving;
-			} else if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) {
+			} else if (matchesKey(data, "shift+p")) {
+				this.app.toggleGlobalPause();
+			} else if (matchesKey(data, "q")) {
 				this.confirm = { action: "Quit" };
 			} else if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
 				this.tab = (this.tab + (matchesKey(data, "tab") ? 1 : tabs.length - 1)) % tabs.length;
@@ -264,9 +267,14 @@ export class Dashboard implements Component, Focusable {
 
 	render(width: number): string[] {
 		this.policyVisible = false;
-		const height = this.tui.terminal.rows;
-		if (width < 12 || height < 5) return [truncateToWidth(this.confirm ? `${this.confirm.action}? y/n` : "Resize terminal", width)];
 		const view = this.app.view();
+		const remaining = view.active.length + view.survivors.size;
+		const banner = view.globalPaused ? [warning(remaining
+			? `Pausing · ${remaining} worker${remaining === 1 ? "" : "s"} remaining`
+			: "Paused · safe to quit")] : [];
+		const height = this.tui.terminal.rows - banner.length;
+		const frame = (body: string[]) => [...banner, ...body].map(line => truncateToWidth(line, width));
+		if (width < 12 || height < 5) return frame([this.confirm ? `${this.confirm.action}? y/n` : "Resize terminal"]);
 		const tab = tabs[this.tab];
 		const count = view.inbox.length;
 		const requests = view.inbox.some(q => q.thread.kind === "guidance_change");
@@ -291,9 +299,9 @@ export class Dashboard implements Component, Focusable {
 					"2  PR — draft PR delivery is unavailable; root code tasks stay blocked.", "",
 					choice ? `Enter saves ${choice} · Esc defers` : "1/2 select · Esc defer · q quit"];
 				const body = prompt.flatMap(line => renderDetail(line, width));
-				if (body.length > height) return [truncateToWidth("Resize terminal or Esc to defer", width)];
+				if (body.length > height) return frame(["Resize terminal or Esc to defer"]);
 				this.policyVisible = true;
-				return [...body, ...footer].slice(0, height).map(line => truncateToWidth(line, width));
+				return frame([...body, ...footer].slice(0, height));
 			}
 		}
 		let detail: Detail[];
@@ -322,10 +330,14 @@ export class Dashboard implements Component, Focusable {
 			const actions = tab === "Tasks"
 				? `Space ${row?.explicitPause ? "resume" : "pause"}   h/l fold   ${view.missingPolicies.size ? "p policy" : "r retry"}`
 				: tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
-			hints = `Tab views   j/k move   ${actions}   ^U/D details   q quit`;
+			hints = `Tab views  P ${view.globalPaused ? "resume" : "pause"} all  q quit  j/k move  ${actions}  ^U/D details`;
 		}
 		const prompt = this.confirm;
 		if (prompt) {
+			if (prompt.action === "Quit" && remaining) {
+				const text = view.globalPaused ? "Quitting interrupts wind-down." : "Quitting interrupts work. Cancel and press P first to pause all.";
+				footer.push(...wrapTextWithAnsi(warning(text), width));
+			}
 			const question = prompt.action === "Quit" ? "Quit and stop workers" : `${prompt.action} #${prompt.row.id}`;
 			footer.push(warning(`${plain(question)}?  y yes · n/Esc cancel`));
 		} else footer.push(muted(hints));
@@ -344,7 +356,7 @@ export class Dashboard implements Component, Focusable {
 		lines.push(muted((range + notice).padEnd(width, "─")),
 			...wrapped.slice(from, from + this.page));
 		while (lines.length + footer.length < height) lines.push("");
-		return [...lines, ...footer].slice(-height).map(line => truncateToWidth(line, width));
+		return frame([...lines, ...footer].slice(-height));
 	}
 }
 

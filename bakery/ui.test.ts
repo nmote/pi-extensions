@@ -26,7 +26,7 @@ try {
 	await store.commit(new Map([[root.id, formatItem(root)], [child.id, formatItem(child)]]), []);
 	const snapshot = await store.load();
 	const errors = new Map<string, string>();
-	const view: View = { snapshot, errors, ...schedule(snapshot, errors), recent: [], stopping: false,
+	const view: View = { snapshot, errors, ...schedule(snapshot, errors), recent: [], stopping: false, globalPaused: false, survivors: new Map(),
 		active: [{ id: root.id, session: "first", mode: "task", model: "test-model", started: Date.now() - 60000, tokens: 42,
 			activity: [] }] };
 	{
@@ -68,6 +68,7 @@ try {
 	const app: App = {
 		store, view: () => view, subscribe: () => () => {}, quit: async () => { actions.push("quit"); },
 		interrupt: id => actions.push(`interrupt ${id}`), retry: id => actions.push(`retry ${id}`),
+		toggleGlobalPause() { view.globalPaused = !view.globalPaused; },
 		async setPaused(id, paused) {
 			const item = view.snapshot.items.get(id)!.item;
 			item.bakery ??= {};
@@ -220,8 +221,12 @@ try {
 	const truncated = frame(600);
 	assert.match(truncated, /1 older entry discarded/);
 	assert.match(truncated, /\{"path":"a{491}… \[truncated\]\n  │ b{500}… \[truncated\]/);
-	assert.match(await press("q", "x", "\r"), /Quit and stop/);
-	await press("n", "q", "\x1b");
+	assert.match(await press("q", "P", "\r"), /interrupts work.*Cancel and press P.*\nQuit and stop/);
+	assert.equal(view.globalPaused, false);
+	assert.match(await press("n", "P", "q"), /interrupts wind-down/);
+	assert.match(await press("\x1b", "\t"), /Pausing · 1 worker remaining/);
+	assert.match(await press("\t"), /Pausing · 1 worker remaining/);
+	assert.doesNotMatch(await press("P", "\t"), /workers remaining/);
 	assert.deepEqual(actions, []);
 	assert.match(await press("r"), /Cannot retry #aaaaaa: no pending error/);
 	assert.match(await press("x", "r", "\t"), /Interrupt #aaaaaa\?  y yes · n\/Esc cancel/);
@@ -256,7 +261,13 @@ try {
 	assert.match(await press("r"), /Cannot retry: no worker selected/);
 	errors.set(child.id, "failed");
 	frame();
-	await press("r", "y", "q", "y");
+	await press("r", "y");
+	view.survivors.set(root.id, dir);
+	assert.match(await press("P"), /Pausing · 1 worker remaining/);
+	view.survivors.clear();
+	assert.match(frame(), /Paused · safe to quit/);
+	assert.doesNotMatch(await press("q"), /interrupts/);
+	await press("y");
 	assert.deepEqual(actions, ["interrupt aaaaaa", "retry aaaaaa", "retry bbbbbb", "quit"]);
 } finally {
 	await rm(dir, { recursive: true, force: true });

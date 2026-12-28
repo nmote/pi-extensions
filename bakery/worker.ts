@@ -2,7 +2,7 @@ import { dirname, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { BacklogStore } from "../exts/backlog/store.ts";
 import { RpcProcess } from "../exts/background-tasks/subagents/rpc.ts";
-import { assertTaskStopped, beginRun, finishRun, recordGroup } from "../exts/shared/bakery-groups.ts";
+import { assertTaskStopped, beginRun, finishRun, pauseRun, recordGroup } from "../exts/shared/bakery-groups.ts";
 import type { deliveryMode } from "./model.ts";
 import { windDown } from "./prompt.ts";
 
@@ -214,6 +214,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 			pausing = reason;
 			if (!prompted) return end("paused");
 			try {
+				if (explicit) pauseRun(runDir!);
 				await started;
 				if (closed || terminal || pausing !== reason) return;
 				await command(opts.mode === "task" ? "/pause" : "/bakery-pause");

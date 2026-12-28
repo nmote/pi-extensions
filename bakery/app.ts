@@ -90,11 +90,12 @@ interface Job {
 
 export class Bakery implements App {
 	private readonly listeners = new Set<() => void>();
+	private readonly survivors = new Map<string, string>();
 	private readonly state: View = {
+		globalPaused: false, survivors: this.survivors,
 		snapshot: { items: new Map(), errors: new Map() }, inbox: [], active: [], recent: [], errors: new Map(), blockers: new Map(), missingPolicies: new Set(), stopping: false,
 	};
 	private readonly jobs = new Map<string, Job>();
-	private readonly survivors = new Map<string, string>();
 	private startup?: Promise<void>;
 	private loop?: Promise<void>;
 	private wake = new AbortController();
@@ -113,6 +114,12 @@ export class Bakery implements App {
 		job.cancel.abort(reason);
 		void job.worker?.interrupt().catch(error => this.notice(error));
 	}
+	toggleGlobalPause() {
+		this.state.globalPaused = !this.state.globalPaused;
+		if (this.state.globalPaused) for (const job of this.jobs.values()) this.pauseIfNeeded(job, this.state.snapshot);
+		this.wake.abort();
+		this.notify();
+	}
 	async setPaused(id: string, paused: boolean) {
 		const snapshot = await mutateTask(this.store, id, (item, snapshot) => {
 			if (paused) (item.bakery ??= {}).pausedAt ??= new Date().toISOString();
@@ -127,7 +134,7 @@ export class Bakery implements App {
 	private pauseIfNeeded(job: Job, snapshot: StoreSnapshot) {
 		const { id } = job.run;
 		const item = snapshot.items.get(id)?.item;
-		if (job.pausing || !item || !pausedBy(snapshot, item)) return;
+		if (job.pausing || (!this.state.globalPaused && (!item || !pausedBy(snapshot, item)))) return;
 		job.pausing = true;
 		void job.worker?.pause(true).catch(error => {
 			if (this.jobs.get(id) === job) this.interrupt(id, new Error(String(error)));
@@ -182,7 +189,7 @@ export class Bakery implements App {
 				for (const job of this.jobs.values()) reserve(job.repo);
 				for (const repo of this.survivors.values()) reserve(repo);
 				for (const next of candidates) {
-					if (this.jobs.size + this.survivors.size >= limits.global || this.state.stopping) break;
+					if (this.state.globalPaused || this.state.stopping || this.jobs.size + this.survivors.size >= limits.global) break;
 					const repo = expandHome(snapshot.items.get(next.id)!.item.repos[0]);
 					if (!reserve(repo)) continue;
 					const run: Run = { ...next, started: Date.now(), tokens: 0, activity: [] };

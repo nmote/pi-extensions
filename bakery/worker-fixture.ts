@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -22,6 +22,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 		if (message === "/bakery-pause") output({ type: "agent_settled" });
 		reply({ disposition: "handled" });
 	} else if (type === "prompt" && streamingBehavior === "steer") {
+		if (!existsSync(join(process.env.BAKERY_RUN_DIR!, "paused"))) throw new Error("Missing run pause");
 		reply({ disposition: sessionId === "pause-answer" ? "started" : "queued" });
 		output({ type: "message_end", message: { role: "user", content: message } });
 		appendFileSync("commands", "settling\n");
