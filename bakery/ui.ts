@@ -292,6 +292,7 @@ export class Dashboard implements Component, Focusable {
 		let detail: Detail[];
 		let hints: string;
 		let history: Activity[] | undefined;
+		let discarded = 0;
 		if (draft) {
 			draft.editor.focused = this.focused;
 			detail = draft.context;
@@ -312,6 +313,7 @@ export class Dashboard implements Component, Focusable {
 			}
 			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
 			history = row?.run?.activity;
+			discarded = row?.run?.discarded ?? 0;
 			const actions = tab === "Tasks" ? (view.missingPolicies.size ? "p policy   h/l fold" : "h/l fold   r retry") : tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
 			hints = `Tab views   j/k move   ${actions}   ^U/D details   q quit`;
 		}
@@ -325,7 +327,9 @@ export class Dashboard implements Component, Focusable {
 		this.page = Math.max(1, height - lines.length - footer.length - 1);
 		const max = Math.max(0, wrapped.length - this.page);
 		const from = this.offset = history ? this.workerOffset(history, detail, chunks, max) : Math.min(this.offset, max);
-		lines.push(muted((max ? ` ${from + 1}–${from + this.page}/${wrapped.length} ` : "").padEnd(width, "─")),
+		const range = max ? ` ${from + 1}–${from + this.page}/${wrapped.length} ` : "";
+		const notice = discarded ? ` ${discarded} older ${discarded === 1 ? "entry" : "entries"} discarded ` : "";
+		lines.push(muted((range + notice).padEnd(width, "─")),
 			...wrapped.slice(from, from + this.page));
 		while (lines.length + footer.length < height) lines.push("");
 		return [...lines, ...footer].slice(-height).map(line => truncateToWidth(line, width));

@@ -10,9 +10,16 @@ import { assignment } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
 
-function append(entries: Activity[], entry: Activity) {
-	entries.push(entry);
-	if (entries.length > 200) entries.shift();
+function append(run: Run, entry: Activity) {
+	run.activity.push(entry);
+	if (run.activity.length > 200) {
+		run.activity.shift();
+		run.discarded = (run.discarded ?? 0) + 1;
+	}
+}
+
+function preview(text: string) {
+	return text.length > 500 ? `${text.slice(0, 500)}… [truncated]` : text;
 }
 
 export function activity(run: Run, event: Record<string, any>) {
@@ -22,26 +29,26 @@ export function activity(run: Run, event: Record<string, any>) {
 		if (Number.isFinite(event.cost)) run.cost = event.cost;
 	} else if (event.type === "message_end" && message.role === "user") {
 		const text = typeof message.content === "string" ? message.content : message.content.map((part: any) => part.text).join("\n");
-		append(entries, { kind: "bakery", text: text.slice(-2_000) });
+		append(run, { kind: "bakery", text });
 	} else if (event.type === "message_end" && message.role === "assistant") {
 		run.model = message.model;
 		run.tokens += message.usage?.totalTokens ?? 0;
-		if (message.errorMessage) append(entries, { kind: "error", text: message.errorMessage });
-	} else if (delta?.type === "text_start") append(entries, { kind: "assistant", text: "" });
+		if (message.errorMessage) append(run, { kind: "error", text: message.errorMessage });
+	} else if (delta?.type === "text_start") append(run, { kind: "assistant", text: "" });
 	else if (delta?.type === "text_delta") {
 		const last = entries.at(-1);
-		if (last?.kind === "assistant") last.text = (last.text + delta.delta).slice(-8_000);
-		else append(entries, { kind: "assistant", text: delta.delta.slice(-8_000) });
+		if (last?.kind === "assistant") last.text += delta.delta;
+		else append(run, { kind: "assistant", text: delta.delta });
 	} else if (event.type === "tool_execution_start") {
-		append(entries, { kind: "tool", id, name, args: JSON.stringify(event.args).slice(0, 500), status: "running", text: "" });
+		append(run, { kind: "tool", id, name, args: preview(JSON.stringify(event.args)), status: "running", text: "" });
 	} else if (event.type === "tool_execution_end") {
-		const text = event.result?.content?.find((part: any) => part.type === "text")?.text?.slice(0, 500) ?? "";
+		const text = preview(event.result?.content?.find((part: any) => part.type === "text")?.text ?? "");
 		const status = event.isError ? "error" : "success";
 		const call = entries.find(entry => entry.kind === "tool" && entry.id === id && entry.status === "running");
 		if (call?.kind === "tool") {
 			call.status = status;
 			call.text = text;
-		} else append(entries, { kind: "tool", id, name, args: "", status, text });
+		} else append(run, { kind: "tool", id, name, args: "", status, text });
 	} else return false;
 	return true;
 }
@@ -57,12 +64,13 @@ export function startSession(recent: Run[], run: Run, session: string) {
 	run.cost = previous.cost;
 	run.model = previous.model;
 	run.activity = previous.activity;
-	append(run.activity, { kind: "marker", text: `${new Date(run.started).toISOString()} · Resumed (${run.mode})` });
+	run.discarded = previous.discarded;
+	append(run, { kind: "marker", text: `${new Date(run.started).toISOString()} · Resumed (${run.mode})` });
 }
 
 export function endSession(recent: Run[], run: Run, ended: number) {
 	run.ended = ended;
-	if (run.suspended) append(run.activity, { kind: "marker", text: `${new Date(ended).toISOString()} · Suspended` });
+	if (run.suspended) append(run, { kind: "marker", text: `${new Date(ended).toISOString()} · Suspended` });
 	let completed = 0;
 	return [run, ...recent].filter(entry => entry.suspended || ++completed <= 20);
 }

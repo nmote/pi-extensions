@@ -21,6 +21,7 @@ export interface Run extends Dispatch {
 	tokens: number;
 	cost?: number;
 	activity: Activity[];
+	discarded?: number;
 	outcome?: string;
 }
 export interface View {

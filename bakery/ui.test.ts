@@ -176,6 +176,14 @@ try {
 	assert.match(resumed, /running · test-model · 50 tokens · \$1\.500/);
 	activity(run, { assistantMessageEvent: { type: "text_delta", delta: " update\n".repeat(24) + "latest" } });
 	assert.match(frame(), /latest/);
+	for (let i = run.activity.length; i < 200; i++) start(String(i), "read");
+	assert.doesNotMatch(frame(), /discarded/);
+	const path = "a".repeat(501);
+	start(path, "read");
+	end(path, "read", "b".repeat(501));
+	const truncated = frame(600);
+	assert.match(truncated, /1 older entry discarded/);
+	assert.match(truncated, /\{"path":"a{491}… \[truncated\]\n  │ b{500}… \[truncated\]/);
 	assert.match(await press("q", "x", "\r"), /Quit and stop/);
 	await press("n", "q", "\x1b");
 	assert.deepEqual(actions, []);

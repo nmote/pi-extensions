@@ -6,7 +6,7 @@ import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { acknowledge, briefing, mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond, suspend } from "../exts/backlog/threads.ts";
-import { endSession, startSession } from "./app.ts";
+import { activity, endSession, startSession } from "./app.ts";
 import { type Run, schedule } from "./model.ts";
 
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "bakery-monitor-")));
@@ -14,6 +14,20 @@ const store = new BacklogStore(join(cwd, "backlog"));
 const id = "aaaaaa", child = "bbbbbb", other = "cccccc";
 const worker = "session";
 const session = (session: string): Run => ({ id, session, mode: "task", started: 0, tokens: 0, activity: [] });
+const transcript = session("transcript");
+const assignment = "Assignment: " + "a".repeat(2500);
+const steering = "Update: " + "b".repeat(2500);
+activity(transcript, { type: "message_end", message: { role: "user", content: assignment } });
+activity(transcript, { type: "message_end", message: { role: "user", content: [{ text: steering }] } });
+activity(transcript, { assistantMessageEvent: { type: "text_start" } });
+for (const delta of ["Beginning", "c".repeat(9000), "End"]) {
+	activity(transcript, { assistantMessageEvent: { type: "text_delta", delta } });
+}
+assert.deepEqual(transcript.activity, [
+	{ kind: "bakery", text: assignment }, { kind: "bakery", text: steering },
+	{ kind: "assistant", text: "Beginning" + "c".repeat(9000) + "End" },
+]);
+
 const waiting = session("waiting");
 waiting.suspended = true;
 waiting.activity = Array.from({ length: 200 }, (_, i) => ({ kind: "assistant", text: String(i) }));
@@ -28,6 +42,7 @@ assert.equal(recent.length, 20);
 assert.equal(resumed.priorMs, 1000);
 assert.equal(resumed.activity.length, 200);
 assert.equal(resumed.activity[0].text, "2");
+assert.equal(resumed.discarded, 2);
 
 const held = new Map<string, string>();
 const next = async () => schedule(await store.load(), held).candidates[0];
