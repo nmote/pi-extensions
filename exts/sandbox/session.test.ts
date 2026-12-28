@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime, SessionManager, SettingsManager,
 	type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { SUBAGENT_TOKEN_ENV, sandboxTitle } from "../shared/subagent-protocol.ts";
@@ -65,16 +66,18 @@ test("a child must get current launch authorization even for a native dispatch",
 	await assert.rejects(child.prepare(cwd, "true"), /unavailable/);
 });
 
-test("Pi loader keeps optional tools inactive and invalid policy blocks covered calls after reload", async t => {
+async function loadSession(t: TestContext) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-sandbox-loader-")));
-	const saved = { ...process.env };
+	const { TMPDIR, PI_CODING_AGENT_DIR, PI_BACKLOG_DIR, PI_OFFLINE, PATH } = process.env;
 	process.env.TMPDIR = root;
 	process.env.PI_CODING_AGENT_DIR = root;
 	process.env.PI_BACKLOG_DIR = join(root, "project", "store");
 	process.env.PI_OFFLINE = "1";
 	process.env.PATH = "/usr/bin:/bin";
 	t.after(() => {
-		process.env = saved;
+		for (const [key, value] of Object.entries({ TMPDIR, PI_CODING_AGENT_DIR, PI_BACKLOG_DIR, PI_OFFLINE, PATH })) {
+			if (value === undefined) delete process.env[key]; else process.env[key] = value;
+		}
 		rmSync(root, { recursive: true, force: true });
 	});
 	const cwd = join(root, "project");
@@ -103,9 +106,10 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 	const bash = (command: string) => session.getToolDefinition("bash")!.execute("bash", { command }, undefined, undefined,
 		{ cwd, sessionManager: session.sessionManager } as unknown as ExtensionToolContext);
 	assert.deepEqual(errors, []);
-	await bash('test "$TMPDIR" = "$(dirname "$PWD")/pi" && touch "$TMPDIR/handoff"');
-	assert.deepEqual(session.getActiveToolNames().filter(name => ["ls", "find", "grep"].includes(name)), []);
-	assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
+	return { root, cwd, session, read, bash, errors };
+}
+
+async function enableSandbox({ root, cwd, session, errors }: Awaited<ReturnType<typeof loadSession>>) {
 	mkdirSync(join(root, "bin"), { recursive: true });
 	writeFileSync(join(root, "bin", "tool"), "trusted");
 	writeFileSync(join(root, "private"), "denied");
@@ -114,23 +118,43 @@ test("Pi loader keeps optional tools inactive and invalid policy blocks covered 
 	writeFileSync(join(root, "extensions/sandbox.json"), JSON.stringify({ enabled: true, denyReadRoots: [root], writeRoots: ["alias"] }));
 	await session.reload();
 	assert.deepEqual(errors, []);
-	if (process.platform === "darwin") {
-		assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
-		assert.deepEqual((await read("../bin/tool")).content, [{ type: "text", text: "trusted" }]);
-		await assert.rejects(read("../private"), /EPERM|EACCES|not permitted|denied/);
-		await bash('test -f "$TMPDIR/handoff" && mktemp "$TMPDIR/check.XXXXXXXX"');
-		await bash('touch allowed && ! touch store/item && ! touch alias/item && ! mv store renamed');
-		await bash(`set -e
-			git init -q _build/repo
-			cd _build/repo
-			git config branch.main.remote origin
-			test "$(git config branch.main.remote)" = origin
-			test ! -e .git/hooks/commit-msg.sample
-			if mkdir -p .git/hooks && touch .git/hooks/pre-commit; then exit 1; fi`);
-	} else {
-		await assert.rejects(read(), /only available on macOS/);
-	}
+}
+
+test("Pi loader keeps optional tools inactive and invalid policy blocks covered calls after reload", async t => {
+	const fixture = await loadSession(t);
+	const { root, session, read, bash } = fixture;
+	await bash('test "$TMPDIR" = "$(dirname "$PWD")/pi" && touch "$TMPDIR/handoff"');
+	assert.deepEqual(session.getActiveToolNames().filter(name => ["ls", "find", "grep"].includes(name)), []);
+	assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
+	await enableSandbox(fixture);
+	if (process.platform !== "darwin") await assert.rejects(read(), /only available on macOS/);
 	writeFileSync(join(root, "extensions/sandbox.json"), "{broken");
 	await session.reload();
 	await assert.rejects(read(), /Sandbox unavailable/);
+});
+
+test("macOS enforces the live sandbox after reload", { skip: process.platform !== "darwin" }, async t => {
+	const probe = spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"], { encoding: "utf8" });
+	if (probe.error) throw probe.error;
+	if (!process.env.GITHUB_ACTIONS && probe.status === 71 && probe.stderr.trim() === "sandbox-exec: sandbox_apply: Operation not permitted") {
+		return t.skip("macOS denied sandbox_apply; run npm test -- exts/sandbox outside the outer sandbox");
+	}
+	assert.equal(probe.status, 0, probe.stderr || `sandbox-exec probe failed: ${probe.signal ?? probe.status}`);
+
+	const fixture = await loadSession(t);
+	const { read, bash } = fixture;
+	await bash('touch "$TMPDIR/handoff"');
+	await enableSandbox(fixture);
+	assert.deepEqual((await read()).content, [{ type: "text", text: "fixture" }]);
+	assert.deepEqual((await read("../bin/tool")).content, [{ type: "text", text: "trusted" }]);
+	await assert.rejects(read("../private"), /EPERM|EACCES|not permitted|denied/);
+	await bash('test -f "$TMPDIR/handoff" && mktemp "$TMPDIR/check.XXXXXXXX"');
+	await bash('touch allowed && ! touch store/item && ! touch alias/item && ! mv store renamed');
+	await bash(`set -e
+		git init -q _build/repo
+		cd _build/repo
+		git config branch.main.remote origin
+		test "$(git config branch.main.remote)" = origin
+		test ! -e .git/hooks/commit-msg.sample
+		if mkdir -p .git/hooks && touch .git/hooks/pre-commit; then exit 1; fi`);
 });

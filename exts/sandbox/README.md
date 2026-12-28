@@ -32,6 +32,10 @@ Agent Bash and Vibe use a private `$TMPDIR/pi` directory with or without sandbox
 
 Pi shell and filesystem results include a note when macOS reports a filesystem denial for that invocation, even on success. The note lists up to 10 distinct paths when available. Calls don't wait for logs: late or missing events can leave denials unreported. This does not affect enforcement.
 
+## Testing
+
+Run `npm test -- exts/sandbox` in a normal macOS terminal outside sandboxed Pi. If macOS denies nested `sandbox_apply` during the probe, only the live enforcement test skips. GitHub Actions requires the probe to succeed on macOS.
+
 ## Requirements and limits
 
 Requires macOS `sandbox-exec` and a Node installation of Pi with its tool modules available. Optional searches need existing `rg` or `fd`; helpers don't download binaries.
