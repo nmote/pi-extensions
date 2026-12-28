@@ -4,7 +4,7 @@ Run `./scripts/bakery` in this checkout with the repository dev dependencies and
 
 Assign an open or in-progress item to `bakery` through `backlog`. This queues the described work across all repositories, without granting new permissions. Specify one local Git repository, scope, validation and handoff. Prefix the title with `[non-code] ` only for findings instead of code. Children inherit assignment at creation. Explicit prerequisites must be done, not dropped. Bakery prioritizes supervisor replies, then ready descendants, awakened tasks, in-progress tasks and new work.
 
-Set delivery authority in `~/.pi/agent/bakery.json` (or the configured Pi agent directory), using canonical backlog repository paths:
+On startup, Bakery creates `~/.pi/agent/bakery.json` (or its equivalent in the configured Pi agent directory) with an empty `repositories` object if missing. Set delivery authority using canonical backlog repository paths:
 
 ```json
 {"repositories":{"~/repos/pi-extensions":{"delivery":"local"},"~/repos/work":{"delivery":"pr"}}}

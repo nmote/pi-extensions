@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultBranch, policy } from "./policy.ts";
+import { defaultBranch, ensurePolicyFile, policy } from "./policy.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-policy-")));
 const repo = join(home, "checkout"), origin = join(home, "upstream");
@@ -12,10 +12,12 @@ const configure = (repositories: object) => writeFileSync(config, JSON.stringify
 const git = (...args: string[]) => execFileSync("git", args, { cwd: home });
 try {
 	Object.assign(process.env, { HOME: home, PI_CODING_AGENT_DIR: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
-	assert.throws(() => policy(repo), /bakery\.json/);
+	ensurePolicyFile();
+	assert.throws(() => policy(repo), /Missing delivery policy/);
 	writeFileSync(config, "{");
 	assert.throws(() => policy(repo), /bakery\.json/);
 	configure({ "~/checkout": { delivery: "local" } });
+	ensurePolicyFile();
 	assert.equal(policy(repo), "local");
 	configure({ [repo]: { delivery: "pr" } });
 	assert.equal(policy("~/checkout"), "pr");

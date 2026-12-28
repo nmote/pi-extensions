@@ -1,12 +1,23 @@
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { abbreviateHome, expandHome } from "../exts/backlog/repo.ts";
 
+const policyPath = () => join(getAgentDir(), "bakery.json");
+
+export function ensurePolicyFile() {
+	mkdirSync(getAgentDir(), { recursive: true });
+	try {
+		writeFileSync(policyPath(), '{\n\t"repositories": {}\n}\n', { flag: "wx", mode: 0o600 });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
+}
+
 export function policy(repo: string): "local" | "pr" {
-	const path = join(getAgentDir(), "bakery.json");
+	const path = policyPath();
 	// The backlog already supplies the repository label. Never follow a checkout's remotes for authority.
 	const absolute = expandHome(repo);
 	if (!isAbsolute(absolute)) throw new Error(`Expected an absolute repository path: ${repo}`);
