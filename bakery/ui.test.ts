@@ -6,6 +6,7 @@ import { ProcessTerminal, stripTerminalSequences, TuiAltScreen, visibleWidth } f
 import { type BacklogItem, BacklogStore, formatItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond } from "../exts/backlog/threads.ts";
+import { activity } from "./app.ts";
 import { type App, schedule, type View } from "./model.ts";
 import { Dashboard } from "./ui.ts";
 
@@ -23,7 +24,14 @@ try {
 	const errors = new Map<string, string>();
 	const view: View = { snapshot, errors, ...schedule(snapshot, errors), recent: [], stopping: false,
 		active: { id: root.id, mode: "task", model: "test-model", started: Date.now(), tokens: 42,
-			lines: ["tool \x1b]52;c;secret\x07result", "界".repeat(80)] } };
+			activity: [] } };
+	const run = view.active!;
+	function start(toolCallId: string, toolName: string) {
+		activity(run, { type: "tool_execution_start", toolCallId, toolName, args: { path: toolCallId } });
+	}
+	function end(toolCallId: string, toolName: string, text: string, isError = false) {
+		activity(run, { type: "tool_execution_end", toolCallId, toolName, isError, result: { content: [{ type: "text", text }] } });
+	}
 	const actions: string[] = [];
 	const app: App = {
 		store, view: () => view, subscribe: () => () => {}, quit: async () => { actions.push("quit"); },
@@ -64,7 +72,31 @@ try {
 	assert.equal(last?.author, "human");
 	assert.equal(last?.text, "q");
 	assert.match(await press("\t"), /test-model · 42 tokens/);
-	frame(15);
+	start("a", "read");
+	start("b", "read");
+	end("b", "read", "second");
+	end("a", "read", "first");
+	start("c", "bash");
+	assert.match(frame(), /→ bash/);
+	end("c", "bash", "✓ test\nfailed", true);
+	activity(run, { assistantMessageEvent: { type: "text_delta", delta: "Next step" } });
+	for (const width of [24, 100]) {
+		const transcript = frame(width);
+		assert.match(transcript, /✓ read\n  .*"a".*\n  │ first\n\n✓ read\n  .*"b".*\n  │ second/);
+		assert.match(transcript, /✗ Error bash\n  .*\n  │ ✓ test\n  │ failed\n\nNext step/);
+	}
+	start("d", "bash");
+	end("d", "bash", "界".repeat(80) + "\n" + "line\n".repeat(15) + "\x1b]52;c;secret\x07result");
+	assert.match(frame(15), /│ .*result/);
+	frame();
+	const history = (text: string) => text.split("\n").slice(3, -1);
+	const previous = history(await press("\x15"));
+	assert(previous.includes("  │ first"));
+	activity(run, { assistantMessageEvent: { type: "text_delta", delta: "live" } });
+	assert.deepEqual(history(frame()), previous);
+	assert.match(await press("\x04", "\x04"), /live/);
+	activity(run, { assistantMessageEvent: { type: "text_delta", delta: " update\n".repeat(24) + "latest" } });
+	assert.match(frame(), /latest/);
 	assert.match(await press("q", "x", "\r"), /Quit and stop/);
 	await press("n", "q", "\x1b");
 	assert.deepEqual(actions, []);

@@ -5,12 +5,16 @@ export interface Dispatch {
 	id: string;
 	mode: "task" | "answer";
 }
+export type Activity =
+	| { kind: "bakery" | "assistant" | "error"; text: string }
+	| { kind: "tool"; id: string; name: string; args: string; status: "running" | "success" | "error"; text: string };
+
 export interface Run extends Dispatch {
 	started: number;
 	ended?: number;
 	model?: string;
 	tokens: number;
-	lines: string[];
+	activity: Activity[];
 	outcome?: string;
 }
 export interface View {

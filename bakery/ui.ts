@@ -5,7 +5,7 @@ import {
 import { loadGuidance, saveGuidance } from "../exts/backlog/guidance.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
-import type { App } from "./model.ts";
+import type { Activity, App } from "./model.ts";
 import { inbox, type Row, tasks, workers } from "./views.ts";
 
 const tabs = ["Tasks", "Inbox", "Workers"] as const;
@@ -18,10 +18,30 @@ const editorTheme = { borderColor: accent, selectList: {
 	selectedPrefix: accent, selectedText: accent, description: muted, scrollInfo: muted, noMatch: muted,
 } };
 
+type Detail = string | Activity;
+const failure = (s: string) => `\x1b[1;31m${s}\x1b[0m`;
+const success = (s: string) => `\x1b[1;32m${s}\x1b[0m`;
+
+function renderDetail(entry: Detail, width: number): string[] {
+	const wrap = (text: string, indent = 0) => text.split("\n").flatMap(line => wrapTextWithAnsi(plain(line), width - indent));
+	if (typeof entry === "string") return wrap(entry);
+	if (entry.kind !== "tool") {
+		const lines = wrap(entry.text);
+		if (entry.kind === "bakery") lines.unshift(accent("Bakery"));
+		if (entry.kind === "error") lines.unshift(failure("✗ Error"));
+		return ["", ...lines];
+	}
+	const status = entry.status === "error" ? failure("✗ Error") : entry.status === "success" ? success("✓") : warning("→");
+	const lines = ["", ...wrapTextWithAnsi(`${status} ${accent(plain(entry.name))}`, width)];
+	if (entry.args) lines.push(...wrap(entry.args, 2).map(line => `  ${line}`));
+	if (entry.text) lines.push(...wrap(entry.text, 4).map(line => muted(`  │ ${line}`)));
+	return lines;
+}
+
 interface Draft {
 	editor: Editor;
 	id: string;
-	context: string[];
+	context: Detail[];
 	guidance?: boolean;
 	save(text: string): Promise<void>;
 }
@@ -34,6 +54,7 @@ export class Dashboard implements Component, Focusable {
 	private expanded = new Set<string>();
 	private rows: Row[] = [];
 	private offset = 0;
+	private following = true;
 	private page = 1;
 	private draft?: Draft;
 	private confirm = false;
@@ -96,8 +117,8 @@ export class Dashboard implements Component, Focusable {
 	}
 
 	private scroll(direction: number) {
-		const delta = (tabs[this.tab] === "Workers" ? -direction : direction) * this.page;
-		this.offset = Math.max(0, this.offset + delta);
+		this.following = false;
+		this.offset = Math.max(0, this.offset + direction * this.page);
 	}
 
 	async handleInput(data: string) {
@@ -120,6 +141,7 @@ export class Dashboard implements Component, Focusable {
 			} else if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
 				this.tab = (this.tab + (matchesKey(data, "tab") ? 1 : tabs.length - 1)) % tabs.length;
 				this.rows = [];
+				this.following = true;
 				this.offset = 0;
 			} else {
 				const index = this.index;
@@ -145,7 +167,10 @@ export class Dashboard implements Component, Focusable {
 						this.expanded.add(id);
 					}
 				}
-				if (this.index !== index) this.offset = 0;
+				if (this.index !== index) {
+					this.following = true;
+					this.offset = 0;
+				}
 			}
 		} catch (error) {
 			this.message = error instanceof Error ? error.message : String(error);
@@ -170,7 +195,7 @@ export class Dashboard implements Component, Focusable {
 		const draft = this.draft;
 		const message = view.stopping ? "Stopping…" : this.busy ? "Working…" : this.message || view.notice;
 		const footer = message ? [warning(plain(message))] : [];
-		let detail: string[];
+		let detail: Detail[];
 		let hints: string;
 		let tail = false;
 		if (draft) {
@@ -195,11 +220,11 @@ export class Dashboard implements Component, Focusable {
 			hints = `Tab views   j/k move   ${actions}   ^U/D details   q quit`;
 		}
 		footer.push(this.confirm ? warning("Quit and stop workers?  y yes · n/Esc cancel") : muted(hints));
-		const wrapped = detail.flatMap(s => s.split("\n").flatMap(line => wrapTextWithAnsi(plain(line), width)));
+		const wrapped = detail.flatMap(entry => renderDetail(entry, width));
 		this.page = Math.max(1, height - lines.length - footer.length - 1);
 		const max = Math.max(0, wrapped.length - this.page);
-		this.offset = Math.min(this.offset, max);
-		const from = tail ? max - this.offset : this.offset;
+		const from = this.offset = tail && this.following ? max : Math.min(this.offset, max);
+		this.following = from === max;
 		lines.push(muted((max ? ` ${from + 1}–${from + this.page}/${wrapped.length} ` : "").padEnd(width, "─")),
 			...wrapped.slice(from, from + this.page));
 		while (lines.length + footer.length < height) lines.push("");

@@ -1,12 +1,12 @@
 import type { BacklogItem } from "../exts/backlog/store.ts";
 import type { Pending } from "../exts/backlog/threads.ts";
-import type { Run, View } from "./model.ts";
+import type { Activity, Run, View } from "./model.ts";
 
 export interface Row {
 	key: string;
 	id: string;
 	label: string;
-	detail: () => string[];
+	detail: () => (string | Activity)[];
 	parent?: string;
 	branch?: boolean;
 	question?: Pending;
@@ -95,10 +95,10 @@ export function workers(view: View): Row[] {
 		const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 		const label = `#${id}  ${mode} · ${elapsed} · ${outcome ?? "running"} · ${model ?? "…"} · ${tokens} tokens`;
 		rows.push({ key: `${id}:${started}`, id, label, run,
-			detail: () => [view.snapshot.items.get(id)?.item.title ?? "", ...run.lines, label] });
+			detail: () => [view.snapshot.items.get(id)?.item.title ?? "", ...run.activity, "", label] });
 	}
 	for (const [id, error] of view.errors) {
-		if (!runs.some(run => run.id === id)) rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [error] });
+		if (!runs.some(run => run.id === id)) rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [{ kind: "error", text: error }] });
 	}
 	return rows;
 }
