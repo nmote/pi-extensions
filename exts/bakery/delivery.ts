@@ -6,7 +6,7 @@ import { expandHome } from "../backlog/repo.ts";
 import type { BacklogItem, StoreSnapshot } from "../backlog/store.ts";
 import { deliveryMode } from "../../bakery/model.ts";
 import { pending } from "../backlog/threads.ts";
-import { checkout, land, landedCheckpoint } from "./local.ts";
+import { checkout, land, landedCheckpoint, pin } from "./local.ts";
 
 export const deliverySchema = Type.Object({
 	summary: Type.String({ description: "Delivered changes or investigation findings" }),
@@ -36,14 +36,6 @@ function verifyGit(item: BacklogItem, cwd: string, target?: string) {
 		if (before === after) throw new Error("No committed changes from the task baseline");
 	}
 	return { branch, commit };
-}
-
-// Retain the exact handoff even when the worker subsequently rewrites its branch.
-function pin(cwd: string, commit: string) {
-	const git = checkout(cwd);
-	const ref = `refs/bakery/handoffs/${commit}`;
-	if (!git("for-each-ref", "--format=%(refname)", ref)) git("update-ref", "--no-deref", ref, commit, "");
-	if (git("for-each-ref", "--format=%(objectname)%(symref)", ref) !== commit) throw new Error("Unexpected handoff ref");
 }
 
 // The parent's validated result owns the receipt, not the scheduler's notification cursor.
@@ -117,7 +109,7 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 			}
 			if (next) return next;
 			result.branch = target;
-		} else pin(cwd, result.commit);
+		} else pin(cwd, "handoffs", result.commit);
 		delete data.rebaseHandoffs;
 		if (additions.length) (data.integrations ??= []).push(...additions);
 		if (checkpoint) {

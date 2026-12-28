@@ -19,6 +19,7 @@ const threadSchema = Type.Object({
 const bakerySchema = Type.Object({
 	pausedAt: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$" })),
 	sessions: Type.Optional(Type.Array(session)),
+	start: Type.Optional(Type.String({ pattern: "^(default|[a-f0-9]{40}|[a-f0-9]{64})$" })),
 	base: Type.Optional(ref), branch: Type.Optional(ref),
 	landing: Type.Optional(Type.Object({
 		target: ref, tip: ref, commit: ref, checkpoint: Type.Optional(Type.Boolean()),

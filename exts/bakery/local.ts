@@ -38,6 +38,13 @@ export function checkout(cwd: string) {
 	}).replace(/\n$/, "");
 }
 
+export function pin(cwd: string, kind: "handoffs" | "starts", commit: string) {
+	const git = checkout(cwd);
+	const ref = `refs/bakery/${kind}/${commit}`;
+	if (!git("for-each-ref", "--format=%(refname)", ref)) git("update-ref", "--no-deref", ref, commit, "");
+	if (git("for-each-ref", "--format=%(objectname)%(symref)", ref) !== commit) throw new Error(`Unexpected Bakery ref ${ref}`);
+}
+
 type Landing = NonNullable<BacklogItem["bakery"]>["landing"];
 
 function cleanPrimary(root: string, target: string, commit: string, intent: Landing) {

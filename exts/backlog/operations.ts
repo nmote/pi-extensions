@@ -1,4 +1,5 @@
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
+import { delegationStart } from "../bakery/start.ts";
 import { repoLabel } from "./repo.ts";
 import { descriptionKey, nonCode, workerId } from "./task.ts";
 import { acceptedAt, pending, respond } from "./threads.ts";
@@ -463,6 +464,12 @@ export async function runBacklogOperations(
 		};
 		const save = (item: BacklogItem): string => {
 			const previous = snapshot.items.get(item.id)?.item;
+			const delegated = !previous || previous.assignedTo !== item.assignedTo || previous.parent !== item.parent ||
+				previous.repos.length !== item.repos.length || previous.repos.some((repo, i) => repo !== item.repos[i]);
+			if (delegated && !item.bakery?.branch) {
+				if (item.assignedTo === "bakery" && item.parent) (item.bakery ??= {}).start = delegationStart(item, snapshot);
+				else if (item.bakery) delete item.bakery.start;
+			}
 			if (previous && (item.title !== previous.title || item.body !== previous.body)) {
 				// A self-edit can extend a reviewed version but never mask intervening input.
 				if (worker === item.id && previous.bakery?.reviewed === descriptionKey(previous)) {

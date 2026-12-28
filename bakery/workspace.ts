@@ -8,6 +8,7 @@ import { expandHome } from "../exts/backlog/repo.ts";
 import { type BacklogItem, backlogDir, type BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { withRepoLock } from "../exts/bakery/local.ts";
+import { delegationStart } from "../exts/bakery/start.ts";
 import { dirty, provision, provisioningSignal, repository } from "../exts/worktrees/git.ts";
 import { assigned } from "./model.ts";
 import { defaultBranchInfo } from "./policy.ts";
@@ -24,29 +25,44 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 	if (item.repos.length !== 1 || !isAbsolute(expandHome(item.repos[0]))) throw new Error("Expected a single local repository");
 	if (store.dir !== backlogDir()) throw new Error("Worker backlog path mismatch");
 	const repo = await realpath(expandHome(item.repos[0]));
+	const state = item.bakery;
+	const checkFresh = (latest: BacklogItem) => {
+		signal.throwIfAborted();
+		if (!assigned(latest) || latest.repos.length !== 1 || latest.repos[0] !== item.repos[0] ||
+			latest.parent !== item.parent || latest.bakery?.branch) throw new Error("Assignment changed during provisioning");
+	};
+	let start = state?.start;
+	if (!state?.branch && item.parent && !start) {
+		// Persist a legacy child's decision even if checkout fails or is interrupted.
+		start = await mutateTask(store, item.id, (latest, snapshot) => {
+			checkFresh(latest);
+			return (latest.bakery ??= {}).start ??= delegationStart(latest, snapshot);
+		});
+	}
+	const captured = !state?.branch && start !== "default" ? start : undefined;
 	const { branch: target, trackingRef } = await defaultBranchInfo(repo, signal);
 	const local = `refs/heads/${target}`;
 	const refs = (await run("git", ["for-each-ref", "--format=%(refname)", local], { cwd: repo, signal })).stdout.split("\n");
 	const { info, cwd, managed } = await withRepoLock(repo, async () => {
 		const info = await repository(repo);
 		if (info.root !== repo) throw new Error(`Expected primary checkout at ${repo}`);
-		return { info, ...await provision(info, `#${item.id}`, refs.includes(local) ? local : trackingRef ?? local) };
+		const base = captured ?? state?.base ?? (refs.includes(local) ? local : trackingRef ?? local);
+		return { info, ...await provision(info, `#${item.id}`, base) };
 	}, signal);
 	const git = async (...args: string[]) => (await run("git", args, { cwd, signal })).stdout.trim();
 	const branch = `bakery-${item.id}`;
 	const current = await git("branch", "--show-current");
-	const state = item.bakery;
 	const head = await git("rev-parse", "HEAD");
+	if (captured && head !== captured) throw new Error(`Expected delegated commit ${captured} at ${cwd}`);
 	const exists = await git("branch", "--list", branch, "--format=%(refname)");
 	if (!state?.branch) {
 		if (current || exists || await dirty(cwd)) throw new Error(`Expected a clean detached checkout and unused ${branch} at ${cwd}`);
 		// Record intent before switching so a restart can reconcile either side of the Git operation.
 		await mutateTask(store, item.id, latest => {
-			signal.throwIfAborted();
-			if (!assigned(latest) || latest.repos.length !== 1 || latest.repos[0] !== item.repos[0] || latest.bakery?.branch) {
-				throw new Error("Assignment changed during provisioning");
-			}
+			checkFresh(latest);
+			if (latest.bakery?.start !== start) throw new Error("Delegation changed during provisioning");
 			Object.assign(latest.bakery ??= {}, { branch, base: head });
+			delete latest.bakery.start;
 		});
 	} else if (state.branch !== branch || !state.base) throw new Error(`Unexpected recorded branch for ${item.id}`);
 	if (!current && !exists && (!state?.branch || !state.sessions?.length) && (!state?.base || state.base === head)) {
