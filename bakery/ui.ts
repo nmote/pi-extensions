@@ -71,7 +71,7 @@ export class Dashboard implements Component, Focusable {
 	private policyPrompt?: { repo: string; choice?: Delivery };
 	private policyVisible = false;
 	private deferred = new Set<string>();
-	private confirm?: { action: "Quit" } | { action: WorkerAction; row: Row };
+	private confirm?: { action: "Quit" } | { action: WorkerAction | "Pause" | "Resume"; row: Row };
 	private busy = false;
 	private message = "";
 
@@ -181,7 +181,9 @@ export class Dashboard implements Component, Focusable {
 				if (matchesKey(data, "y")) {
 					this.confirm = undefined;
 					if (prompt.action === "Quit") this.quit();
-					else this.workerAction(prompt.action, prompt.row, true);
+					else if (prompt.action === "Pause" || prompt.action === "Resume") {
+						await this.app.setPaused(prompt.row.id, prompt.action === "Pause");
+					} else this.workerAction(prompt.action, prompt.row, true);
 				} else if (matchesKey(data, "n") || matchesKey(data, "escape")) this.confirm = undefined;
 			} else if (this.policyPrompt) {
 				const prompt = this.policyPrompt;
@@ -233,7 +235,7 @@ export class Dashboard implements Component, Focusable {
 					await this.edit(row, matchesKey(data, "e"));
 					return;
 				} else if (tabs[this.tab] === "Tasks") {
-					if (matchesKey(data, "space") && row.taskStatus) await this.app.setPaused(id, !row.explicitPause);
+					if (matchesKey(data, "space") && row.taskStatus) this.confirm = { action: row.explicitPause ? "Resume" : "Pause", row };
 					else if (matchesKey(data, "r") && this.app.view().errors.has(id)) this.app.retry(id);
 					else if (matchesKey(data, "p")) {
 						const view = this.app.view();
