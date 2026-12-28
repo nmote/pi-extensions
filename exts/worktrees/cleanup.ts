@@ -24,7 +24,7 @@ export async function cleanup(ctx: ExtensionCommandContext, repo: Repository) {
 						return start + i === cursor ? theme.fg("accent", `→ ${line}`) : `  ${blocked ? theme.fg("dim", line) : line}`;
 					}),
 					...(error ? wrapTextWithAnsi(error, width).map(line => theme.fg("error", line)) : []),
-					theme.fg("muted", "↑↓ navigate · space toggle · enter review · esc cancel"),
+					theme.fg("muted", "↑↓ or j/k navigate · space toggle · enter review · esc cancel"),
 				].map(line => truncateToWidth(line, width));
 			},
 			handleInput(data) {
@@ -32,8 +32,8 @@ export async function cleanup(ctx: ExtensionCommandContext, repo: Repository) {
 				const confirm = kb.matches(data, "tui.select.confirm");
 				if (confirm && checked.size) return done([...checked]);
 				error = "";
-				if (kb.matches(data, "tui.select.up")) cursor = (cursor + rows.length - 1) % rows.length;
-				else if (kb.matches(data, "tui.select.down")) cursor = (cursor + 1) % rows.length;
+				if (kb.matches(data, "tui.select.up") || matchesKey(data, "k")) cursor = (cursor + rows.length - 1) % rows.length;
+				else if (kb.matches(data, "tui.select.down") || matchesKey(data, "j")) cursor = (cursor + 1) % rows.length;
 				else if (confirm || matchesKey(data, Key.space)) {
 					const { tree, blocked } = rows[cursor];
 					if (blocked) error = `Cannot remove ${tree.managed!.name}: ${blocked}.`;
