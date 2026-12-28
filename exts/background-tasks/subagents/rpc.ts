@@ -51,11 +51,16 @@ export class RpcProcess {
 	) {}
 
 	async start(args: string[]): Promise<void> {
+		await this.connect(args);
+	}
+
+	async connect(args: string[], options: { detached?: boolean; onSpawn?: (pid: number) => void; timeoutMs?: number } = {}) {
 		if (this.process) throw new Error("RPC process already started");
 		const child = spawn(this.invocation.command, [...this.invocation.argsPrefix, ...args], {
 			cwd: this.cwd,
 			env: this.env,
 			shell: false,
+			detached: options.detached,
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		this.process = child;
@@ -129,7 +134,8 @@ export class RpcProcess {
 			this.onExit(error);
 		});
 
-		await this.send({ type: "get_state" });
+		if (child.pid) options.onSpawn?.(child.pid);
+		return (await this.send({ type: "get_state" }, options.timeoutMs)).data;
 	}
 
 	async send(command: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Record<string, any>> {
@@ -172,17 +178,43 @@ export class RpcProcess {
 		child.stdin.write(`${JSON.stringify(response)}\n`);
 	}
 
-	async stop(): Promise<void> {
+	async stop(graceMs?: number): Promise<void> {
 		if (this.stopPromise) return this.stopPromise;
 		const child = this.process;
 		if (!child || !this.closed) return;
 		this.stopping = true;
-		if (!child.pid || child.exitCode !== null || child.signalCode !== null) return this.closed;
-		child.kill("SIGTERM");
+		const terminate = () => {
+			if (child.pid && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+		};
+		let term: NodeJS.Timeout | undefined;
+		if (graceMs === undefined) terminate();
+		else {
+			child.stdin.end();
+			term = setTimeout(terminate, graceMs / 2);
+		}
 		const timer = setTimeout(() => {
-			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-		}, 1_000);
-		return this.stopPromise = this.closed.finally(() => clearTimeout(timer));
+			if (child.pid && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+			if (graceMs === undefined) return;
+			// Descendants can keep inherited pipes open after Pi exits.
+			child.stdin.destroy();
+			child.stdout.destroy();
+			child.stderr.destroy();
+		}, graceMs ?? 1_000);
+		if (graceMs === undefined) return this.stopPromise = this.closed.finally(() => clearTimeout(timer));
+		let deadline: NodeJS.Timeout;
+		const timeout = new Promise<never>((_, reject) => {
+			deadline = setTimeout(() => {
+				child.unref();
+				const error = new Error(`RPC process ${child.pid} did not exit after SIGKILL`);
+				this.rejectPending(error);
+				reject(error);
+			}, graceMs + 1_000);
+		});
+		return this.stopPromise = Promise.race([this.closed, timeout]).finally(() => {
+			clearTimeout(timer);
+			clearTimeout(term);
+			clearTimeout(deadline);
+		});
 	}
 
 	private fail(error: Error): void {
