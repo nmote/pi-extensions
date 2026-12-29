@@ -3,6 +3,7 @@ import { DynamicBorder, keyHint, type ExtensionContext } from "@earendil-works/p
 import { Loader, Text } from "@earendil-works/pi-tui";
 import { GuidanceError, isGuidanceError } from "../shared/approval-guidance.ts";
 import { realPathOf } from "../auto-approve/realpath.ts";
+import { grantIdentity } from "./policy.ts";
 
 export interface GuidanceGrants {
 	readRoots: string[];
@@ -86,7 +87,7 @@ export async function reviewGuidanceGrants(
 			checkCurrent();
 			const resolveRoots = (roots: string[]) => roots.map((path) => {
 				if (!isAbsolute(path) || path.includes("\0")) throw new Error("Invalid grant path");
-				const resolved = realPathOf(path);
+				const resolved = grantIdentity(ctx.cwd, realPathOf(path));
 				if (!resolved) throw new Error("Unresolvable grant path");
 				return resolved;
 			});
@@ -114,7 +115,7 @@ export async function reviewGuidanceGrants(
 	checkCurrent();
 	if (choice === textOnly) return undefined;
 	if (choice !== confirm) throw cancel();
-	if ([...proposed.readRoots, ...proposed.writeRoots].some((path) => realPathOf(path) !== path)) {
+	if ([...proposed.readRoots, ...proposed.writeRoots].some((path) => grantIdentity(ctx.cwd, realPathOf(path)) !== path)) {
 		throw new Error("A sandbox grant path changed; reopen guidance to review it again");
 	}
 	return proposed;

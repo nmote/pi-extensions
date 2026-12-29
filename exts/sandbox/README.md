@@ -6,7 +6,7 @@ Optional macOS guardrails for agent Bash (including background jobs), `read`, `e
 - `/sandbox show` — effective roots, sources and runtime exceptions.
 - `/auto guidance` — request task-specific access. The small model can list names and types under home, cwd and explicitly named paths; its provider can see these names. Review the concrete changes or apply just the text. Inference failure applies text without extra grants. Cancelling leaves guidance unchanged.
 
-Editing replaces grants, including when disabled (no inference). Toggling alone preserves them. Clear guidance to revoke its grants for future launches. Resume and fork restore grants from the selected history without prompting. Named presets include confirmed grants; review on load. A running process keeps its launch permissions. Start a fresh Vibe task if a retained process has stale permissions.
+Editing replaces grants, including when disabled (no inference). Toggling alone preserves them. Clear guidance to revoke its grants for future launches. Resume and fork restore grants from the selected history without prompting. Named presets include confirmed grants; review on load. Pooled worktree grants follow the active `/wt #ID` path. Reopen guidance to replace any saved physical pool paths. A running process keeps its launch permissions. Start a fresh Vibe task if a retained process has stale permissions.
 
 Agent Bash and Vibe use a private `$TMPDIR/pi` directory with or without sandboxing. Sessions share it for handoffs. Pi leaves its contents in place; the OS may clean them up.
 

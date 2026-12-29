@@ -1,8 +1,8 @@
-import { existsSync } from "node:fs";
+import { existsSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { realPathOf } from "../auto-approve/realpath.ts";
-import { backlogDir } from "../backlog/store.ts";
+import { backlogDir, isItemId } from "../backlog/store.ts";
 import type { SandboxConfig } from "./config.ts";
 
 export type Roots = { readRoots: string[]; writeRoots: string[] };
@@ -38,6 +38,19 @@ function contains(parent: string, path: string): boolean {
 	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
+// Only the active task pins its slot. Never persist a reusable slot as a grant.
+export function grantIdentity(cwd: string, target: string | undefined): string | undefined {
+	if (!target || !/\/\.worktrees\/pool(?:\/|$)/i.test(target)) return target;
+	const claim = /\/\.worktrees\/backlog\/([^/]+)$/.exec(cwd);
+	if (!claim || !isItemId(claim[1])) return;
+	try {
+		const link = readlinkSync(cwd);
+		if (!/^\.\.\/pool\/[1-9]\d*$/.test(link)) return;
+		const slot = resolve(dirname(cwd), link);
+		if (realPathOf(cwd) === slot && contains(slot, target)) return resolve(cwd, relative(slot, target));
+	} catch { /* Not a live task claim. */ }
+}
+
 const data = "/System/Volumes/Data";
 
 export function buildPolicy({ cwd, auto, config, grants, runtime, backlog = backlogDir(), platform = process.platform, home = homedir() }: Inputs): Policy {
@@ -56,7 +69,7 @@ export function buildPolicy({ cwd, auto, config, grants, runtime, backlog = back
 			const path = value === "~" ? home : value.startsWith("~/") ? resolve(home, `./${value.slice(2)}`) : resolve(cwd, value);
 			const target = realPathOf(path);
 			if (!target && !source.startsWith("platform:")) throw new Error(`Unresolvable sandbox root: ${path}`);
-			if (source.startsWith("grants.") && target !== value) throw new Error(`Confirmed grant changed: ${value}. Review guidance again.`);
+			if (source.startsWith("grants.") && grantIdentity(cwd, target) !== value) throw new Error(`Confirmed grant changed: ${value}. Review guidance again.`);
 			if (platform === "linux" && list === "allowWrite" && !existsSync(path)) {
 				throw new Error(`Linux requires an existing write root: ${path}`);
 			}

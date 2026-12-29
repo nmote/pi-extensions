@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { protectsBacklog } from "../auto-approve/backlog-protection.ts";
+import { reviewGuidanceGrants } from "./guidance.ts";
 import { buildPolicy, validatePolicy, type Roots } from "./policy.ts";
 
 const empty: Roots = { readRoots: [], writeRoots: [] };
@@ -81,6 +83,33 @@ test("symlink changes invalidate prepared policies and cannot redirect restored 
 	symlinkSync(options.home, file);
 	assert.throws(() => validatePolicy(policy), /root changed/);
 	assert.throws(() => buildPolicy({ ...options, grants }), /Confirmed grant changed/);
+});
+
+test("guidance follows the active logical task, never a reassigned pool slot", async t => {
+	const options = fixture(t);
+	const root = join(options.cwd, ".worktrees");
+	const cwd = join(root, "backlog/pn7ka7");
+	const slot = join(root, "pool/1");
+	mkdirSync(join(root, "backlog"), { recursive: true });
+	mkdirSync(slot, { recursive: true });
+	symlinkSync("../pool/1", cwd);
+	const ctx = { cwd, ui: { select: async (_prompt: string, choices: string[]) => choices[0] } } as unknown as ExtensionContext;
+	const physical = { ...empty, writeRoots: [join(slot, "out")] };
+	const grants = await reviewGuidanceGrants(ctx, new AbortController().signal, "build", undefined, undefined,
+		async () => physical, () => {});
+	assert.deepEqual(grants, { ...empty, writeRoots: [join(cwd, "out")] });
+	const policy = buildPolicy({ ...options, cwd, grants });
+	assert.throws(() => buildPolicy({ ...options, cwd, grants: physical }), /Confirmed grant changed/);
+	rmSync(cwd);
+	mkdirSync(join(root, "pool/2"));
+	symlinkSync("../pool/2", cwd);
+	assert.throws(() => validatePolicy(policy), /root changed/);
+	const resumed = buildPolicy({ ...options, cwd, grants });
+	assert.equal(resumed.targets.get(join(cwd, "out")), join(root, "pool/2/out"));
+	assert.ok(!resumed.filesystem.allowWrite.some(({ path }) => path.startsWith(slot)));
+	assert.throws(() => buildPolicy({ ...options, cwd, grants: physical }), /Confirmed grant changed/);
+	symlinkSync(slot, join(cwd, "out"));
+	assert.throws(() => buildPolicy({ ...options, cwd, grants }), /Confirmed grant changed/);
 });
 
 test("Linux masks personal mounts and requires an existing exact write target", t => {
