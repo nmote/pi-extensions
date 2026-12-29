@@ -78,6 +78,7 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 	await git("merge-base", "--is-ancestor", state?.base ?? head, `refs/heads/${branch}`);
 	const previous = state?.sessions?.at(-1);
 	const dir = join(getAgentDir(), "bakery", "sessions");
-	const session = previous && SessionManager.findById(cwd, previous, dir) ? previous : randomUUID();
-	return { repo, cwd, managed, session, branch, target, base: state?.base ?? head };
+	const sessionFile = previous && SessionManager.findById(cwd, previous, dir);
+	const session = previous && sessionFile ? previous : randomUUID();
+	return { repo, cwd, managed, session, sessionFile, branch, target, base: state?.base ?? head };
 }

@@ -19,8 +19,12 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 			step++;
 		}
 		if (message.role !== "user") continue;
-		const prompt = typeof message.content === "string" ? message.content :
+		let prompt = typeof message.content === "string" ? message.content :
 			message.content.map((part) => part.type === "text" ? part.text : "").join("\n");
+		if (prompt.includes("Resume task execution")) {
+			const fixture = JSON.stringify(messages.slice(0, i)).match(/FIXTURE_\w+/)?.[0];
+			if (fixture) prompt += ` ${fixture}`;
+		}
 		if (!prompt.includes("FIXTURE_") && !prompt.includes("Bakery supervisor dispatch")) continue;
 		const call = (name: string, args: ToolCall["arguments"]): ToolCall => ({
 			type: "toolCall", id: `bakery-${i}-${step}`, name, arguments: args,
@@ -95,7 +99,7 @@ export default function (pi: ExtensionAPI) {
 					const lastUser = [...transcript.messages].reverse().find(m => m.role === "user");
 					const summary = JSON.stringify(lastUser)?.includes("<transcript>");
 					if (summary || JSON.stringify(lastUser)?.includes("Bakery pause requested")) {
-						const text = summary ? "COMPACTED_GREEN" : "Green committed; validation pending.";
+						const text = summary ? "FIXTURE_PAUSE COMPACTED_GREEN" : "Green committed; validation pending.";
 						stream.push({ type: "start", partial: message });
 						message.content.push({ type: "text", text });
 						message.stopReason = "stop";

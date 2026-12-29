@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
@@ -6,7 +7,7 @@ import { expandHome } from "../exts/backlog/repo.ts";
 import { workerLimits } from "./policy.ts";
 import { type Activity, ancestors, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
-import { assignment } from "./prompt.ts";
+import { assignment, hasAssignment } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
 
@@ -223,6 +224,13 @@ export class Bakery implements App {
 			if (mode === "task" && delivery === "pr") return;
 			await assertTaskStopped(this.store, id);
 			const ws = await workspace(this.store, stored.item, signal);
+			let resume: string | undefined;
+			if (mode === "task" && ws.sessionFile && hasAssignment(id, SessionManager.open(ws.sessionFile).getBranch())) {
+				const prior = this.state.recent.find(run => run.session === ws.session);
+				resume = prior?.outcome === "paused" ? "Pause lifted; check progress notes."
+					: prior && !prior.suspended ? "Retry after interruption; reconcile unfinished work."
+					: "Recover from the last recorded progress and check for interrupted work.";
+			}
 			const changed = new Error("Assignment changed during startup");
 			if (mode === "task" && stored.item.status === "open") {
 				await runBacklogOperations(this.store, [{ action: "update", id, status: "in_progress" }], {
@@ -241,10 +249,10 @@ export class Bakery implements App {
 				if (data.sessions?.at(-1) !== ws.session) (data.sessions ??= []).push(ws.session);
 				if (mode === "task") {
 					delete data.wait;
-					delete data.reviewed;
+					if (!resume) delete data.reviewed;
 				}
 				const updates = mode === "task" ? briefing(item, snapshot) : "";
-				return { updates, prompt: assignment(item, snapshot, mode, updates, delivery) };
+				return { updates, prompt: assignment(item, snapshot, mode, updates, delivery, resume) };
 			});
 			if (!start || job.pausing) return;
 			signal.throwIfAborted();

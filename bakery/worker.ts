@@ -4,7 +4,7 @@ import type { BacklogStore } from "../exts/backlog/store.ts";
 import { RpcProcess } from "../exts/background-tasks/subagents/rpc.ts";
 import { assertTaskStopped, beginRun, finishRun, pauseRun, recordGroup } from "../exts/shared/bakery-groups.ts";
 import type { deliveryMode } from "./model.ts";
-import { windDown } from "./prompt.ts";
+import { envelope, windDown } from "./prompt.ts";
 
 export { acquireScheduler, assertTaskStopped } from "../exts/shared/bakery-groups.ts";
 
@@ -187,7 +187,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		}
 		if (closed) return;
 		prompted = true;
-		const response = await send("prompt", `Bakery #${opts.id}:\n${opts.prompt}`);
+		const response = await send("prompt", envelope(opts.id, opts.prompt));
 		if (response.data?.disposition !== "started") throw new Error("Pi did not start the task prompt");
 		if (!closed) heartbeat = setTimeout(() => check().catch(fail), timeout);
 	}
