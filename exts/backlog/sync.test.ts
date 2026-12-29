@@ -134,6 +134,23 @@ async function migration(t: TestContext) {
 	assert.deepEqual(await state(c), await state(b));
 }
 
+async function legacyDepth(t: TestContext) {
+	const a = machine(t), b = machine(t);
+	const ids = [x, y, z, "dddddd", "eeeeee", "ffffff"];
+	for (const [index, id] of ids.entries()) {
+		writeFileSync(join(a.dir, `${id}.md`), formatItem(item(id, id, { parent: ids[index - 1] })));
+	}
+	await clean(a);
+	await put(a, item("ffffff", "Edited", { parent: "eeeeee" }), item("gggggg"));
+	copy(a, b);
+	await clean(b);
+	assert.deepEqual(await state(b), await state(a));
+	await assert.rejects(put(b, item("hhhhhh", "New", { parent: "eeeeee" })),
+		/exceeds 5 levels.*hhhhhh -> eeeeee -> dddddd -> cccccc -> bbbbbb -> aaaaaa/);
+	await put(b, item("ffffff"));
+	await assert.rejects(put(b, item("ffffff", "Restored", { parent: "eeeeee" })), /exceeds 5 levels/);
+}
+
 async function exchange(t: TestContext) {
 	const a = machine(t), b = machine(t), c = machine(t);
 	await put(a, item(x), item(y));
@@ -355,6 +372,7 @@ async function concurrency(t: TestContext) {
 if (process.argv[2] === "writer") await writer(process.argv[3]);
 else {
 	test("cutover validates, resumes archival and defers secondary migration until the baseline arrives", migration);
+	test("migration preserves deep legacy paths without allowing new or restored violations", legacyDepth);
 	test("interleaved writes, charges and edge removals survive replay and identity reuse", exchange);
 	test("failed export leaves a committed outbox for restart", exportRetry);
 	test("overlapping batches and competing decisions converge across three writers and fresh replay", conflicts);

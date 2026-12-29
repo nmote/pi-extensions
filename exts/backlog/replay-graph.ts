@@ -14,16 +14,35 @@ function graph(items: Map<string, Version>): Graph {
 	return result;
 }
 
-/** Return the records responsible for the invalid path, including missing targets. */
-export function violation(items: Map<string, Version>, nodes = graph(items)): string[] | undefined {
+// An over-depth path is grandfathered only while its parent links survive from migration.
+export function replayViolation(items: Map<string, Version>, history: Map<string, HistoryRecord>) {
+	return violation(graph(items), (id, parent) => {
+		const todo = new Set(items.get(id)!.heads);
+		for (const tx of todo) {
+			const record = history.get(tx)!;
+			const change = record.changes[id];
+			if (!change.content || parseItem(id, change.content).parent !== parent) return false;
+			if (record.migration) continue;
+			const bases = change.bases.filter(base => selected(record, id, history.get(base)!));
+			if (!bases.length) return false;
+			for (const base of bases) todo.add(base);
+		}
+		return true;
+	});
+}
+
+function violation(nodes: Graph, preserved: (id: string, parent: string) => boolean) {
+	function invalid(reason: string, ids: string[], path = ids) {
+		return { ids, message: `Invalid backlog graph: ${reason}: ${path.join(" -> ")}` };
+	}
 	const done = new Set<string>();
 	const path = new Set<string>();
-	function visit(id: string): string[] | undefined {
+	function visit(id: string): ReturnType<typeof invalid> | undefined {
 		if (done.has(id)) return;
-		if (path.has(id)) return [...path].slice([...path].indexOf(id));
+		if (path.has(id)) return invalid("dependency cycle", [...path].slice([...path].indexOf(id)).concat(id));
 		path.add(id);
 		for (const dep of nodes.get(id)!.dependsOn ?? []) {
-			if (!nodes.has(dep)) return [id, dep];
+			if (!nodes.has(dep)) return invalid("missing dependency", [id, dep]);
 			const cycle = visit(dep);
 			if (cycle) return cycle;
 		}
@@ -34,9 +53,15 @@ export function violation(items: Map<string, Version>, nodes = graph(items)): st
 		const parents = [id];
 		let parent = nodes.get(id)!.parent;
 		while (parent) {
-			if (!nodes.has(parent)) return [parents.at(-1)!, parent];
-			if (parents.includes(parent)) return parents.slice(parents.indexOf(parent));
-			if (parents.length === MAX_DEPTH) return parents;
+			if (!nodes.has(parent)) return invalid("missing parent", [parents.at(-1)!, parent]);
+			if (parents.includes(parent)) return invalid("parent cycle", parents.slice(parents.indexOf(parent)).concat(parent));
+			if (parents.length === MAX_DEPTH) {
+				const chain = [...parents, parent];
+				// The last node illustrates the depth, but its own parent edge isn't responsible.
+				if (!parents.every((child, i) => preserved(child, chain[i + 1]))) {
+					return invalid(`parent chain exceeds ${MAX_DEPTH} levels (child to ancestor)`, parents, chain);
+				}
+			}
 			parents.push(parent);
 			parent = nodes.get(parent)!.parent;
 		}
@@ -99,8 +124,12 @@ export function prerequisites(items: Map<string, Version>, writes: Record<string
 	const after = new Map(items);
 	for (const [id, content] of Object.entries(writes)) after.set(id, { content, heads: [] });
 	const nodes = graph(after);
-	const invalid = violation(after, nodes);
-	if (invalid) throw new Error(`Invalid backlog graph: ${invalid.join(" -> ")}`);
+	const invalid = violation(nodes, (id, parent) => {
+		if (!Object.hasOwn(writes, id)) return true;
+		const content = items.get(id)?.content;
+		return !!content && parseItem(id, content).parent === parent;
+	});
+	if (invalid) throw new Error(invalid.message);
 	const required = new Set<string>();
 	const removedTargets = new Set<string>();
 	const moved = new Set<string>();

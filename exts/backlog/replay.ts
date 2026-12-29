@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Alternative, Conflict, HistoryRecord, Projection, Version } from "./history.ts";
 import { isItemId, revisionOf } from "./item.ts";
-import { graphLinks, selected, violation } from "./replay-graph.ts";
+import { graphLinks, selected, replayViolation } from "./replay-graph.ts";
 export { prerequisites } from "./replay-graph.ts";
 
 type Items = Map<string, Version>;
@@ -161,12 +161,12 @@ export function project(records: HistoryRecord[]): Projection {
 			if (rival) return [live[0], rival];
 			items.set(id, { content, heads: live.sort() });
 		}
-		const path = violation(items);
-		if (!path) return items;
-		const witness = path.flatMap(id => items.get(id)?.heads ?? []);
+		const invalid = replayViolation(items, byId);
+		if (!invalid) return items;
+		const witness = invalid.ids.flatMap(id => items.get(id)?.heads ?? []);
 		const ancestors = closure(witness.flatMap(id => parents.get(id)!), parents);
 		const rivals = sorted(witness.filter(id => !ancestors.has(id)));
-		if (rivals.length < 2) throw new Error(`Invalid backlog graph: ${path.join(" -> ")}`);
+		if (rivals.length < 2) throw new Error(invalid.message);
 		return rivals;
 	}
 

@@ -23,7 +23,7 @@ The footer shows `#ID` across reloads, tree navigation and resumes. Association 
 
 Bakery task workers can read all items but only maintain their assigned item and descendants. New children use the worker’s repository and inherit assignment unless added with `assignedTo: ""`. To delegate an unassigned open direct child targeting only that repository, update only `assignedTo` to `"bakery"`. This pins the worker’s committed tip at assignment. Only the worker’s `finish` can complete its item; subagents have read-only backlog access.
 
-Parent links allow five levels, counting roots as level one. Reparenting must fit the entire subtree within that limit.
+Parent links allow five levels, counting roots as level one. Migration preserves deeper legacy paths. New or changed parent links must fit the entire subtree within the limit.
 
 Use `assignedTo` on add/update or as an exact list filter. `""` means unassigned. New children inherit the parent's current assignee unless overridden. Reassignment and reparenting never propagate. Assignment grants no permissions and does not affect status.
 
