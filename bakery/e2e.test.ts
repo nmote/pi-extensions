@@ -127,7 +127,9 @@ try {
 	assert.equal(byId("aaaaaa").session, waiting.sessions[0]);
 	const claims = join(first, ".worktrees/backlog");
 	const slot = realpathSync(join(claims, "aaaaaa"));
-	assert.match(prompt(byId("dddddd")), /Bakery assignment dddddd.*Children: bbbbbb.*FIXTURE_PARENT/s);
+	const initial = prompt(byId("dddddd"));
+	assert.match(initial, /Bakery assignment dddddd.*Offline test\nFIXTURE_PARENT/s);
+	assert.doesNotMatch(initial, /Children:|Read the item/);
 	const decision = await mutateTask(store, "bbbbbb", item => ask(item, "Confirm color?", "question"));
 	const [dispatch] = await run(1);
 	assert.equal(dispatch.outcome, "answered", JSON.stringify(dispatch));
@@ -234,7 +236,7 @@ try {
 		assert.ok(file);
 		assert.equal(SessionManager.open(file).getHeader()?.cwd, cwd);
 	}
-	assert.match(prompt(firstTask), /Bakery assignment kkkkkk.*Children: mmmmmm.*FIXTURE_WAIT/s);
+	assert.match(prompt(firstTask), /Bakery assignment kkkkkk.*Offline test\nFIXTURE_WAIT/s);
 	add("pppppp", "FIXTURE_PAUSE");
 	await store.commit(items, []);
 	const [paused] = await run(1, undefined, "pppppp");
