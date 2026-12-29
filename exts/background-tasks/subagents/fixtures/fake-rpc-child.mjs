@@ -4,7 +4,8 @@ import { join } from "node:path";
 const args = process.argv.slice(2);
 const sessionDir = args[args.indexOf("--session-dir") + 1];
 const sessionFile = args.includes("--session") ? args[args.indexOf("--session") + 1] : join(sessionDir, `fake_${args[args.indexOf("--session-id") + 1]}.jsonl`);
-const sessionId = args.includes("--session") ? JSON.parse(readFileSync(sessionFile, "utf8").split("\n")[0]).id : args[args.indexOf("--session-id") + 1];
+const saved = existsSync(sessionFile) ? readFileSync(sessionFile, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+const sessionId = saved[0]?.id ?? args[args.indexOf("--session-id") + 1];
 const token = process.env.PI_SUBAGENT_TOKEN;
 const protocolVersion = "3";
 let fastBehavior = args.includes("--fake-fast") ? args[args.indexOf("--fake-fast") + 1] : "normal";
@@ -20,11 +21,11 @@ let straySettlement = false;
 let contextTokens = 60_000;
 let contextStatsSequence = [];
 let contextStatsAvailable = true;
-const history = existsSync(sessionFile) ? JSON.parse(readFileSync(sessionFile, "utf8").trim().split("\n")[1]).data : [];
+const history = saved[1]?.data ?? [];
 
 let terminalError;
 function persist() {
-	writeFileSync(sessionFile, `${JSON.stringify({ type: "session", version: 3, id: sessionId, cwd: process.cwd(), timestamp: new Date().toISOString() })}\n${JSON.stringify({ type: "custom", id: "history", parentId: null, timestamp: new Date().toISOString(), customType: "fake-history", data: history })}\n${terminalError ? `${JSON.stringify({ type: "message", id: "provider-error", parentId: "history", timestamp: new Date().toISOString(), message: terminalError })}\n` : ""}`);
+	writeFileSync(sessionFile, `${JSON.stringify({ type: "session", version: 3, id: sessionId, cwd: saved[0]?.cwd ?? process.cwd(), timestamp: new Date().toISOString() })}\n${JSON.stringify({ type: "custom", id: "history", parentId: null, timestamp: new Date().toISOString(), customType: "fake-history", data: history })}\n${terminalError ? `${JSON.stringify({ type: "message", id: "provider-error", parentId: "history", timestamp: new Date().toISOString(), message: terminalError })}\n` : ""}`);
 }
 
 function send(value) {
@@ -71,7 +72,7 @@ function finish(text) {
 function processLine(line) {
 	const command = JSON.parse(line);
 	if (command.type === "get_state") {
-		send({ id: command.id, type: "response", command: "get_state", success: true, data: { model: { provider: "fake", id: "fake-model" } } });
+		send({ id: command.id, type: "response", command: "get_state", success: true, data: { sessionFile, sessionId, model: { provider: "fake", id: "fake-model" } } });
 		return;
 	}
 	if (command.type === "get_session_stats") {

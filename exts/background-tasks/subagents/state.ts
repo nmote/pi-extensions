@@ -115,7 +115,7 @@ const runsSchema = Type.Array(
 		parentCwd: Type.String({ minLength: 1 }),
 		accountedUsage: usage,
 		task: Type.Object({
-			task: Type.String(), cwd: Type.String({ minLength: 1 }), backend,
+			task: Type.String(), cwd: Type.String({ minLength: 1 }), sessionCwd: Type.Optional(Type.String({ minLength: 1 })), backend,
 			model: Type.Optional(Type.String()), thinkingLevel: Type.Optional(thinking),
 			autoApproveMode: Type.Optional(Type.String()), systemPrompt: Type.String(),
 			tools: Type.Optional(Type.Array(Type.String())),

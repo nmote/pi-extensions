@@ -19,6 +19,7 @@ export interface DispatchDefaults {
 export interface ResolvedSubagentTask {
 	task: string;
 	cwd: string;
+	sessionCwd?: string;
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
 	autoApproveMode?: string;

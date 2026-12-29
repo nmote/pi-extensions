@@ -26,6 +26,7 @@ import {
 } from "../../shared/approval-guidance.ts";
 import { childTools } from "../../auto-approve/worker.ts";
 import { workerId } from "../../backlog/task.ts";
+import { writeSession } from "../../worktrees/sessions.ts";
 import { type ResolvedSubagentTask, supervisionPrompt } from "./agents.ts";
 import { type PiInvocation, resolvePiInvocation, RpcProcess } from "./rpc.ts";
 import { needsRecovery } from "./status.ts";
@@ -193,6 +194,15 @@ function outside(parent: string, cwd: string): boolean {
 	return path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path);
 }
 
+// Keep canonical paths for approval, sandboxing and spawn, but never resume a child by slot.
+function pooledSessionCwd(parent: string, physical: string, child: string) {
+	if (!child.includes("/.worktrees/pool/")) return;
+	if (!parent.includes("/.worktrees/backlog/") || outside(physical, child)) {
+		throw new Error("Start a pooled subagent from its /wt #ID session");
+	}
+	return join(parent, relative(physical, child));
+}
+
 function workerTaskAllowed(task: ResolvedSubagentTask): boolean {
 	return process.env.BAKERY_MODE === "task" && task.backend !== "vibe" && !task.model?.startsWith("vibe/") && !task.model?.startsWith("-");
 }
@@ -335,7 +345,7 @@ class SubagentRun {
 	}
 
 	private savedSession(): string | undefined {
-		return SessionManager.findById(this.task.cwd, this.sessionId, this.sessionDir);
+		return SessionManager.findById(this.task.sessionCwd ?? this.task.cwd, this.sessionId, this.sessionDir);
 	}
 
 	private recoveryBlockedReason(): string | undefined {
@@ -435,8 +445,8 @@ class SubagentRun {
 			if (this.isStopped()) return;
 			await verifyCanonicalDirectories([this.parentCwd, this.task.cwd], this.parentCwd);
 			if (this.isStopped()) return;
-			this.rpc = this.createRpc();
-			await this.rpc.start(this.buildArguments());
+			const file = this.task.sessionCwd && writeSession(SessionManager.create(this.task.sessionCwd, this.sessionDir, { id: this.sessionId }));
+			const rpc = await this.startRpc(file);
 			if (!this.isStopped()) await this.handshake();
 			this.preparingTask = true;
 			if (!this.isStopped()) await this.syncFastPreference();
@@ -445,7 +455,7 @@ class SubagentRun {
 			this.setStatus("running");
 			this.setPhase("starting model");
 			this.emitUpdate();
-			await this.prompt(this.rpc, `Task: ${this.task.task}`);
+			await this.prompt(rpc, `Task: ${this.task.task}`);
 		} catch (error) {
 			this.fail(error instanceof Error ? error.message : String(error), error instanceof SubagentFailure ? error.kind : "process");
 		}
@@ -539,6 +549,15 @@ class SubagentRun {
 		return rpc;
 	}
 
+	private async startRpc(file?: string) {
+		const rpc = this.rpc = this.createRpc();
+		const state = await rpc.connect(this.buildArguments(file));
+		if (this.task.sessionCwd && (state?.sessionFile !== file || state?.sessionId !== this.sessionId || this.savedSession() !== file)) {
+			throw new SubagentFailure("Unexpected subagent worktree session", "protocol");
+		}
+		return rpc;
+	}
+
 	private async reopen(): Promise<void> {
 		const sessionFile = this.savedSession();
 		if (!sessionFile) {
@@ -549,10 +568,9 @@ class SubagentRun {
 			await this.cleanupPrompt();
 			return;
 		}
-		this.rpc = this.createRpc();
-		await this.rpc.start(this.buildArguments(sessionFile));
+		const rpc = await this.startRpc(sessionFile);
 		if (!this.isStopped()) await this.handshake();
-		if (this.isStopped()) await this.rpc.stop();
+		if (this.isStopped()) await rpc.stop();
 	}
 
 	private async handshake(): Promise<void> {
@@ -693,6 +711,9 @@ class SubagentRun {
 	}
 
 	private buildArguments(sessionFile?: string): string[] {
+		if (this.task.sessionCwd && (realpathSync(this.task.sessionCwd) !== this.task.cwd || !sessionFile || this.savedSession() !== sessionFile)) {
+			throw new Error("Subagent worktree session changed");
+		}
 		const args = ["--mode", "rpc", "--session-dir", this.sessionDir];
 		if (sessionFile) args.push("--session", sessionFile);
 		else args.push("--session-id", this.sessionId);
@@ -1008,8 +1029,17 @@ export class SubagentManager {
 		this.onStateChange = options.onStateChange;
 	}
 
-	restore(states: PersistedSubagentRun[]): void {
-		for (const state of states) {
+	restore(states: PersistedSubagentRun[], cwd?: string): void {
+		for (let state of states) {
+			if (state.task.sessionCwd || state.task.cwd.includes("/.worktrees/pool/")) {
+				if (!cwd || !state.task.sessionCwd || !cwd.includes("/.worktrees/backlog/") || outside(cwd, state.task.sessionCwd)) continue;
+				try {
+					const parent = realpathSync(cwd);
+					const child = realpathSync(state.task.sessionCwd);
+					if (pooledSessionCwd(cwd, parent, child) !== state.task.sessionCwd) continue;
+					state = { ...state, parentCwd: parent, task: { ...state.task, cwd: child }, snapshot: { ...state.snapshot, cwd: child } };
+				} catch { continue; }
+			}
 			if (workerId() && (!workerTaskAllowed(state.task) || state.snapshot.backend === "vibe" ||
 				state.sessionDir !== join(getAgentDir(), "subagents", state.sessionId))) continue;
 			const run = this.createRun(state.snapshot.id, state.task, state.parentCwd, state);
@@ -1117,6 +1147,7 @@ export class SubagentManager {
 			Promise.all(tasks.map(async (task) => ({ ...task, cwd: await canonicalDirectory(task.cwd, parentCwd) }))),
 		]);
 		this.ensureCanStart(startSignal);
+		for (const task of canonicalTasks) task.sessionCwd = pooledSessionCwd(parentCwd, cwd, task.cwd);
 		await this.approveExternalWorkingDirectories(canonicalTasks, cwd, ctx, startSignal);
 		if (verify) await verifyCanonicalDirectories([cwd, ...canonicalTasks.map((task) => task.cwd)], cwd);
 		return { cwd, tasks: canonicalTasks };

@@ -158,7 +158,7 @@ export class SubagentCoordinator {
 		const branch = this.ctx.sessionManager.getBranch();
 		try {
 			const { runs, outcomes } = restoreSubagentState(branch);
-			this.manager.restore(runs);
+			this.manager.restore(runs, this.ctx.cwd);
 			this.runs = this.manager.persistedState();
 			for (const outcome of outcomes) this.outcomes.set(outcome.taskId, outcome);
 			this.reconcile({ restoring: true });

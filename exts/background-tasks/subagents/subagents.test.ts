@@ -577,18 +577,30 @@ try {
 	process.env.BAKERY_EXTENSIONS = JSON.stringify([fixture]);
 	try {
 		const bakery = makeManager();
-		const ctx = { ...context(), cwd: process.cwd() };
+		const trees = join(await realpath(agentDir), ".worktrees");
+		const cwd = join(trees, "backlog/abc123");
+		await mkdir(dirname(cwd), { recursive: true });
+		for (const slot of ["1", "2"]) await mkdir(join(trees, "pool", slot), { recursive: true });
+		await symlink("../pool/1", cwd);
+		const ctx = { ...context(), cwd };
 		const vibe = { ...task("forbidden"), backend: "vibe" as const };
 		await assert.rejects(bakery.start([vibe], ctx.cwd, ctx), /Pi subagent models only/);
 		await assert.rejects(bakery.start([{ ...task("external"), cwd: ".." }], ctx.cwd, ctx), /outside worker workspace/);
-		const [first] = await bakery.start([task("recall initial")], ctx.cwd, ctx);
+		const [first] = await bakery.start([{ ...task("recall initial"), cwd }], ctx.cwd, ctx);
 		const [state] = bakery.persistedState();
+		assert.equal(JSON.parse((await readFile(first.sessionFile!, "utf8")).split("\n")[0]).cwd, cwd);
 		await bakery.shutdown();
+		const other = join(trees, "backlog/abc456");
+		await rename(cwd, other);
+		await symlink("../pool/2", cwd);
 		const resumed = makeManager();
-		resumed.restore([{ ...state, task: vibe }]);
+		resumed.restore([{ ...state, task: vibe }], cwd);
+		resumed.restore([state], other);
 		assert.equal(resumed.status().length, 0);
-		resumed.restore([{ ...state, task: { ...state.task, autoApproveMode: "yolo", tools: ["tool_search", "request_tool_approval"] } }]);
+		resumed.restore([{ ...state, task: { ...state.task, autoApproveMode: "yolo", tools: ["tool_search", "request_tool_approval"] } }], cwd);
 		const next = await resumed.continue(first.id, "recall resumed", () => "auto", ctx);
+		assert.equal(JSON.parse(next.output!).cwd, await realpath(cwd));
+		assert.equal(next.sessionFile, first.sessionFile);
 		for (const result of [first, next]) {
 			const { args } = JSON.parse(result.output!);
 			assert.ok(["--no-approve", "--no-mcp", "-ne", "-e", fixture, "--tools"].every(flag => args.includes(flag)));
