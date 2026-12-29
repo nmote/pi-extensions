@@ -296,6 +296,8 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	const invocation = resolvePiInvocation();
 	let history: SubagentHistory | undefined;
 	let closing = false;
+	let bakeryWaits: string[] = [];
+	let unsubscribeWaiting: (() => void) | undefined;
 	let parkedWake: ReturnType<typeof setImmediate> | undefined;
 	let activeBashJobs = 0;
 	const usageLifecycle = new UsageLifecycle();
@@ -345,6 +347,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		const publish = worker && ctx.mode === "rpc"
 			? (tasks: CompactTask[]) => pi.events.emit("background-tasks:snapshot", { ctx, tasks }) : undefined;
 		const widget = ctx.mode === "tui" || publish ? new BackgroundTaskWidget(ctx, coordinator, publish) : undefined;
+		if (bakeryWaits.length) widget?.setBakeryWaits(bakeryWaits);
 		const next = { ctx, manager, coordinator, widget };
 		history = next;
 		coordinator.restore();
@@ -394,6 +397,13 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.on("session_start", (_event, ctx) => {
 		usageLifecycle.startSession();
 		closing = false;
+		if (ctx.mode === "tui") {
+			unsubscribeWaiting = pi.events.on("backlog:waiting", (lines) => {
+				if (!Array.isArray(lines) || !lines.every(line => typeof line === "string")) return;
+				bakeryWaits = lines;
+				history?.widget?.setBakeryWaits(lines);
+			});
+		}
 		openHistory(ctx);
 		pi.events.emit("subagents:work-probe", () => history?.coordinator.hasOutstandingWork() ?? false);
 		if (worker || vibeProbeInvocation === null) return;
@@ -426,6 +436,8 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 	pi.on("session_shutdown", async () => {
 		usageLifecycle.shutdown();
 		closing = true;
+		unsubscribeWaiting?.();
+		bakeryWaits = [];
 		probe.abort();
 		await stopHistory();
 	});

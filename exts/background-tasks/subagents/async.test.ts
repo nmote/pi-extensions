@@ -16,6 +16,8 @@ import autonomous from "../../autonomous/index.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../../backlog/association.ts";
 import backlog from "../../backlog/index.ts";
 import { BacklogStore, formatItem } from "../../backlog/store.ts";
+import { mutateTask } from "../../backlog/task.ts";
+import { sendMessage } from "../../backlog/threads.ts";
 import { registerSubagents } from "../index.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-rpc-child.mjs", import.meta.url));
@@ -55,7 +57,7 @@ async function settled(promise: Promise<unknown>, what: string): Promise<void> {
 }
 
 async function inSession(
-	mode: "rpc" | "json",
+	mode: "rpc" | "json" | "tui",
 	respond: (request: Request, number: number) => Reply | Error,
 	run: (session: AgentSession, requests: Request[]) => Promise<void>,
 	extra?: (pi: ExtensionAPI) => void,
@@ -112,7 +114,7 @@ async function inSession(
 		sessionManager: SessionManager.inMemory(root), noTools: "builtin",
 	});
 	try {
-		if (select) initTheme("dark");
+		if (select || mode === "tui") initTheme("dark");
 		await session.bindExtensions({
 			mode, onError: (error) => errors.push(error),
 			uiContext: select && { ...session.extensionRunner.getUIContext(), select },
@@ -158,6 +160,38 @@ try {
 	const objective = (status: "open" | "done") => store.commit(new Map([["abc123", formatItem({
 		id: "abc123", title: "Test", status, repos: [root], created: "today", updated: "today", body: "",
 	})]]), []);
+	await objective("open");
+	const writer = new BacklogStore(root);
+	await mutateTask(writer, "abc123", item => { item.assignedTo = "bakery"; });
+	let waits: string[] = [];
+	const reply = (index: number, text: string) => mutateTask(writer, "abc123", (item, snapshot) => {
+		const thread = item.bakery!.threads![index]!;
+		sendMessage(snapshot, item.id, thread.participants![1], text, thread.id);
+		return thread.id;
+	});
+	let busyThread = "";
+	await inSession("tui", (_, number) => number === 1 ? [call("steer", "backlog", {
+		operations: ["First?", "Second?"].map(text => ({ action: "message", id: "abc123", text, needsReply: true })),
+	})] : text("Received"), async (session, requests) => {
+		await session.prompt("Ask Bakery");
+		assert.equal(requests.length, 2);
+		assert.ok(sees(requests[1]!, `Bakery reply · abc123 · threadId: ${busyThread}`));
+		assert.ok(sees(requests[1]!, "Busy reply"));
+		const idleThread = await reply(1, "Idle reply");
+		await until(() => requests.length === 3 && !session.isStreaming, "idle Bakery wake");
+		assert.ok(sees(requests[2]!, `Bakery reply · abc123 · threadId: ${idleThread}`));
+		assert.ok(sees(requests[2]!, "Idle reply"));
+		assert.deepEqual(waits, []);
+	}, pi => {
+		backlog(pi);
+		pi.events.on("backlog:waiting", rows => { waits = rows as string[]; });
+		pi.on("tool_result", async event => {
+			if (event.toolCallId !== "steer" || event.isError) return;
+			busyThread = await reply(0, "Busy reply");
+			await until(() => waits.length === 1, "queued Bakery reply");
+		});
+	});
+	console.log("  ok  Bakery replies steer a busy session and wake an idle one");
 	await objective("open");
 	await inSession("rpc", () => text("Unexpected turn"), async (session) => {
 		const notifications: string[] = [];

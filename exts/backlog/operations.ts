@@ -54,7 +54,16 @@ export interface BacklogOperation {
 	blocked?: unknown;
 }
 
+export interface ReplyRequest {
+	id: string;
+	title: string;
+	threadId: string;
+	messageId: string;
+	previousReply?: string;
+}
+
 export interface OperationContext {
+	onRequest?: (request: ReplyRequest) => void;
 	cwd: string;
 	sessionId?: string;
 	interactive?: boolean;
@@ -476,6 +485,7 @@ export async function runBacklogOperations(
 ): Promise<string[]> {
 	assert(operations.length > 0 && operations.length <= MAX_BATCH_SIZE, `operations must contain 1-${MAX_BATCH_SIZE} items`);
 	for (const operation of operations) validateOperation(operation);
+	const requests: ReplyRequest[] = [];
 	const resolved = operations.map((operation) => resolveRepos(operation, context));
 	const current = currentRepo(context);
 	const mutating = operations.some((operation) => operation.action !== "list" && operation.action !== "read");
@@ -587,6 +597,10 @@ export async function runBacklogOperations(
 					guard?.(item);
 					const thread = sendMessage(snapshot, `session:${context.sessionId}`, item.id, operation.text as string,
 						operation.threadId as string | undefined, operation.needsReply as boolean | undefined);
+					if (operation.needsReply) requests.push({
+						id: item.id, title: item.title, threadId: thread.id, messageId: thread.messages.at(-1)!.id!,
+						previousReply: [...thread.messages].reverse().find(m => m.author === item.id)?.id,
+					});
 					lines.push(`messaged ${item.id} threadId: ${thread.id} (revision ${save({ ...item, updated: now })})`);
 					break;
 				}
@@ -740,5 +754,7 @@ export async function runBacklogOperations(
 		return lines;
 	};
 
-	return mutating ? store.withLock(run) : run(store);
+	const lines = await (mutating ? store.withLock(run) : run(store));
+	for (const request of requests) context.onRequest?.(request);
+	return lines;
 }

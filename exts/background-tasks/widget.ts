@@ -126,14 +126,14 @@ function taskDetails(task: BackgroundTask, width: number, theme: Theme, now: num
 
 export function renderWidget(
 	tasks: CompactTask[], width: number, height: number, theme: CompactTheme,
-	{ available = height, jobsHint = true }: { available?: number; jobsHint?: boolean } = {},
+	{ available = height, jobsHint = true, bakeryWaits = [] }: { available?: number; jobsHint?: boolean; bakeryWaits?: string[] } = {},
 ): string[] {
-	if (width < 1 || height < 1 || available < 1 || !tasks.length) return [];
+	if (width < 1 || height < 1 || available < 1 || (!tasks.length && !bakeryWaits.length)) return [];
 	const budget = Math.min(available, Math.max(1, Math.min(8, Math.floor(height * 0.3))));
 	const header = budget >= 3 ? [theme.fg("dim", "─ Background tasks ".padEnd(width, "─").slice(0, width))] : [];
 	const maxRows = budget - header.length;
 	const needsUser = (task: CompactTask) => "run" in task && waiting(task.run);
-	const ordered = tasks.slice().sort((a, b) => Number(needsUser(b)) - Number(needsUser(a)));
+	const ordered = [...tasks.slice().sort((a, b) => Number(needsUser(b)) - Number(needsUser(a))), ...bakeryWaits];
 	const hint = (hidden: number) => {
 		if (!jobsHint) return theme.fg("dim", truncateToWidth(`${hidden} hidden`, width, "…"));
 		const full = `${hidden} hidden · /jobs`;
@@ -141,10 +141,12 @@ export function renderWidget(
 		return theme.fg("dim", truncateToWidth(visibleWidth(full) <= width ? full : short, width, "…"));
 	};
 	const now = Date.now();
-	const renderTask = (task: CompactTask, summary: boolean) => "run" in task
-		? compact(task.run, width, theme, now, summary)
-		: compactJob(task.job, task.recent, width, theme, now, summary);
-	const totalRows = ordered.reduce((sum, task) => sum + ("run" in task && task.run.cwd ? 3 : 2), 0);
+	const renderTask = (task: CompactTask | string, summary: boolean) => {
+		if (typeof task === "string") return [theme.fg("accent", truncateToWidth(plain(task), width, "…"))];
+		return "run" in task ? compact(task.run, width, theme, now, summary)
+			: compactJob(task.job, task.recent, width, theme, now, summary);
+	};
+	const totalRows = tasks.reduce((sum, task) => sum + ("run" in task && task.run.cwd ? 3 : 2), bakeryWaits.length);
 	if (totalRows <= maxRows) return [...header, ...ordered.flatMap((task) => renderTask(task, false))];
 	const visible = ordered.length <= maxRows ? ordered.length : maxRows - 1;
 	const lines = ordered.slice(0, visible).flatMap((task) => renderTask(task, true));
@@ -155,6 +157,7 @@ export function renderWidget(
 export class BackgroundTaskWidget {
 	private readonly cwd: string;
 	private tasks: BackgroundTask[] = [];
+	private bakeryWaits: string[] = [];
 	private disposed = false;
 	private pending = false;
 	private requestWidgetRender?: () => void;
@@ -173,6 +176,12 @@ export class BackgroundTaskWidget {
 		}
 	}
 
+	setBakeryWaits(lines: string[]): void {
+		if (this.disposed || this.ctx.mode !== "tui") return;
+		this.bakeryWaits = lines;
+		this.update();
+	}
+
 	update(): void {
 		if ((!this.publish && this.ctx.mode !== "tui") || this.disposed || this.pending) return;
 		this.pending = true;
@@ -184,13 +193,13 @@ export class BackgroundTaskWidget {
 			for (const job of jobs) this.tasks.push({ job, output: latestOutput(job) });
 			const startedAt = (task: BackgroundTask) => ("run" in task ? task.run : task.job).startedAt;
 			this.tasks.sort((a, b) => startedAt(a) - startedAt(b));
+			if (this.tasks.length) this.startTimer();
+			else this.stopTimer();
 			if (this.publish) {
 				this.publish(compactTasks(this.tasks, this.cwd, 512));
-				if (!this.tasks.length) this.hide();
-				else this.startTimer();
 				return;
 			}
-			if (this.tasks.length === 0) {
+			if (!this.tasks.length && !this.bakeryWaits.length) {
 				this.hide();
 			} else if (!this.requestWidgetRender) {
 				this.ctx.ui.setWidget(WIDGET_KEY, (tui) => {
@@ -203,7 +212,7 @@ export class BackgroundTaskWidget {
 							const height = tui.terminal.rows;
 							if (!cache || cache.width !== width || cache.height !== height) {
 								cache = { width, height, lines: renderWidget(
-									compactTasks(this.tasks, this.cwd), width, height, this.ctx.ui.theme,
+									compactTasks(this.tasks, this.cwd), width, height, this.ctx.ui.theme, { bakeryWaits: this.bakeryWaits },
 								) };
 							}
 							return cache.lines;
@@ -211,7 +220,6 @@ export class BackgroundTaskWidget {
 						invalidate,
 					};
 				}, { placement: "aboveEditor" });
-				this.startTimer();
 			} else {
 				this.requestWidgetRender();
 			}
@@ -233,9 +241,12 @@ export class BackgroundTaskWidget {
 		this.inspector?.refresh();
 	}
 
-	private hide(): void {
+	private stopTimer(): void {
 		clearInterval(this.timer);
 		this.timer = undefined;
+	}
+
+	private hide(): void {
 		if (this.requestWidgetRender) {
 			this.requestWidgetRender = undefined;
 			this.ctx.ui.setWidget(WIDGET_KEY, undefined);
@@ -245,10 +256,12 @@ export class BackgroundTaskWidget {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.stopTimer();
 		this.hide();
 		this.inspector?.close();
 		if (this.tasks.length) this.publish?.([]);
 		this.tasks = [];
+		this.bakeryWaits = [];
 	}
 
 	async inspect(): Promise<void> {
@@ -270,11 +283,15 @@ export class BackgroundTaskWidget {
 						if (!cache || cache.width !== width) {
 							const runs = this.tasks.flatMap((task) => "run" in task ? [task.run] : []);
 							const bash = this.tasks.length - runs.length;
-							const progress = [progressText(runs), bash ? `${bash} bash` : ""].filter(Boolean).join(" · ");
+							const bakery = this.bakeryWaits.length;
+							const progress = [progressText(runs), bash ? `${bash} bash` : "", bakery ? `${bakery} Bakery` : ""].filter(Boolean).join(" · ");
 							const now = Date.now();
 							cache = {
 								width, title: progress ? `Background tasks · ${progress}` : "No active background tasks",
-								rows: this.tasks.flatMap((task, index) => [...(index ? [""] : []), ...taskDetails(task, width, theme, now)]),
+								rows: [
+									...this.bakeryWaits.flatMap(wait => wrapped(wait, width).map(line => theme.fg("accent", line))),
+									...this.tasks.flatMap((task, index) => [...(index || bakery ? [""] : []), ...taskDetails(task, width, theme, now)]),
+								],
 							};
 						}
 						const { rows, title } = cache;

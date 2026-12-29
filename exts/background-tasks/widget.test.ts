@@ -149,6 +149,36 @@ await test("worker snapshots sample live activity without sending transcripts or
 	assert.equal(h.counts().installs, 0);
 });
 
+await test("Bakery waits share the row budget and remain inspectable until cleared", async () => {
+	const h = harness();
+	const first = "Bakery · abc123 · Waiting for reply · Review tests";
+	const second = "Bakery · def456 · Waiting for reply · Build";
+	try {
+		h.widget.setBakeryWaits([first, second]);
+		await Promise.resolve();
+		assert.deepEqual(h.render(80).slice(1), [first, second]);
+		h.terminal.rows = 10;
+		h.setRuns(snapshot({ phase: "waiting for user input" }));
+		h.widget.update();
+		await Promise.resolve();
+		const rows = h.render(30);
+		assert.match(stripTerminalSequences(rows[1]!), /^! abc123/);
+		assert.equal(rows[2], "2 hidden · /jobs");
+		const inspected = h.widget.inspect();
+		assert.deepEqual(h.inspectRows(80).slice(1, 3), [first, second]);
+		h.setRuns();
+		h.widget.setBakeryWaits([second]);
+		await Promise.resolve();
+		assert.equal(h.inspectRows(80)[1], second);
+		h.key("cancel");
+		await inspected;
+		assert.equal(visibleWidth(h.render(30)[1]!), 30);
+		h.widget.setBakeryWaits([]);
+		await Promise.resolve();
+		assert.deepEqual(h.render(80), []);
+	} finally { h.widget.dispose(); }
+});
+
 await test("widget condenses whole runs before hiding them and prioritizes approvals", async () => {
 	const h = harness();
 	try {

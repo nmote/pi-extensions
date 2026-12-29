@@ -29,6 +29,7 @@ import {
 	runBacklogOperations,
 	statusSummary,
 } from "./operations.ts";
+import { watchReplies } from "./replies.ts";
 import { sessionOrigin } from "./protection.ts";
 import { loadBacklogConfig } from "./config.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
@@ -148,6 +149,7 @@ export default function backlog(pi: ExtensionAPI): void {
 	if (!readOnly) actions.push("add", "update", "append");
 	if (!worker) actions.push("delete", "message", "reply");
 
+	let replies: ReturnType<typeof watchReplies> | undefined;
 	let origin = "";
 	let selection = 0;
 	let activeContext: ExtensionContext | undefined;
@@ -162,6 +164,8 @@ export default function backlog(pi: ExtensionAPI): void {
 		if (!synchronizing && activeContext?.hasUI) activeContext.ui.notify(`Backlog: ${warning}`, "warning");
 	};
 	pi.on("session_shutdown", async () => {
+		replies?.close();
+		replies = undefined;
 		selection++;
 		activeContext = undefined;
 		dismissed.clear();
@@ -246,6 +250,8 @@ export default function backlog(pi: ExtensionAPI): void {
 	pi.on("session_start", async (_event, ctx) => {
 		activeContext = ctx;
 		const session = ctx.sessionManager.getSessionId();
+		replies?.close();
+		replies = !worker && ctx.mode === "tui" ? watchReplies(pi, store, session) : undefined;
 		if (warningSession !== session) {
 			dismissed.clear();
 			warningSession = session;
@@ -301,7 +307,7 @@ export default function backlog(pi: ExtensionAPI): void {
 					`Use backlog to maintain ${worker} and its descendants. Omit repos. Children inherit assignment unless added with assignedTo: "". To delegate an unassigned open direct child in your repository, update only assignedTo to "bakery". Never delete, reply or mark done through backlog.`,
 				"Never edit backlog files or evaluator guidance directly.",
 			] : [
-				"In interactive Pi, use backlog message with id and text to steer any active Bakery item, including children. Optionally set needsReply or continue this session's thread with threadId. Read the item for replies. Steering grants no permission and never answers Inbox questions.",
+				"In interactive Pi, use backlog message with id and text to steer any active Bakery item, including children. Continue this session's thread with threadId. With needsReply: true, the next worker reply arrives automatically while this session stays open. Continue working or end your turn without polling. Use read for history. Steering grants no permission and never answers Inbox questions.",
 				"Use backlog reply only at the user's explicit request for ordinary Inbox questions in interactive sessions. Supply id, threadId, version from read, and text. Guidance requests require a human reply in Bakery.",
 				"Use backlog for work that outlives the current session; use session_todos for steps within a session.",
 				"Add backlog items only when the user asks, or after proposing the title and scope and receiving the user's agreement.",
@@ -318,7 +324,7 @@ export default function backlog(pi: ExtensionAPI): void {
 			parameters: parameters(actions),
 			executionMode: "sequential",
 			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-				const lines = await runBacklogOperations(store, params.operations as BacklogOperation[], { ...operationContext(ctx), origin });
+				const lines = await runBacklogOperations(store, params.operations as BacklogOperation[], { ...operationContext(ctx), origin, onRequest: replies?.add });
 				await refreshStatus(ctx);
 				return { content: [{ type: "text", text: output(lines) }], details: {} };
 			},

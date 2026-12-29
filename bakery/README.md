@@ -34,7 +34,7 @@ Commit prerequisites before delegating. Same-repository children start from the 
 
 ## Steering and decisions
 
-In interactive Pi, use `backlog` with `{action: "message", id: "abcdef", text: "Checkpoint the tested portion", needsReply: true}`. Target any active Bakery item, including a running child when its supervisor has no slot. Append with `threadId`. Read replies in Tasks or `backlog read`; they do not interrupt Pi.
+In interactive Pi, use `backlog` with `{action: "message", id: "abcdef", text: "Checkpoint the tested portion", needsReply: true}`. Target any active Bakery item, including a running child when its supervisor has no slot. Append with `threadId`. With `needsReply: true`, the next worker reply wakes the sending session or queues during a turn. Closing, switching or reloading clears notification waits. Read history in Tasks or `backlog read`.
 
 Workers use `message(to, text, thread?, needsReply=false)` with a direct Bakery parent or child, or reply to `session:…` in its thread without requesting a reply. Either participant can send consecutive messages. A response satisfies all prior requests from the other side in that thread. Both items show the history. Dropping or unassigning a worker closes its threads and notifies counterparts.
 
