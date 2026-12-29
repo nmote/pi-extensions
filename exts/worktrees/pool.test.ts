@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { visiblePids } from "../../bakery/fixtures/proc.ts";
+import { injectBlocked } from "../../bakery/fixtures/blocked.ts";
 import { repoLabel } from "../backlog/repo.ts";
 import { BacklogStore, formatItem } from "../backlog/store.ts";
 import { provision, releaseLocked, removeLocked, repository } from "./git.ts";
@@ -24,7 +25,7 @@ try {
 	git("-C", root, "add", ".");
 	git("-C", root, "commit", "-m", "base");
 	const item = (id: string, status: "done" | "open" = "open") => formatItem({ id, title: id, status, repos: [repoLabel(root, root)], body: "", created: "0", updated: "0" });
-	await store.commit(new Map(["abc111", "abc222", "abc333", "abc444"].map(id => [id, item(id)])), []);
+	await store.commit(new Map(["abc111", "abc222", "abc333", "abc444", "abc555"].map(id => [id, item(id)])), []);
 	const repo = await repository(root);
 	const a = await provision(repo, "#abc111", undefined, { activate: true });
 	assert.equal(readlinkSync(a.cwd), "../pool/1");
@@ -55,6 +56,11 @@ try {
 	writeFileSync(join(root, "change"), "next");
 	git("-C", root, "add", "change");
 	git("-C", root, "commit", "-m", "next");
+	const blocked = new Map([["abc111", "synthetic conflict"]]);
+	const restore = injectBlocked(blocked);
+	const held = await provision(repo, "#abc555").finally(restore);
+	assert.notEqual(held.physical, a.physical, "an unrelated claim does not reuse conflicted work");
+	assert.ok(existsSync(a.cwd), "the conflicted claim is retained");
 	const tasks = await Promise.all([provision(repo, "#abc222"), provision(repo, "#abc333")]);
 	assert.notEqual(tasks[0].physical, tasks[1].physical);
 	const warm = tasks.find(t => t.physical === a.physical)!;

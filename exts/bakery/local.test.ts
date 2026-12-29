@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { workspace } from "../../bakery/workspace.ts";
+import { injectBlocked } from "../../bakery/fixtures/blocked.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../backlog/store.ts";
 import { descriptionKey, mutateTask } from "../backlog/task.ts";
 import { deliver as publish } from "./delivery.ts";
@@ -74,6 +75,14 @@ try {
 		return (validation: string) => tool.execute("call", { ...evidence, validation }, AbortSignal.timeout(15_000), undefined, ctx);
 	}
 	const competitor = await worker("cccccc", repo);
+	const blocked = new Map([["cccccc", "synthetic conflict"]]);
+	const restore = injectBlocked(blocked);
+	try {
+		const before = git(repo, "rev-parse", "main");
+		await assert.rejects(competitor("tested"), /synthetic conflict/);
+		assert.equal(git(repo, "rev-parse", "main"), before, "conflicted delivery does not touch Git");
+		assert.equal((await store.load()).items.get("cccccc")!.item.bakery?.deliveries, undefined);
+	} finally { restore(); }
 	await assert.rejects(deliver(), /Confirm which rebased child/);
 	const intent = await deliver(undefined, [childCommit]);
 	assert.ok(intent && "prepare" in intent);

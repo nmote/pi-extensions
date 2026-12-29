@@ -7,12 +7,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createBashOperations } from "../exts/background-tasks/bash/sandbox.ts";
 import { BacklogStore } from "../exts/backlog/store.ts";
+import { injectBlocked } from "./fixtures/blocked.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 
 const backlog = (cwd: string) => new BacklogStore(join(cwd, "backlog"));
 
 const warnings: string[] = [];
-function run(cwd: string, session: string, onStart?: (worker: Worker) => void) {
+function run(cwd: string, session: string, onStart?: (worker: Worker) => void, observe?: (event: Record<string, any>) => void) {
 	const worker: Worker = launch({
 		store: backlog(cwd), id: session === "dialog" ? "bbbbbb" : "abcdef", repo: cwd, cwd, session, prompt: "/pause",
 		delivery: "branch", target: "main", physical: cwd, managed: { token: "fixture" },
@@ -20,6 +21,7 @@ function run(cwd: string, session: string, onStart?: (worker: Worker) => void) {
 			if (event.type === "pause_compaction_failed") warnings.push(event.error);
 			if (session === "startup" && event.method === "notify") void worker.pause(true);
 			if (event.type === "agent_start") onStart?.(worker);
+			observe?.(event);
 		},
 	}, { cli: join(import.meta.dirname, "worker-fixture.ts"), timeoutMs: session === "bash-crash" ? 12_000 : 1_000 });
 	return worker.done;
@@ -74,6 +76,62 @@ if (process.argv[2] === "bash-crash") {
 		assert.equal(await run(dir, "cancel", worker => void worker.interrupt()), "interrupted");
 		assert.match(await log(), /clear_queue\nabort\n$/);
 		assert.equal((await log()).match(/settling\nget_session_stats\ncompact\n/g)?.length, 2);
+		{
+			const before = await log();
+			const restore = injectBlocked(new Map([["bbbbbb", "synthetic conflict"]]));
+			try { await assert.rejects(run(dir, "dialog"), /synthetic conflict/); }
+			finally { restore(); }
+			assert.equal(await log(), before, "conflicted startup does not spawn Pi");
+		}
+		{
+			const before = await log();
+			let restore: (() => void) | undefined;
+			try {
+				await assert.rejects(run(dir, "dialog", undefined, event => {
+					if (event.method === "notify" && event.message === 'bakery:{"type":"ready"}') {
+						restore ??= injectBlocked(new Map([["bbbbbb", "synthetic conflict"]]));
+					}
+				}), /synthetic conflict/);
+			} finally { restore?.(); }
+			assert.doesNotMatch((await log()).slice(before.length), /\/autonomous|Bakery #/);
+		}
+		{
+			const before = await log();
+			let restore: (() => void) | undefined;
+			try {
+				await assert.rejects(run(dir, "dialog", undefined, event => {
+					if (event.method === "setStatus" && event.statusKey === "autonomous" && event.statusText) {
+						restore ??= injectBlocked(new Map([["bbbbbb", "synthetic conflict"]]));
+					}
+				}), /synthetic conflict/);
+			} finally { restore?.(); }
+			const commands = (await log()).slice(before.length);
+			assert.match(commands, /\/autonomous/);
+			assert.doesNotMatch(commands, /Bakery #bbbbbb/);
+		}
+		{
+			let restore: (() => void) | undefined;
+			let running: Worker | undefined;
+			let steering: Promise<void> | undefined;
+			let started!: () => void;
+			const agentStarted = new Promise<void>(resolve => { started = resolve; });
+			const done = run(dir, "hold", worker => {
+				running = worker;
+				restore = injectBlocked(new Map([["abcdef", "synthetic conflict"]]));
+				steering = worker.steer("blocked update");
+				started();
+			});
+			const outcome = done.catch(error => error);
+			try {
+				await agentStarted;
+				await assert.rejects(steering!, /synthetic conflict/);
+				assert.doesNotMatch(await log(), /blocked update/);
+			} finally {
+				restore?.();
+				await running?.interrupt();
+			}
+			assert.equal(await outcome, "interrupted");
+		}
 		await assert.rejects(run(dir, "settle"), /without a Bakery result/);
 		await assert.rejects(run(dir, "exit"), /exited unexpectedly/);
 		await assert.rejects(run(dir, "unresponsive"), /Timed out.*get_state/);

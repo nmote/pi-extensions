@@ -6,7 +6,7 @@ import { renderWidget } from "../exts/background-tasks/widget.ts";
 import { loadGuidance, saveGuidance } from "../exts/backlog/guidance.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
-import type { Activity, App, Run } from "./model.ts";
+import { type Activity, type App, type Run, warningBanner } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
 import { failedRun, inbox, plain, type Row, tasks, workers } from "./views.ts";
 
@@ -73,6 +73,7 @@ export class Dashboard implements Component, Focusable {
 	private policyPrompt?: { repo: string; choice?: Delivery };
 	private policyVisible = false;
 	private deferred = new Set<string>();
+	private dismissedWarning = "";
 	private confirm?: { action: "Quit" } | { action: WorkerAction | "Pause" | "Resume"; row: Row };
 	private busy = false;
 	private message = "";
@@ -179,6 +180,11 @@ export class Dashboard implements Component, Focusable {
 		this.message = "";
 		this.busy = true;
 		try {
+			const notice = warningBanner(this.app.view());
+			if (!this.draft && !this.confirm && !this.policyPrompt && notice && this.dismissedWarning !== notice.key && matchesKey(data, "d")) {
+				this.dismissedWarning = notice.key;
+				return;
+			}
 			if (this.confirm) {
 				const prompt = this.confirm;
 				if (matchesKey(data, "y")) {
@@ -267,9 +273,12 @@ export class Dashboard implements Component, Focusable {
 		this.policyVisible = false;
 		const view = this.app.view();
 		const remaining = view.active.length + view.survivors.size;
-		const banner = view.globalPaused ? [warning(remaining
+		const notice = warningBanner(view);
+		const notifications = notice && this.dismissedWarning !== notice.key
+			? notice.text.split("\n").flatMap(line => wrapTextWithAnsi(warning(plain(line)), width)) : [];
+		const banner = [...notifications, ...(view.globalPaused ? [warning(remaining
 			? `Pausing · ${remaining} worker${remaining === 1 ? "" : "s"} remaining`
-			: "Paused · safe to quit")] : [];
+			: "Paused · safe to quit")] : [])];
 		const height = this.tui.terminal.rows - banner.length;
 		const frame = (body: string[]) => [...banner, ...body].map(line => truncateToWidth(line, width));
 		if (width < 12 || height < 5) return frame([this.confirm ? `${this.confirm.action}? y/n` : "Resize terminal"]);
@@ -330,6 +339,7 @@ export class Dashboard implements Component, Focusable {
 				: tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
 			hints = `Tab views  P ${view.globalPaused ? "resume" : "pause"} all  q quit  j/k move  ${actions}  ^U/D details`;
 		}
+		if (notice && this.dismissedWarning !== notice.key && !draft) hints = `d dismiss · ${hints}`;
 		const prompt = this.confirm;
 		if (prompt) {
 			if (prompt.action === "Quit" && remaining) {
@@ -350,8 +360,8 @@ export class Dashboard implements Component, Focusable {
 		const max = Math.max(0, wrapped.length - this.page);
 		const from = this.offset = history ? this.workerOffset(history, detail, chunks, max) : Math.min(this.offset, max);
 		const range = max ? ` ${from + 1}–${from + this.page}/${wrapped.length} ` : "";
-		const notice = discarded ? ` ${discarded} older ${discarded === 1 ? "entry" : "entries"} discarded ` : "";
-		lines.push(muted((range + notice).padEnd(width, "─")),
+		const discardedNotice = discarded ? ` ${discarded} older ${discarded === 1 ? "entry" : "entries"} discarded ` : "";
+		lines.push(muted((range + discardedNotice).padEnd(width, "─")),
 			...wrapped.slice(from, from + this.page));
 		while (lines.length + footer.length < height) lines.push("");
 		return frame([...lines, ...footer].slice(-height));

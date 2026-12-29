@@ -1,14 +1,16 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readCosts } from "../exts/backlog/costs.ts";
+import type { SyncReport } from "../exts/backlog/history.ts";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
-import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
+import { assertAvailable, type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
+import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
 import { pending } from "../exts/backlog/threads.ts";
 import { expandHome } from "../exts/backlog/repo.ts";
 import { publishActivity } from "../exts/shared/bakery-groups.ts";
 import { workerLimits } from "./policy.ts";
-import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View } from "./model.ts";
+import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View, warningBanner } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
 import { assignment, dependencyWarning, hasAssignment } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
@@ -97,7 +99,7 @@ export class Bakery implements App {
 	private readonly survivors = new Map<string, string>();
 	private readonly held = new Map<string, () => Promise<void>>();
 	private readonly state: View = {
-		globalPaused: false, survivors: this.survivors, costs: new Map(),
+		globalPaused: false, survivors: this.survivors, costs: new Map(), warnings: [], conflicts: [],
 		snapshot: { items: new Map(), errors: new Map() }, inbox: [], active: [], recent: [], errors: new Map(), blockers: new Map(), missingPolicies: new Set(), stopping: false,
 	};
 	private readonly jobs = new Map<string, Job>();
@@ -158,8 +160,17 @@ export class Bakery implements App {
 
 	private async initialize() {
 		const limits = workerLimits();
+		this.reconciled(await this.store.sync());
 		const release = await acquireScheduler(this.store);
 		this.loop = this.watch(limits).finally(release);
+	}
+
+	private reconciled(report: SyncReport) {
+		this.state.warnings = [...report.warnings];
+		this.state.conflicts = [...report.conflicts];
+		const banner = warningBanner(this.state);
+		if (banner) console.error(banner.text);
+		this.notify();
 	}
 
 	private reservations() { return [...this.jobs.keys(), ...this.survivors.keys()]; }
@@ -173,17 +184,19 @@ export class Bakery implements App {
 					if (this.state.errors.has(id)) continue;
 					try {
 						await assertTaskStopped(this.store, id);
+						await assertStoreAvailable(this.store, id);
 						await this.releaseWorkspace(id);
 						this.survivors.delete(id);
 					} catch (error) { this.state.errors.set(id, String(error)); }
 				}
 				const [snapshot, costs] = await Promise.all([
-					this.store.withLock(() => this.store.load()),
-					readCosts(this.store.dir).catch(() => this.state.costs),
+					this.store.load(),
+					readCosts(this.store).catch(() => this.state.costs),
 				]);
 				if (this.state.stopping || this.wake.signal.aborted) continue;
 				const { candidates, ...status } = schedule(snapshot, this.state.errors, this.reservations());
 				Object.assign(this.state, { snapshot, costs, ...status });
+				this.state.conflicts = snapshot.conflicts ?? [];
 				for (const job of this.jobs.values()) {
 					try { job.monitor?.(snapshot); }
 					catch (error) { this.interrupt(job.run.id, new Error(String(error))); }
@@ -237,12 +250,14 @@ export class Bakery implements App {
 			const delivery = deliveryMode(original, stored.item);
 			const eligible = (snapshot: StoreSnapshot) => {
 				signal.throwIfAborted();
+				assertAvailable(snapshot, id);
 				const others = this.reservations().filter(key => key !== id);
 				return !job.pausing && sameRepo(snapshot, original, id) && schedule(snapshot, this.state.errors, others).candidates
 					.some(next => next.id === id && next.recovery === run.recovery);
 			};
 			if (delivery === "pr") return;
 			await assertTaskStopped(this.store, id);
+			await assertStoreAvailable(this.store, id, signal);
 			const ws = await workspace(this.store, stored.item, signal);
 			if (ws.release) this.held.set(id, ws.release);
 			let resume: string | undefined;
@@ -277,6 +292,7 @@ export class Bakery implements App {
 			});
 			if (!start || job.pausing) return;
 			signal.throwIfAborted();
+			await assertStoreAvailable(this.store, id, signal);
 			startSession(this.state.recent, run, ws.session);
 			let sent = start.updates;
 			const worker = job.worker = this.startWorker({ ...ws, store: this.store, id, delivery, prompt: start.prompt, onEvent: event => {
@@ -294,6 +310,7 @@ export class Bakery implements App {
 			const failed = (error: unknown) => { if (this.jobs.get(id) === job) this.interrupt(id, new Error(String(error))); };
 			job.monitor = snapshot => {
 				if (signal.aborted) return;
+				assertAvailable(snapshot, id);
 				const current = snapshot.items.get(id);
 				if (!current || !assigned(current.item) || current.item.repos.length !== 1 || current.item.repos[0] !== stored.item.repos[0]) {
 					if (current?.item.status === "done" && current.item.bakery?.deliveries?.length !== stored.item.bakery?.deliveries?.length) return;
@@ -319,6 +336,7 @@ export class Bakery implements App {
 			run.outcome = await worker.done;
 			delete job.monitor;
 			if (run.outcome === "finished") {
+				await assertStoreAvailable(this.store, id);
 				await this.releaseWorkspace(id);
 				if (delivery !== "findings" || ws.physical !== ws.cwd) {
 					await cleanup(this.store, stored.item, ws, delivery).catch(error => this.notice(`Cleanup: ${error}`));

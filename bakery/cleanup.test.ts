@@ -9,6 +9,7 @@ import { checkout, pin } from "../exts/bakery/local.ts";
 import { markActive, provision, repository } from "../exts/worktrees/git.ts";
 import { cleanup } from "./cleanup.ts";
 import "./fixtures/proc.ts";
+import { injectBlocked } from "./fixtures/blocked.ts";
 import { workspace } from "./workspace.ts";
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "bakery-cleanup-")));
@@ -182,6 +183,17 @@ try {
 	changed.git("commit", "--allow-empty", "-m", "follow-up");
 	assert.match(await stale(), /skipped: Worktree changed/);
 	assert.equal(changed.git("log", "-1", "--format=%s"), "follow-up");
+
+	const guarded = await task("wwwwww");
+	const guardedAttempt = await guarded.deliver();
+	const blocked = new Map([[guarded.ws.managed.name.slice(1), "synthetic conflict"]]);
+	const restore = injectBlocked(blocked);
+	try {
+		await assert.rejects(guardedAttempt(), /synthetic conflict/);
+		assert.ok(existsSync(guarded.ws.cwd), "conflicted cleanup keeps the worktree claim");
+	} finally { restore(); }
+	assert.match(await guardedAttempt(), /^released worktree/);
+	assert.ok(!existsSync(guarded.ws.cwd));
 
 	root("remote", "add", "pi", repo);
 	root("update-ref", "refs/remotes/pi/stable", "main~1");

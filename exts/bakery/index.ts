@@ -8,8 +8,9 @@ import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
 import type { CompactTask } from "../background-tasks/widget.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../backlog/association.ts";
 import { expandHome } from "../backlog/repo.ts";
-import { backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
+import { assertAvailable, backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
 import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
+import { assertStoreAvailable } from "./availability.ts";
 import { ask, preview, respond, suspend, takeUpdates } from "../backlog/threads.ts";
 import { runPaused, schedulerActivity } from "../shared/bakery-groups.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
@@ -55,6 +56,7 @@ export default function bakery(pi: ExtensionAPI) {
 
 	const check = (snapshot: StoreSnapshot, signal?: AbortSignal, allowPaused = false) => {
 		signal?.throwIfAborted();
+		assertAvailable(snapshot, id);
 		const item = snapshot.items.get(id)?.item;
 		if (stopped || !item || !assigned(item) || item.repos.length !== 1 || realpathSync(expandHome(item.repos[0])) !== root ||
 			!sessionId || item.bakery?.sessions?.at(-1) !== sessionId) throw new Error("Bakery assignment or session changed");
@@ -78,7 +80,7 @@ export default function bakery(pi: ExtensionAPI) {
 				manager.getHeader()?.cwd !== ctx.cwd || realpathSync(ctx.cwd) !== physical) throw new Error("Unexpected Bakery session");
 			await withRepoLock(root, checkWorkspace);
 			assertWorkerPolicy(pi);
-			check(await store.load(), undefined, true);
+			await store.withLock(async locked => check(await locked.load(), undefined, true));
 			const tools = workerTools(false);
 			pi.setActiveTools(tools);
 			const active = pi.getActiveTools();
@@ -94,8 +96,13 @@ export default function bakery(pi: ExtensionAPI) {
 			notify(ctx, "failure", String(error));
 		}
 	});
-	pi.on("tool_call", () => {
+	pi.on("tool_call", async (_event, ctx) => {
 		if (!ready || stopped) return { block: true, reason: "Bakery worker inactive", terminate: true };
+		try {
+			await assertStoreAvailable(store, id, ctx.signal);
+		} catch (error) {
+			return { block: true, reason: `Bakery work unavailable: ${error instanceof Error ? error.message : String(error)}`, terminate: true };
+		}
 	});
 
 	function complete(ctx: ExtensionContext, outcome: Outcome) {
@@ -115,6 +122,7 @@ export default function bakery(pi: ExtensionAPI) {
 			async execute(_, { origin, thread, version, text }, signal) {
 				await mutateTask(store, origin, (_item, snapshot) => {
 					check(snapshot, signal);
+					assertAvailable(snapshot, origin);
 					respond(snapshot, origin, thread, version, id, name, text ?? "");
 				});
 				return result("Response recorded. Continue task execution.");
@@ -130,6 +138,7 @@ export default function bakery(pi: ExtensionAPI) {
 		const text = typeof message.content === "string" ? message.content :
 			message.content.map(part => part.type === "text" ? part.text : "").join("\n");
 		await mutateTask(store, id, (item, snapshot) => {
+			assertAvailable(snapshot, id);
 			if (!assigned(item) || item.bakery?.wait || item.bakery?.sessions?.at(-1) !== sessionId) return;
 			if (message.role === "user" || message.toolName === "suspend") acknowledge(item, snapshot, text);
 			else {
@@ -220,6 +229,7 @@ export default function bakery(pi: ExtensionAPI) {
 			if ("checkpoint" in next) return result(`Checkpoint ${next.checkpoint} published. Continue working.`);
 			if ("updates" in next) return result(`Not delivered. Review:\n${next.updates.join("\n")}`);
 			if (!next.rebase) throw new Error(`Target changed; retry ${name}`);
+			await assertStoreAvailable(store, id, signal);
 			await next.rebase(signal);
 			return result(`Rebased onto the local default branch. Revalidate the rebased work and call ${name} again.${next.confirm}`);
 		},

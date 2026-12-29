@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { BacklogStore } from "../exts/backlog/store.ts";
 import { RpcProcess } from "../exts/background-tasks/subagents/rpc.ts";
+import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { assertTaskStopped, beginRun, finishRun, pauseRun, recordGroup } from "../exts/shared/bakery-groups.ts";
 import { writeSession } from "../exts/worktrees/sessions.ts";
 import type { deliveryMode } from "./model.ts";
@@ -171,6 +172,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		if (response.data?.disposition !== "handled") throw new Error(`Pi did not handle ${message}`);
 	}
 	async function start() {
+		await assertStoreAvailable(opts.store, opts.id);
 		await assertTaskStopped(opts.store, opts.id);
 		if (closed) return;
 		const file = env.BAKERY_SESSION_FILE = sessionPath();
@@ -194,9 +196,11 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		if (!state.model) throw new Error("Pi has no model configured");
 		await refreshCost();
 		if (closed) return;
+		await assertStoreAvailable(opts.store, opts.id);
 		await command("/autonomous");
 		if (!armed) throw new Error("Pi failed to enable autonomy");
 		if (closed) return;
+		await assertStoreAvailable(opts.store, opts.id);
 		prompted = true;
 		const response = await send("prompt", envelope(opts.id, opts.prompt));
 		if (response.data?.disposition !== "started") throw new Error("Pi did not start the task prompt");
@@ -241,6 +245,8 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		},
 		async steer(text) {
 			await started;
+			if (closed || terminal || pausing) return;
+			await assertStoreAvailable(opts.store, opts.id);
 			if (!closed && !terminal && !pausing) await send("steer", `Bakery update:\n${text}`).catch(fail);
 		},
 	};

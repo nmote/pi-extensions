@@ -1,5 +1,5 @@
 import { expandHome } from "../backlog/repo.ts";
-import type { BacklogItem, StoreSnapshot } from "../backlog/store.ts";
+import { assertAvailable, type BacklogItem, type StoreSnapshot } from "../backlog/store.ts";
 import { checkout, pin } from "./local.ts";
 
 /** Decide under the backlog lock, before the child becomes runnable. */
@@ -10,6 +10,7 @@ export function delegationStart(item: BacklogItem, snapshot: StoreSnapshot, defe
 	if (parent.assignedTo !== "bakery" || !parent.bakery?.branch || parent.repos.length !== 1 ||
 		item.repos.length !== 1 || parent.repos[0] !== item.repos[0]) return "default";
 
+	assertAvailable(snapshot, item.id, parent.id);
 	const repo = expandHome(item.repos[0]);
 	const git = checkout(repo);
 	const branch = `bakery-${parent.id}`;

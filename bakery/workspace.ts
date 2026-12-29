@@ -3,8 +3,9 @@ import { readdir, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expandHome } from "../exts/backlog/repo.ts";
-import { type BacklogItem, backlogDir, type BacklogStore } from "../exts/backlog/store.ts";
+import { assertAvailable, type BacklogItem, backlogDir, type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
+import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { withRepoLock } from "../exts/bakery/local.ts";
 import { delegationStart } from "../exts/bakery/start.ts";
 import { dirty, git as runGit, pendingOperation, provisionLocked, provisioningSignal, repository } from "../exts/worktrees/git.ts";
@@ -22,23 +23,26 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 	if (store.dir !== backlogDir()) throw new Error("Worker backlog path mismatch");
 	const repo = await realpath(expandHome(item.repos[0]));
 	const state = item.bakery;
-	const checkFresh = (latest: BacklogItem) => {
+	const checkFresh = (latest: BacklogItem, snapshot: StoreSnapshot) => {
 		signal.throwIfAborted();
+		assertAvailable(snapshot, latest.id);
 		if (!assigned(latest) || latest.repos.length !== 1 || latest.repos[0] !== item.repos[0] ||
 			latest.parent !== item.parent || latest.bakery?.branch) throw new Error("Assignment changed during provisioning");
 	};
 	let start = state?.start;
-	if (!state?.branch && item.parent && !start) {
-		// Persist a legacy child's decision even if checkout fails or is interrupted.
-		start = await mutateTask(store, item.id, (latest, snapshot) => {
-			checkFresh(latest);
-			return (latest.bakery ??= {}).start ??= delegationStart(latest, snapshot);
-		});
-	}
-	const captured = !state?.branch && start !== "default" ? start : undefined;
+	let captured: string | undefined;
 	let release: (() => Promise<void>) | undefined;
 	try {
 		return await withRepoLock(repo, async () => {
+			await assertStoreAvailable(store, item.id, signal);
+			if (!state?.branch && item.parent && !start) {
+				// Persist a legacy child's decision even if checkout fails or is interrupted.
+				start = await mutateTask(store, item.id, (latest, snapshot) => {
+					checkFresh(latest, snapshot);
+					return (latest.bakery ??= {}).start ??= delegationStart(latest, snapshot);
+				});
+			}
+			captured = !state?.branch && start !== "default" ? start : undefined;
 			const { branch: target, trackingRef } = await defaultBranchInfo(repo, signal);
 			const local = `refs/heads/${target}`;
 			const branch = `bakery-${item.id}`;
@@ -72,8 +76,8 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 		if (!state?.branch) {
 			if (current || exists || await dirty(cwd)) throw new Error(`Expected a clean detached checkout and unused ${branch} at ${cwd}`);
 			// Record intent before switching so a restart can reconcile either side of the Git operation.
-			await mutateTask(store, item.id, latest => {
-				checkFresh(latest);
+			await mutateTask(store, item.id, (latest, snapshot) => {
+				checkFresh(latest, snapshot);
 				if (latest.bakery?.start !== start) throw new Error("Delegation changed during provisioning");
 				Object.assign(latest.bakery ??= {}, { branch, base: head });
 				delete latest.bakery.start;

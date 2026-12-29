@@ -71,7 +71,7 @@ try {
 	await until(() => live.size === 2);
 	assert.deepEqual(live, new Set([a1, b1]));
 	assert.equal(app.view().active.length, 2, "global limit holds back b2");
-	recordCosts(store.dir, "interactive", [{ entry: "usage", item: a1, cost: 1.25 }]);
+	await recordCosts(store, "interactive", [{ entry: "usage", item: a1, cost: 1.25 }]);
 	await until(() => app.view().costs.get(a1) === 1.25);
 	assert.equal(steered.length, 0, "cost refresh does not steer workers");
 	repositories[repo].maxWorkers = 2;

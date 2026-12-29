@@ -130,6 +130,10 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 	for (const [id, error] of view.snapshot.errors) {
 		rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [error] });
 	}
+	for (const [id, reason] of view.snapshot.blocked ?? []) {
+		if (visited.has(id) || view.snapshot.errors.has(id)) continue;
+		rows.push({ key: id, id, label: `! #${id}  ${reason}`, detail: () => [reason] });
+	}
 	return rows;
 }
 

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Type, type Static } from "typebox";
 import { realPathOf } from "../auto-approve/realpath.ts";
 import { expandHome } from "../backlog/repo.ts";
-import type { BacklogItem, StoreSnapshot } from "../backlog/store.ts";
+import { assertAvailable, type BacklogItem, type StoreSnapshot } from "../backlog/store.ts";
 import { deliveryMode } from "../../bakery/model.ts";
 import { pending } from "../backlog/threads.ts";
 import { checkout, land, landedCheckpoint, pin } from "./local.ts";
@@ -45,6 +45,7 @@ function receipts(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, into:
 	const additions = [];
 	for (const { item: child } of snapshot.items.values()) {
 		if (child.parent !== item.id) continue;
+		assertAvailable(snapshot, child.id);
 		const commits = new Set<string>();
 		for (const d of child.bakery?.checkpoints ?? []) {
 			if (d.recipient === item.id && d.repo === item.repos[0]) commits.add(d.commit);
@@ -66,10 +67,13 @@ function receipts(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, into:
 
 export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, input: Static<typeof deliverySchema>,
 	action: "checkpoint" | "finish", target?: string, prepared?: string) {
+	assertAvailable(snapshot, item.id);
 	const checkpoint = action === "checkpoint";
 	if (!checkpoint) {
 		for (const { item: child } of snapshot.items.values()) {
-			if (child.parent === item.id && child.status !== "done" && child.status !== "dropped") throw new Error(`Unfinished child ${child.id}`);
+			if (child.parent !== item.id) continue;
+			assertAvailable(snapshot, child.id);
+			if (child.status !== "done" && child.status !== "dropped") throw new Error(`Unfinished child ${child.id}`);
 		}
 		if (pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id)) throw new Error("Outstanding questions");
 	}

@@ -11,7 +11,7 @@ import { inUse } from "./use.ts";
 import { releaseEligibility } from "./eligibility.ts";
 import { realPathOf } from "../auto-approve/realpath.ts";
 import { repoLabel } from "../backlog/repo.ts";
-import { BacklogStore, backlogDir, isItemId } from "../backlog/store.ts";
+import { assertAvailable, BacklogStore, backlogDir, isItemId } from "../backlog/store.ts";
 
 const run = promisify(execFile);
 export const provisioningSignal = new AsyncLocalStorage<AbortSignal>();
@@ -158,11 +158,19 @@ export function provision(repo: Repository, name: string, startRef?: string, opt
 }
 
 export async function provisionLocked(repo: Repository, name: string, startRef?: string, options: Options = {}) {
+	const store = new BacklogStore(backlogDir());
+	if (!name.startsWith("#")) return provisionLockedStore(repo, name, startRef, options, store);
+	return store.withLock(locked => provisionLockedStore(repo, name, startRef, options, locked), provisioningSignal.getStore());
+}
+
+async function provisionLockedStore(repo: Repository, name: string, startRef: string | undefined, options: Options, store: BacklogStore) {
 	const backlog = name.startsWith("#");
 	const key = backlog ? name.slice(1) : name;
 	if (backlog) {
 		if (!isItemId(key)) throw new Error(`Invalid backlog ID: ${name}`);
-		const { items, errors } = await new BacklogStore(backlogDir()).load(new Set([key]));
+		const snapshot = await store.load(new Set([key]));
+		assertAvailable(snapshot, key);
+		const { items, errors } = snapshot;
 		const item = items.get(key)?.item;
 		if (!item) throw new Error(errors.get(key) ?? `Unknown backlog item: ${name}`);
 		if (!item.repos.includes(repoLabel(repo.root, repo.root))) throw new Error(`${name} does not belong to this repository`);
@@ -191,7 +199,7 @@ export async function provisionLocked(repo: Repository, name: string, startRef?:
 	await directory(pool);
 	const head = await git(repo.root, "rev-parse", "--verify", "--end-of-options", `${base}^{commit}`);
 	const protectedPaths = [getAgentDir(), backlogDir(), ...(options.protectedPaths ?? [])];
-	repo = await releaseFinished(repo, protectedPaths);
+	repo = await releaseFinished(repo, protectedPaths, store);
 	let slot = options.fresh ? undefined : await reuse(repo, head, protectedPaths);
 	if (!slot) {
 		let n = 1;
@@ -343,18 +351,18 @@ export async function releaseLocked(cwd: string, selected: Worktree, protectedPa
 	await unlink(join(repo.root, ".worktrees/backlog", tree.managed!.name.slice(1)));
 }
 
-async function releaseFinished(repo: Repository, protectedPaths: string[]) {
+async function releaseFinished(repo: Repository, protectedPaths: string[], store: BacklogStore) {
 	const claims = repo.trees.filter(t => t.pool && t.managed?.name.startsWith("#"));
 	if (!claims.length) return repo;
-	const store = new BacklogStore(backlogDir());
 	for (const tree of claims) {
+		provisioningSignal.getStore()?.throwIfAborted();
 		const id = tree.managed!.name.slice(1);
-		await store.withLock(async () => {
-			const item = (await store.load(new Set([id]))).items.get(id)?.item;
-			if (releaseEligibility(repo.root, tree, item) !== "ready") return;
-			try { await releaseLocked(repo.current, tree, protectedPaths); }
-			catch { provisioningSignal.getStore()?.throwIfAborted(); } // A blocked task keeps its claim.
-		}, provisioningSignal.getStore());
+		const snapshot = await store.load(new Set([id]));
+		if (snapshot.blocked?.has(id)) continue;
+		const item = snapshot.items.get(id)?.item;
+		if (releaseEligibility(repo.root, tree, item) !== "ready") continue;
+		try { await releaseLocked(repo.current, tree, protectedPaths); }
+		catch { provisioningSignal.getStore()?.throwIfAborted(); } // A blocked task keeps its claim.
 	}
 	return repository(repo.current);
 }

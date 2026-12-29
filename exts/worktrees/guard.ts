@@ -2,6 +2,8 @@ import { readlinkSync, realpathSync, statSync, writeSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { getAgentDir, ProjectTrustStore, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { backlogDir, BacklogStore, isItemId } from "../backlog/store.ts";
+import { assertStoreAvailable } from "../bakery/availability.ts";
 import { markActive } from "./git.ts";
 
 const pool = /\/\.worktrees\/pool\/[^/]+(?:\/|$)/;
@@ -18,6 +20,11 @@ function checkout(cwd: string) {
 		if (!/^\.\.\/pool\/[1-9]\d*$/.test(link) || physical !== target + (claim[2] ?? "")) throw new Error("Invalid worktree link");
 	}
 	return { root: claim?.[1] ?? cwd, physical };
+}
+
+function claimedId(root: string): string | undefined {
+	const id = backlog.exec(root)?.[1].split("/").pop();
+	return id && isItemId(id) ? id : undefined;
 }
 
 async function resumeCwd(path: string) {
@@ -37,6 +44,8 @@ const pending = runtime[handoff] ??= new Map<string, Release>();
 export function guardSessions(pi: ExtensionAPI) {
 	let release: Release | undefined;
 	let pinned: { root: string; physical: string; dev: bigint; ino: bigint } | undefined;
+	const store = new BacklogStore(backlogDir());
+	let conflictId: string | undefined;
 	pi.on("project_trust", ({ cwd }) => {
 		try {
 			const { physical } = checkout(cwd);
@@ -59,6 +68,7 @@ export function guardSessions(pi: ExtensionAPI) {
 		}
 	});
 	pi.on("session_start", async (event, ctx) => {
+		conflictId = undefined;
 		try {
 			const { root, physical } = checkout(ctx.cwd);
 			const header = ctx.sessionManager.getHeader();
@@ -73,6 +83,7 @@ export function guardSessions(pi: ExtensionAPI) {
 				if (!release || realpathSync.native(ctx.cwd) !== physical) throw new Error("Invalid worktree claim");
 				const { dev, ino } = statSync(root, { bigint: true });
 				pinned = { root, physical, dev, ino };
+				conflictId = claimedId(root);
 			}
 		} catch (error) {
 			// Pi ignores session_start exceptions and shutdown() is a no-op in print mode.
@@ -91,11 +102,12 @@ export function guardSessions(pi: ExtensionAPI) {
 		else pending.set(targetSessionFile ?? ctx.sessionManager.getSessionFile() ?? ctx.cwd, release);
 		release = undefined;
 	});
-	function verify(cwd: string) {
+	async function verify(cwd: string, signal?: AbortSignal) {
 		if (!pinned) return;
 		const { dev, ino } = statSync(pinned.root, { bigint: true });
 		if (dev !== pinned.dev || ino !== pinned.ino || realpathSync.native(cwd) !== pinned.physical) throw new Error(guidance);
+		if (conflictId) await assertStoreAvailable(store, conflictId, signal);
 	}
-	pi.on("tool_call", (_, ctx) => verify(ctx.cwd));
-	pi.on("user_bash", (_, ctx) => verify(ctx.cwd));
+	pi.on("tool_call", (_, ctx) => verify(ctx.cwd, ctx.signal));
+	pi.on("user_bash", (_, ctx) => verify(ctx.cwd, ctx.signal));
 }

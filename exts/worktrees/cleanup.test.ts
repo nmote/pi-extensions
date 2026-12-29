@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import "../../bakery/fixtures/proc.ts";
+import { injectBlocked } from "../../bakery/fixtures/blocked.ts";
 import { repoLabel } from "../backlog/repo.ts";
 import { BacklogStore, formatItem } from "../backlog/store.ts";
 import { mutateTask } from "../backlog/task.ts";
@@ -50,6 +51,14 @@ try {
 	const { cwd, physical } = await provision(await repository(root), `#${id}`);
 	const build = join(physical, "build");
 	writeFileSync(build, "keep");
+	const blocked = new Map<string, string>();
+	const restore = injectBlocked(blocked);
+	const conflicted = await select(title => {
+		if (title.includes("unfinished")) blocked.set(id, "synthetic conflict");
+		return true;
+	}).finally(restore);
+	assert.match(conflicted.join("\n"), /synthetic conflict/, "the final locked recheck reports the conflict");
+	assert.ok(existsSync(cwd), "a conflict arriving after selection prevents release");
 	await select(title => !title.includes("unfinished"));
 	assert.ok(existsSync(cwd));
 	const errors = await select(async () => {

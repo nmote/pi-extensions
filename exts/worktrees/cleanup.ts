@@ -1,6 +1,6 @@
 import { getAgentDir, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { BacklogStore, backlogDir, type StoreSnapshot } from "../backlog/store.ts";
+import { assertAvailable, BacklogStore, backlogDir, type StoreSnapshot } from "../backlog/store.ts";
 import { withRepoLock } from "../bakery/local.ts";
 import { releaseEligibility } from "./eligibility.ts";
 import { releaseLocked, removeLocked, safety, type Repository, type Worktree } from "./git.ts";
@@ -27,7 +27,9 @@ export async function cleanup(ctx: ExtensionCommandContext, repo: Repository) {
 	const rows = await Promise.all(repo.trees.filter(tree => tree.managed).map(async tree => {
 		const state = eligibility(repo, tree, snapshot);
 		const { blocked, status } = await safety(repo, tree, protectedPaths);
-		return { tree, blocked: blocked ?? (state === "blocked" ? "Bakery or unavailable task" : undefined), status, state };
+		const name = tree.managed!.name;
+		const conflict = name.startsWith("#") ? snapshot.blocked?.get(name.slice(1)) : undefined;
+		return { tree, blocked: conflict ?? blocked ?? (state === "blocked" ? "Bakery or unavailable task" : undefined), status, state };
 	}));
 	if (!rows.length) return ctx.ui.notify("No managed worktrees", "info");
 	const selected = await ctx.ui.custom<Worktree[]>((tui, theme, kb, done) => {
@@ -80,8 +82,10 @@ export async function cleanup(ctx: ExtensionCommandContext, repo: Repository) {
 			await withRepoLock(repo.root, async () => {
 				const name = tree.managed!.name;
 				if (!name.startsWith("#")) return action(ctx.cwd, tree, protectedPaths);
-				await store.withLock(async () => {
-					const state = eligibility(repo, tree, await store.load(new Set([name.slice(1)])));
+				await store.withLock(async locked => {
+					const snapshot = await locked.load(new Set([name.slice(1)]));
+					assertAvailable(snapshot, name.slice(1));
+					const state = eligibility(repo, tree, snapshot);
 					if (state === "blocked" || (state === "early" && !early.includes(tree))) throw new Error(`Task changed: ${name}`);
 					await action(ctx.cwd, tree, protectedPaths);
 				});

@@ -7,6 +7,7 @@ import { BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { checkout } from "../exts/bakery/local.ts";
 import { assigned, dependencyBlock } from "./model.ts";
+import { injectBlocked } from "./fixtures/blocked.ts";
 import { workspace } from "./workspace.ts";
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "bakery-start-")));
@@ -85,6 +86,14 @@ try {
 	await resumed.release!();
 	assert.equal(task("rev-parse", "HEAD"), work);
 	await assert.rejects(add({ parent }), /refs\/heads\/bakery-/);
+
+	const guarded = await add({ assignedTo: "bakery" });
+	const blocked = new Map([[guarded, "synthetic conflict"]]);
+	const restore = injectBlocked(blocked);
+	try {
+		await assert.rejects(start(guarded), /synthetic conflict/);
+		assert(!existsSync(join(repo, ".worktrees/backlog", guarded)), "conflicted work is not provisioned");
+	} finally { restore(); }
 
 	const manual = await add({ parent, assignedTo: "" });
 	git("branch", "-m", ws.branch);

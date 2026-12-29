@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProcessTerminal, stripTerminalSequences, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
+import type { Conflict } from "../exts/backlog/history.ts";
 import { type BacklogItem, BacklogStore, formatItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond } from "../exts/backlog/threads.ts";
@@ -26,7 +27,7 @@ try {
 	await store.commit(new Map([[root.id, formatItem(root)], [child.id, formatItem(child)]]), []);
 	const snapshot = await store.load();
 	const errors = new Map<string, string>();
-	const view: View = { snapshot, costs: new Map(), errors, ...schedule(snapshot, errors), recent: [], stopping: false, globalPaused: false, survivors: new Map(),
+	const view: View = { snapshot, costs: new Map(), errors, warnings: [], conflicts: [], ...schedule(snapshot, errors), recent: [], stopping: false, globalPaused: false, survivors: new Map(),
 		active: [{ id: root.id, session: "first", model: "test-model", started: Date.now() - 60000, tokens: 42,
 			activity: [] }] };
 	{
@@ -106,6 +107,21 @@ try {
 		}
 		return frame();
 	}
+	const conflict: Conflict = { ids: [root.id], reviewed: ["tx"], options: [
+		{ accepted: ["tx"], values: { [root.id]: { content: null, heads: ["tx"] } } },
+	] };
+	const missing = view.missingPolicies;
+	view.missingPolicies = new Set();
+	view.warnings = ["Export pending"];
+	view.conflicts = [conflict];
+	assert.match(frame(), /Export pending/);
+	assert.match(frame(), /Unresolved backlog conflicts affect aaaaaa/);
+	assert.doesNotMatch(await press("d"), /Export pending|Unresolved backlog conflicts/);
+	view.conflicts = [{ ...conflict, options: [{ ...conflict.options[0], accepted: ["changed"] }] }];
+	assert.match(frame(), /Unresolved backlog conflicts affect aaaaaa/, "changed alternatives reappear");
+	view.warnings = [];
+	view.conflicts = [];
+	view.missingPolicies = missing;
 	assert.match(frame(), /Choose delivery policy/);
 	assert(frame().includes(dir));
 	assert.match(await press("2"), /Enter saves pr/);

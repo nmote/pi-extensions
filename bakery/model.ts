@@ -1,4 +1,5 @@
 import type { CompactTask } from "../exts/background-tasks/widget.ts";
+import type { Conflict } from "../exts/backlog/history.ts";
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
 import { pending, type Pending, unseenCheckpoints, unseenQuestion, wakeReason } from "../exts/backlog/threads.ts";
 import { nonCode } from "../exts/backlog/task.ts";
@@ -36,6 +37,8 @@ export interface View {
 	errors: Map<string, string>;
 	blockers: Map<string, string>;
 	missingPolicies: Set<string>;
+	warnings: string[];
+	conflicts: Conflict[];
 	notice?: string;
 	stopping: boolean;
 	globalPaused: boolean;
@@ -50,6 +53,14 @@ export interface App {
 	setPaused(id: string, paused: boolean): Promise<void>;
 	retry(id: string): void;
 	quit(): Promise<void>;
+}
+
+export function warningBanner(view: Pick<View, "warnings" | "conflicts">) {
+	const ids = [...new Set(view.conflicts.flatMap(conflict => conflict.ids))].sort();
+	const lines = [...view.warnings];
+	if (ids.length) lines.push(`Unresolved backlog conflicts affect ${ids.join(", ")}. Run /backlog-conflicts in Pi to review and resolve; affected Bakery work is blocked.`);
+	if (!lines.length) return;
+	return { key: JSON.stringify([view.warnings, view.conflicts]), text: lines.join("\n") };
 }
 
 export function assigned(item?: BacklogItem) {
@@ -100,6 +111,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 	const idle = new Map<string, boolean>();
 	const inbox = requests.filter(q => q.recipient === "human");
 	const blockers = new Map(snapshot.errors);
+	for (const [id, reason] of snapshot.blocked ?? []) blockers.set(id, reason);
 	const missingPolicies = new Set<string>();
 	const supervisors: BacklogItem[] = [];
 	const tasks: BacklogItem[] = [];
@@ -108,6 +120,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 	const handoffs = new Set<string>();
 	for (const { item } of snapshot.items.values()) {
 		const { id } = item;
+		if (snapshot.blocked?.has(id)) continue;
 		const parent = item.parent && snapshot.items.get(item.parent)?.item;
 		if (parent && unseenCheckpoints(parent, item).length) handoffs.add(parent.id);
 		if (!assigned(item)) {
@@ -149,11 +162,17 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 	const candidates: Dispatch[] = supervisors.sort(oldest).map(({ id }) => ({ id }));
 	const deadlocks = recoveryGroups(stalled(snapshot, requests, idle));
 	for (const { reached, reason } of deadlocks) {
-		const participants = [...reached].map(id => snapshot.items.get(id)!.item);
+		const participants = [...reached].flatMap(id => {
+			const stored = snapshot.items.get(id);
+			return stored ? [stored.item] : [];
+		});
 		const supervisor = participants.filter(item => owed.has(item.id) || participants.some(child => child.parent === item.id))
 			.sort((a, b) => ancestors(snapshot, a).size - ancestors(snapshot, b).size || oldest(a, b))[0];
+		const unavailable = supervisor && snapshot.blocked?.get(supervisor.id);
 		const attempt = supervisor?.bakery?.recovery;
-		if (!supervisor || (attempt?.seen && attempt.reason === reason)) {
+		if (supervisor && unavailable) {
+			blockers.set(supervisor.id, unavailable);
+		} else if (!supervisor || (attempt?.seen && attempt.reason === reason)) {
 			for (const id of reached) blockers.set(id, `Human intervention required: ${reason}`);
 		} else {
 			blockers.delete(supervisor.id);
@@ -180,5 +199,5 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		return (height.get(a.id) ?? 0) - (height.get(b.id) ?? 0) || rank(a) - rank(b) || oldest(a, b);
 	});
 	for (const { id } of tasks) candidates.push({ id });
-	return { candidates, inbox, blockers, missingPolicies, deadlocks };
+	return { candidates: candidates.filter(({ id }) => !snapshot.blocked?.has(id)), inbox, blockers, missingPolicies, deadlocks };
 }

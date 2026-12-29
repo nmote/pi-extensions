@@ -63,6 +63,14 @@ try {
 	assert.equal(await next(), undefined, "PR roots require draft PR delivery");
 	held.clear();
 	config("local");
+	const available = await store.load();
+	const expected = schedule(available, held).candidates;
+	available.blocked = new Map([[child, "synthetic conflict"]]);
+	const filtered = schedule(available, held);
+	assert.deepEqual(new Set(filtered.candidates.map(candidate => candidate.id)),
+		new Set(expected.filter(candidate => candidate.id !== child).map(candidate => candidate.id)));
+	assert.equal(filtered.blockers.get(child), "synthetic conflict");
+	assert(filtered.candidates.some(candidate => candidate.id === other), "unrelated work remains eligible");
 	await mutateTask(store, child, item => { item.repos = [join(cwd, "unknown")]; });
 	assert.equal((await next())?.id, id, "a missing child policy does not stall eligible work");
 	await mutateTask(store, child, item => { item.repos = [cwd]; });
@@ -94,7 +102,7 @@ try {
 	restarted.retry(child);
 	const paused = await store.load();
 	const briefingBefore = await mutateTask(store, id, briefing);
-	recordCosts(store.dir, worker, [{ entry: "usage", item: child, cost: 1 }]);
+	await recordCosts(store, worker, [{ entry: "usage", item: child, cost: 1 }]);
 	assert.deepEqual(await store.load(), paused, "accounting preserves revisions, waits and scheduler inputs");
 	assert.equal(await mutateTask(store, id, briefing), briefingBefore);
 	assert.equal(paused.items.get(id)!.item.bakery?.wait?.reason, "Need branch");
