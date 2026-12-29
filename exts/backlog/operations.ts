@@ -43,6 +43,7 @@ export interface BacklogOperation {
 	version?: unknown;
 	status?: unknown;
 	assignedTo?: unknown;
+	rigor?: unknown;
 	statuses?: unknown;
 	repos?: unknown;
 	repo?: unknown;
@@ -67,8 +68,8 @@ export interface OperationContext {
 const FIELDS: Record<string, readonly string[]> = {
 	list: ["repo", "statuses", "query", "parent", "blocked", "assignedTo"],
 	read: ["id"],
-	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo"],
-	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo"],
+	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo", "rigor"],
+	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo", "rigor"],
 	append: ["id", "text"],
 	message: ["id", "threadId", "needsReply", "text"],
 	reply: ["id", "threadId", "version", "text"],
@@ -111,6 +112,9 @@ function validateOperation(operation: BacklogOperation): void {
 	if (operation.title !== undefined || action === "add") validateTitle(operation.title);
 	if (operation.body !== undefined) validateBody(operation.body, "body");
 	if (operation.status !== undefined) validateStatus(operation.status);
+	if (operation.rigor !== undefined) {
+		assert(operation.rigor === "standard" || operation.rigor === "thorough", "rigor must be standard or thorough");
+	}
 	if (operation.assignedTo !== undefined) {
 		assert(operation.assignedTo === "" || isAssignee(operation.assignedTo), 'assignedTo must be a trimmed single line or ""');
 	}
@@ -157,11 +161,12 @@ function validateOperation(operation: BacklogOperation): void {
 				operation.title !== undefined ||
 					operation.body !== undefined ||
 					operation.status !== undefined ||
+					operation.rigor !== undefined ||
 					operation.assignedTo !== undefined ||
 					operation.repos !== undefined ||
 					operation.parent !== undefined ||
 					operation.dependsOn !== undefined,
-				"update requires title, body, status, assignedTo, repos, parent, or dependsOn",
+				"update requires title, body, status, assignedTo, rigor, repos, parent, or dependsOn",
 			);
 			assert(operation.body === undefined || operation.revision !== undefined, "replacing body requires revision from read");
 			return;
@@ -314,7 +319,7 @@ function readItem(snapshot: StoreSnapshot, stored: StoredItem): string {
 		const found = snapshot.items.get(id)?.item;
 		return found ? summary(snapshot, found) : `${id} (not found)`;
 	};
-	const lines = [summary(snapshot, item)];
+	const lines = [summary(snapshot, item), `rigor: ${item.rigor ?? "standard"}`];
 	if (item.parent) lines.push(`parent: ${describe(item.parent)}`);
 	lines.push(`repos: ${item.repos.join(", ")}`, `created: ${item.created} · updated: ${item.updated}`);
 	if (item.createdInSession) lines.push(`created in session: ${item.createdInSession}`);
@@ -607,7 +612,9 @@ export async function runBacklogOperations(
 					};
 					if (operation.parent !== undefined) setParent(item, operation.parent as string);
 					if (operation.dependsOn !== undefined) setDependsOn(item, operation.dependsOn as string[]);
-					const assignee = operation.assignedTo ?? (item.parent && existing(item.parent).item.assignedTo);
+					const parent = item.parent ? existing(item.parent).item : undefined;
+					item.rigor = (operation.rigor as BacklogItem["rigor"]) ?? parent?.rigor ?? "standard";
+					const assignee = operation.assignedTo ?? parent?.assignedTo;
 					if (assignee) item.assignedTo = assignee as string;
 					if (isTerminal(item)) terminalTransitions.add(id);
 					if (item.status === "in_progress" || item.status === "done") startedChildren.add(id);
@@ -629,6 +636,7 @@ export async function runBacklogOperations(
 						item.body = appendLog(item, `Reopened. Cleared local evaluator guidance:\n\n${item.guidance}`, now, context.sessionId, "update");
 						delete item.guidance;
 					}
+					if (operation.rigor !== undefined) item.rigor = operation.rigor as BacklogItem["rigor"];
 					if (operation.assignedTo === "") delete item.assignedTo;
 					else if (operation.assignedTo !== undefined) item.assignedTo = operation.assignedTo as string;
 					if (operation.repos !== undefined) item.repos = operation.repos as string[];

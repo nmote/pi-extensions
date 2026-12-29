@@ -113,11 +113,15 @@ async function main(): Promise<void> {
 
 		const assignments = new BacklogStore(join(root, "assignments"));
 		const owner = addedId((await runBacklogOperations(assignments, [{ action: "add", title: "Plan", assignedTo: "Team A" }], context))[0]);
+		const [standard] = await runBacklogOperations(assignments, [
+			{ action: "read", id: owner },
+			{ action: "update", id: owner, rigor: "thorough" },
+		], context);
 		const [inherited, explicit, manual] = await runBacklogOperations(assignments, [
 			{ action: "add", title: "Inherit", parent: owner },
-			{ action: "add", title: "Override", parent: owner, assignedTo: "Nat" },
+			{ action: "add", title: "Override", parent: owner, assignedTo: "Nat", rigor: "standard" },
 			{ action: "add", title: "Manual", parent: owner, assignedTo: "" },
-			{ action: "update", id: owner, assignedTo: "Team B" },
+			{ action: "update", id: owner, assignedTo: "Team B", rigor: "standard" },
 		], context);
 		const [mine, assigned, , free] = await runBacklogOperations(assignments, [
 			{ action: "list", assignedTo: "Team A" },
@@ -127,6 +131,12 @@ async function main(): Promise<void> {
 		], context);
 		check("assignment is inherited once, independently of status", mine.endsWith(`(1):\n${addedId(inherited)} [open, assigned to Team A] Inherit`) &&
 			assigned.startsWith(`${addedId(explicit)} [open, assigned to Nat]`) && free.endsWith(`(2):\n${owner} [open] Plan\n  ${addedId(manual)} [open] Manual`));
+
+		const [child, unassigned] = await runBacklogOperations(assignments, [inherited, manual].map(line => ({ action: "read", id: addedId(line) })), context);
+		check("rigor defaults to standard and children inherit once unless overridden",
+			standard.includes("rigor: standard") && assigned.includes("rigor: standard") &&
+			child.includes("rigor: thorough") && unassigned.includes("rigor: thorough"));
+		check("invalid rigor rejected", await rejects(runBacklogOperations(assignments, [{ action: "update", id: owner, rigor: "fast" }], context), /rigor/));
 
 		const tree = new BacklogStore(join(root, "tree"));
 		const planId = addedId((await runBacklogOperations(tree, [{ action: "add", title: "Plan" }], context))[0]);

@@ -15,6 +15,7 @@ export interface BacklogItem {
 	updated: string;
 	createdInSession?: string;
 	assignedTo?: string;
+	rigor?: "standard" | "thorough";
 	parent?: string;
 	dependsOn?: string[];
 	guidance?: string;
@@ -76,6 +77,7 @@ export function formatItem(item: BacklogItem): string {
 	];
 	if (item.createdInSession) lines.push(`createdInSession: ${JSON.stringify(item.createdInSession)}`);
 	if (item.assignedTo) lines.push(`assignedTo: ${JSON.stringify(item.assignedTo)}`);
+	if (item.rigor) lines.push(`rigor: ${item.rigor}`);
 	if (item.parent) lines.push(`parent: ${JSON.stringify(item.parent)}`);
 	if (item.dependsOn?.length) lines.push("dependsOn:", ...item.dependsOn.map((id) => `  - ${JSON.stringify(id)}`));
 	if (item.guidance) lines.push(`guidance: ${JSON.stringify(item.guidance)}`);
@@ -87,7 +89,7 @@ export function formatItem(item: BacklogItem): string {
 
 export function parseItem(id: string, content: string): BacklogItem {
 	const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(content);
-	const { title, repos, created, updated, createdInSession, assignedTo, parent, dependsOn, guidance } = frontmatter;
+	const { title, repos, created, updated, createdInSession, assignedTo, rigor, parent, dependsOn, guidance } = frontmatter;
 	const status = frontmatter.status === "approved" ? "open" : frontmatter.status;
 	if (typeof title !== "string" || !title.trim()) throw new Error("title must be a non-empty string");
 	if (!isBacklogStatus(status)) throw new Error(`status must be one of ${BACKLOG_STATUSES.join(", ")}`);
@@ -99,6 +101,7 @@ export function parseItem(id: string, content: string): BacklogItem {
 		throw new Error("createdInSession must be a string");
 	}
 	if (assignedTo !== undefined && !isAssignee(assignedTo)) throw new Error("assignedTo must be a non-empty single line");
+	if (rigor !== undefined && rigor !== "standard" && rigor !== "thorough") throw new Error("rigor must be standard or thorough");
 	if (guidance !== undefined && typeof guidance !== "string") throw new Error("guidance must be a string");
 	if (parent !== undefined && !isItemId(parent)) throw new Error("parent must be a backlog item ID");
 	if (dependsOn !== undefined && !(Array.isArray(dependsOn) && dependsOn.every(isItemId))) {
@@ -113,6 +116,7 @@ export function parseItem(id: string, content: string): BacklogItem {
 		updated,
 		...(createdInSession ? { createdInSession } : {}),
 		...(assignedTo ? { assignedTo } : {}),
+		...(rigor ? { rigor } : {}),
 		...(parent ? { parent } : {}),
 		...(dependsOn?.length ? { dependsOn } : {}),
 		...(guidance ? { guidance } : {}),

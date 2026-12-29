@@ -52,6 +52,7 @@ const operationSchema = (actions: string[]) => Type.Object(
 		),
 		text: Type.Optional(Type.String({ description: "Log entry for append, steering for message, or Inbox answer for reply" })),
 		assignedTo: Type.Optional(Type.String({ description: 'Assignee for add/update or exact list filter; "" means unassigned. New children default to their parent’s assignee.' })),
+		rigor: Type.Optional(Type.Enum(["standard", "thorough"], { type: "string", description: "Review rigor for add/update. Defaults to parent rigor or standard. Grants no permissions." })),
 		status: Type.Optional(
 			Type.Enum(BACKLOG_STATUSES, { type: "string", description: "Item lifecycle status" }),
 		),

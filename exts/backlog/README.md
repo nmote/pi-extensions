@@ -29,6 +29,8 @@ Bakery task workers can read all items but only maintain their assigned item and
 
 Parent links allow five levels, counting roots as level one. Migration preserves deeper legacy paths. New or changed parent links must fit the entire subtree within the limit.
 
+Set `rigor` on add/update to `standard` (default) or `thorough` (independent plan and implementation review). New children inherit their parent's rigor unless overridden. Bakery applies it at worker launch, including resumes. It grants no permissions.
+
 Use `assignedTo` on add/update or as an exact list filter. `""` means unassigned. New children inherit the parent's current assignee unless overridden. Reassignment and reparenting never propagate. Assignment grants no permissions and does not affect status.
 
 Setting a child to `in_progress` or `done` automatically moves every `open` ancestor to `in_progress` and logs the triggering descendant. Other ancestor statuses are preserved. This tracks progress without approving additional work. Parent completion remains manual; the tool prompts a Done-criteria check when all children are `done` or `dropped`.
