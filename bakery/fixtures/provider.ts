@@ -1,5 +1,5 @@
 import {
-	createAssistantMessageEventStream, type AssistantMessage, type ToolCall, type TranscriptContext,
+	createAssistantMessageEventStream, getCurrentSystemPrompt, type AssistantMessage, type ToolCall, type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,8 +8,9 @@ const validation = "test -s bakery.txt";
 const commit = (color: string) => `printf '${color}\\n' > bakery.txt && git add -- bakery.txt && git commit -m 'Add bakery color' -- bakery.txt`;
 const evidence = { summary: "Delivered color", validation, integration: "Merge the local commit" };
 
-function nextCall({ messages }: TranscriptContext): ToolCall {
+function nextCall({ messages }: TranscriptContext): ToolCall | string {
 	if (!process.env.BAKERY_ID) throw new Error("Expected Bakery assignment");
+	const system = getCurrentSystemPrompt(messages);
 	let step = 0;
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const message = messages[i];
@@ -34,6 +35,38 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 		const ask = (question: string, kind = "question") => call("ask", {
 			question, kind, context: "The fixture needs a decision before proceeding.", recommendation: "Approve the proposed change.",
 		});
+		const review = prompt.match(/FIXTURE_REVIEW (blue|green)/);
+		if (review && process.env.PI_SUBAGENT_RUN_ID) {
+			if (!system.includes("implementation-reviewer/SKILL.md")) throw new Error("Missing reviewer skill");
+			if (!step) return call("read", { path: "bakery.txt" });
+			const result = messages.at(-1);
+			if (result?.role !== "toolResult" || !result.content.some(part => part.type === "text" && part.text.trim() === review[1])) {
+				throw new Error("Unexpected color in reviewer workspace");
+			}
+			return `Verified ${review[1]} independently`;
+		}
+		const thorough = prompt.includes("FIXTURE_THOROUGH");
+		if (!system.includes("Fixture global instructions")) throw new Error("Missing global prompt");
+		if (system.includes("Thorough review") !== (thorough || prompt.includes("FIXTURE_PAUSE"))) throw new Error("Unexpected review rigor");
+		if (thorough) {
+			if (!system.includes("implementation-reviewer") || !/reuse independently reviewed plans/i.test(system)) {
+				throw new Error("Missing implementation review or plan reuse guidance");
+			}
+			const final = prompt.match(/answered by human: (blue|green)/);
+			const color = final?.[1] ?? prompt.match(/Independently reviewed plan: checkpoint (blue|green)/)?.[1];
+			if (!color) throw new Error("Missing reviewed plan or answer");
+			if (!step) return call("bash", { command: commit(color) });
+			if (step === 1) return call("bash", { command: validation });
+			if (step === 2) return call("subagent", { model: "inherit", task: `Use implementation-reviewer to verify bakery.txt: FIXTURE_REVIEW ${color}` });
+			const summary = `Verified ${color} independently`;
+			if (!JSON.stringify(messages.slice(i + 1)).includes(summary)) {
+				if (messages.at(-1)?.role !== "toolResult") throw new Error("Missing independent review result");
+				return "Awaiting independent review.";
+			}
+			if (step === 3) return call(final ? "finish" : "checkpoint", { ...evidence, summary });
+			if (step === 4) return ask("Which final color should replace blue?");
+			return call("suspend", { reason: "Await final color" });
+		}
 		if (steering) {
 			if (!step) return call("message", { to: steering[1], thread: steering[2], text: `Still working ${process.env.BAKERY_ID}` });
 			return call("suspend", { reason: "Await supervisor" });
@@ -117,15 +150,15 @@ export default function (pi: ExtensionAPI) {
 					const transcript = payload as TranscriptContext;
 					const lastUser = [...transcript.messages].reverse().find(m => m.role === "user");
 					const summary = JSON.stringify(lastUser)?.includes("<transcript>");
-					if (summary || JSON.stringify(lastUser)?.includes("Bakery pause requested")) {
-						const text = summary ? "FIXTURE_PAUSE COMPACTED_GREEN" : "Green committed; validation pending.";
+					const block = summary ? "FIXTURE_PAUSE COMPACTED_GREEN" : JSON.stringify(lastUser)?.includes("Bakery pause requested")
+						? "Green committed; validation pending." : nextCall(transcript);
+					if (typeof block === "string") {
 						stream.push({ type: "start", partial: message });
-						message.content.push({ type: "text", text });
+						message.content.push({ type: "text", text: block });
 						message.stopReason = "stop";
 						stream.push({ type: "done", reason: "stop", message });
 						return;
 					}
-					const block = nextCall(transcript);
 					if (block.name === "bash" && JSON.stringify(lastUser).includes("FIXTURE_STEER")) await delay(200);
 					await options?.onProviderStreamEvent?.(block, model);
 					options?.signal?.throwIfAborted();

@@ -91,6 +91,7 @@ try {
 	mkdirSync(join(home, "extensions"), { recursive: true });
 	const config = (file: string, value: unknown) => writeFileSync(join(home, file), JSON.stringify(value));
 	const repositories = { [first]: { delivery: "local" }, [second]: { delivery: "local", maxWorkers: 1 } };
+	writeFileSync(join(home, "APPEND_SYSTEM.md"), "Fixture global instructions");
 	config("bakery.json", { repositories });
 	config("settings.json", { defaultProvider: "bakery-fixture", defaultModel: "test", retry: { enabled: false }, compaction: { keepRecentTokens: 1 } });
 	config("extensions/small-model.json", { provider: "bakery-fixture", model: "test" });
@@ -245,7 +246,7 @@ try {
 	items.clear();
 	await new Bakery(store).setPaused("cccccc", true);
 	await mutateTask(store, "kkkkkk", item => { delete item.dependsOn; });
-	add("pppppp", "FIXTURE_PAUSE");
+	add("pppppp", "FIXTURE_PAUSE", { rigor: "thorough" });
 	await store.commit(items, []);
 	const [paused] = await run(1, { pauseAfterTool: "pppppp" });
 	assert.equal(paused.id, "pppppp", "a seen question does not redispatch its supervisor on restart");
@@ -308,4 +309,35 @@ try {
 		const read = await runBacklogOperations(store, [{ action: "read", id }], { cwd: first });
 		assert.match(read.join("\n"), new RegExp(`Report progress ${id}.*Still working ${id}`, "s"));
 	}
+
+	const base = git(first, "rev-parse", "main");
+	await runBacklogOperations(store, [{
+		action: "add", title: "FIXTURE_THOROUGH", assignedTo: "bakery", rigor: "thorough",
+		body: "Independently reviewed plan: checkpoint blue, ask for the final color, then deliver it. Validate and review each color.",
+	}], interactive);
+	const [increment] = await run(1);
+	const { id } = increment;
+	assert.equal(increment.outcome, "suspended", JSON.stringify(increment));
+	assert.match(prompt(increment), /Independently reviewed plan:/);
+	const checkpoint = git(first, "rev-parse", "main");
+	const snapshot = await store.load();
+	const progress = snapshot.items.get(id)!.item.bakery!;
+	assert.equal(progress.checkpoints?.[0].accepted, checkpoint);
+	assert.equal(progress.checkpoints?.[0].summary, "Verified blue independently");
+	assert.equal(git(first, "show", "main:bakery.txt"), "blue");
+	const question = pending(snapshot).find(q => q.origin === id)!;
+	assert.equal(question.recipient, "human");
+	await mutateTask(store, id, (_, state) => respond(state, id, question.thread.id, 1, "human", "answer", "green"));
+	const [final] = await run(1);
+	assert.equal(final.outcome, "finished", JSON.stringify(final));
+	assert.equal(final.session, increment.session);
+	for (const run of [increment, final]) {
+		assert.equal(run.activity.filter(a => a.kind === "tool" && a.name === "subagent").length, 1, "only the implementation needs review");
+	}
+	assert.match(prompt(final), /Resume task execution.*answered by human: green/s);
+	const delivered = (await store.load()).items.get(id)!.item.bakery!;
+	assert.equal(delivered.checkpoints?.length, 1);
+	assert.equal(delivered.deliveries?.[0].summary, "Verified green independently");
+	assert.equal(git(first, "show", "main:bakery.txt"), "green");
+	assert.equal(git(first, "rev-list", "--count", `${base}..main`), "2");
 } finally { rmSync(root, { recursive: true, force: true }); }
