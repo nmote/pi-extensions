@@ -63,13 +63,18 @@ try {
 			return tasks({ ...view, costs, snapshot: { ...snapshot, items } }, new Set([root.id])).find(row => row.id === id)!;
 		}
 		assert.match(task(root.id).label, /\$3\.001/);
-		assert(task(root.id).detail().includes("Cost: $1.000 direct · $2.001 descendants"));
+		const collapsed = tasks({ ...view, costs, snapshot: { ...snapshot, items } }, new Set()).find(row => row.id === root.id)!;
+		assert.deepEqual(collapsed.detail(), task(root.id).detail());
+		const summary = collapsed.detail().map(entry => typeof entry === "string" ? entry : entry.text);
+		assert(summary.includes("$3.001 · $1.000 direct · $2.001 descendants"));
+		assert(summary.includes("███████░░░ 11/14"));
+		assert(summary.includes("11 done · 1 open · 2 queued"));
 		assert.match(task(child.id).label, /\$0\.000/);
 		assert.match(task("worker").label, /—/);
 		items.get("drop02")!.item.parent = "worker";
 		assert.match(task(root.id).label, /\$3\.000/);
 		assert.match(task("worker").label, /\$0\.001/);
-		assert(task("worker").detail().includes("Cost: — direct · $0.001 descendants"));
+		assert(task("worker").detail().some(entry => typeof entry !== "string" && entry.text === "$0.001 · — direct · $0.001 descendants"));
 	}
 	let [run] = view.active;
 	function start(toolCallId: string, toolName: string) {
@@ -131,6 +136,33 @@ try {
 	assert.equal(policy(dir), "local");
 	Object.assign(view, schedule(snapshot, errors));
 	assert.doesNotMatch(frame(), /Toast|Choose delivery policy/);
+	{
+		view.snapshot = structuredClone(snapshot);
+		const task = view.snapshot.items.get(root.id)!.item;
+		const dependency = view.snapshot.items.get(child.id)!.item;
+		dependency.title = "Toast\x1b]52;unsafe";
+		task.dependsOn = [child.id];
+		view.active = [];
+		Object.assign(view, schedule(view.snapshot, errors));
+		assert.match(frame(), /Status +Waiting\nBlocked +Depends on #bbbbbb Toast \]52;unsafe \(open\)/);
+		assert.match(frame(26), /#bbbbbb/);
+		assert.doesNotMatch(frame(), /plan|Allow this\?/);
+		errors.set(root.id, "rebase failed");
+		Object.assign(view, schedule(view.snapshot, errors));
+		assert.match(frame(), /Status +Error\nError +rebase failed/);
+		errors.clear();
+		task.status = "done";
+		task.updated = new Date(Date.now() - 3.5 * 3600000).toISOString();
+		const delivery = { repo: dir, at: "2020-01-01", summary: "history", validation: "checks", branch: "main", commit: "123456789abc" };
+		task.bakery = { branch: "work", deliveries: [{ ...delivery, commit: "abcdef" }, delivery] };
+		dependency.status = "dropped";
+		Object.assign(view, schedule(view.snapshot, errors));
+		assert.match(frame(), /Status +Done[\s\S]*Branch +main\nCommit +12345678\nUpdated +3h ago/);
+		assert.doesNotMatch(frame(), /Progress|Children|history|checks|abcdef|Blocked/);
+		view.snapshot = snapshot;
+		view.active = [run];
+		Object.assign(view, schedule(snapshot, errors));
+	}
 	{
 		const items = new Map(snapshot.items);
 		for (const status of ["in_progress", "done"] as const) {

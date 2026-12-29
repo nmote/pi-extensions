@@ -1,11 +1,20 @@
 import { basename } from "node:path";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { BacklogItem } from "../exts/backlog/store.ts";
-import { acceptedAt, conversations, pending, type Pending } from "../exts/backlog/threads.ts";
-import { type Activity, ancestors, pausedBy, type Run, type View } from "./model.ts";
+import type { Pending } from "../exts/backlog/threads.ts";
+import { type Activity, ancestors, assigned, dependencyBlock, pausedBy, type Run, type View } from "./model.ts";
 
 // Backlog and worker output may contain terminal commands, including OSC clipboard writes.
 export const plain = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
+
+interface Field {
+	kind: "field";
+	label: string;
+	text: string;
+	tone?: "success" | "accent" | "warning" | "failure";
+}
+
+export type Detail = string | Activity | Field;
 
 export interface Row {
 	key: string;
@@ -13,7 +22,7 @@ export interface Row {
 	label: string;
 	taskStatus?: BacklogItem["status"];
 	explicitPause?: boolean;
-	detail: () => (string | Activity)[];
+	detail: () => Detail[];
 	parent?: string;
 	branch?: boolean;
 	question?: Pending;
@@ -34,28 +43,65 @@ function dollars(cost?: number) {
 	return cost === undefined ? "—" : `$${cost.toFixed(3)}`;
 }
 
-function taskDetail(view: View, item: BacklogItem, pause: string, context: string, direct?: number, descendants?: number): string[] {
-	const state = [item.status, pause, context].filter(Boolean).join(" · ");
-	const lines = [`#${item.id} ${item.title}`, state, `Cost: ${dollars(direct)} direct · ${dollars(descendants)} descendants`, item.repos.join(", ")];
-	if (item.dependsOn?.length) lines.push(`Depends on: ${item.dependsOn.join(", ")}`);
-	for (const d of [...(item.bakery?.deliveries ?? [])].reverse()) {
-		lines.push("", `Delivered ${d.at} · ${d.repo}`, [d.branch, d.commit].filter(Boolean).join(" "), d.summary,
-			`Validation: ${d.validation}`, d.integration ?? "");
-		if (d.cleanup) lines.push(`Cleanup: ${d.cleanup}`);
+function relative(updated: string) {
+	const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(updated)) / 1000));
+	if (!Number.isFinite(seconds)) return updated;
+	if (seconds < 60) return "just now";
+	if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+	if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+	return `${Math.floor(seconds / 86400)}d ago`;
+}
+
+function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], running: Set<string>, total?: number, below?: number): Detail[] {
+	const { id, bakery } = item;
+	const lines: Detail[] = [`#${id} ${item.title}`];
+	function field(label: string, text: string, tone?: Field["tone"]) {
+		lines.push({ kind: "field", label, text, tone });
 	}
-	for (const point of [...(item.bakery?.checkpoints ?? [])].reverse()) {
-		const accepted = acceptedAt(view.snapshot, item.id, point);
-		lines.push("", `Checkpoint ${point.at} → ${point.recipient}`, point.commit, accepted ? `Accepted at ${accepted}` : "Published",
-			point.summary, `Validation: ${point.validation}`, point.integration);
+	function state(task: BacklogItem) {
+		if (view.errors.has(task.id)) return "Error";
+		if (task.status === "done") return "Done";
+		if (task.status === "dropped") return "Dropped";
+		if (pausedBy(view.snapshot, task) || (view.globalPaused && assigned(task))) return running.has(task.id) ? "Pausing" : "Paused";
+		if (view.active.some(run => run.id === task.id)) return "Running";
+		if (view.blockers.has(task.id)) return "Waiting";
+		if (assigned(task)) return "Queued";
+		return task.status === "open" ? "Open" : "In progress";
 	}
-	const requests = pending(view.snapshot);
-	for (const thread of conversations(view.snapshot, item.id)) {
-		const request = requests.find(q => q.thread === thread);
-		const state = thread.closed ?? (request ? `Awaiting ${request.recipient}` : "No reply owed");
-		lines.push("", `Messages · ${thread.participants!.join(" ↔ ")} · ${state}`, thread.id);
-		for (const m of thread.messages) lines.push(`${m.at} ${m.author}${m.needsReply ? " (reply requested)" : ""}: ${m.text}`);
+	const status = state(item);
+	const source = pausedBy(view.snapshot, item);
+	const via = source && source !== id && (status === "Paused" || status === "Pausing") ? ` via #${source}` : "";
+	field("Status", status + via, status === "Error" ? "failure" : status === "Done" ? "success" : status === "Running" ? "accent" : "warning");
+	const error = view.errors.get(id);
+	if (error) field("Error", error, "failure");
+	const blocker = view.blockers.get(id);
+	if (blocker) {
+		const reason = blocker === dependencyBlock(view.snapshot, item)
+			? dependencyBlock(view.snapshot, item, dep => `#${dep} ${view.snapshot.items.get(dep)?.item.title ?? ""}`.trimEnd())
+			: blocker;
+		field("Blocked", reason ?? blocker, "warning");
 	}
-	return [...lines, "", item.body];
+	const eligible = children.filter(child => child.status !== "dropped");
+	if (eligible.length) {
+		const counts = new Map<string, number>();
+		for (const child of eligible) {
+			const key = state(child);
+			counts.set(key, (counts.get(key) ?? 0) + 1);
+		}
+		const done = eligible.filter(child => child.status === "done").length;
+		const filled = Math.floor(10 * done / eligible.length);
+		field("Progress", `${"█".repeat(filled)}${"░".repeat(10 - filled)} ${done}/${eligible.length}`);
+		field("Children", [...counts.keys()].sort().map(name => `${counts.get(name)} ${name.toLowerCase()}`).join(" · "));
+	}
+	if (item.repos.length) field("Repo", item.repos.map(repo => basename(repo)).join(", "));
+	const delivery = item.status === "done" ? bakery?.deliveries?.at(-1) : undefined;
+	const branch = delivery?.branch ?? bakery?.branch;
+	if (branch) field("Branch", branch);
+	if (delivery?.commit) field("Commit", delivery.commit.slice(0, 8));
+	field("Updated", relative(item.updated));
+	const breakdown = children.length ? ` · ${dollars(view.costs.get(id))} direct · ${dollars(below)} descendants` : "";
+	field("Cost", dollars(total) + breakdown);
+	return lines;
 }
 
 const taskRank = { in_progress: 0, open: 1, done: 2, dropped: 3 };
@@ -130,16 +176,16 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 		const total = below === undefined ? direct : (direct ?? 0) + below;
 		const label = `${dollars(total).padStart(8)}  ${prefix} #${id}  ` + [pause, item.title, context].filter(Boolean).join(" · ");
 		rows.push({ key: id, id, parent, branch, taskStatus: item.status, explicitPause: source === id, label,
-			detail: () => taskDetail(view, item, pause, context, direct, below) });
+			detail: () => taskDetail(view, item, children.get(id) ?? [], running, total, below) });
 		if (open) for (const child of descendants.sort(compareTasks)) visit(child, depth + 1, id);
 	}
 	for (const root of active.sort(compareTasks).concat(done)) visit(root, 0);
 	for (const [id, error] of view.snapshot.errors) {
-		rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [error] });
+		rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [`#${id}`, { kind: "field", label: "Error", text: error, tone: "failure" }] });
 	}
 	for (const [id, reason] of view.snapshot.blocked ?? []) {
 		if (visited.has(id) || view.snapshot.errors.has(id)) continue;
-		rows.push({ key: id, id, label: `! #${id}  ${reason}`, detail: () => [reason] });
+		rows.push({ key: id, id, label: `! #${id}  ${reason}`, detail: () => [`#${id}`, { kind: "field", label: "Blocked", text: reason, tone: "warning" }] });
 	}
 	return rows;
 }

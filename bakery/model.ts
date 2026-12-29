@@ -89,13 +89,13 @@ export function pausedBy(snapshot: StoreSnapshot, item: BacklogItem) {
 	for (const id of ancestors(snapshot, item)) if (snapshot.items.get(id)?.item.bakery?.pausedAt) return id;
 }
 
-export function dependencyBlock(snapshot: StoreSnapshot, item: BacklogItem) {
+export function dependencyBlock(snapshot: StoreSnapshot, item: BacklogItem, label = (id: string) => id) {
 	const blocked = item.dependsOn?.filter(id => snapshot.items.get(id)?.item.status !== "done");
 	if (!blocked?.length) return;
 	const parents = ancestors(snapshot, item);
 	return "Depends on " + blocked.map(id => {
 		const status = snapshot.items.get(id)?.item.status ?? "missing";
-		return `${id} (${parents.has(id) ? "ancestor cannot finish first; " : ""}${status})`;
+		return `${label(id)} (${parents.has(id) ? "ancestor cannot finish first; " : ""}${status})`;
 	}).join(", ");
 }
 

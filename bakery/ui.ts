@@ -8,7 +8,7 @@ import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
 import { type Activity, type App, assigned, isExecutionRoot, type Run, warningBanner } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
-import { failedRun, inbox, plain, type Row, tasks, workers } from "./views.ts";
+import { type Detail, failedRun, inbox, plain, type Row, tasks, workers } from "./views.ts";
 
 const tabs = ["Tasks", "Inbox", "Workers"] as const;
 const accent = (s: string) => `\x1b[1;36m${s}\x1b[0m`;
@@ -21,7 +21,6 @@ const editorTheme = { borderColor: accent, selectList: {
 	selectedPrefix: accent, selectedText: accent, description: muted, scrollInfo: muted, noMatch: muted,
 } };
 
-type Detail = string | Activity;
 const failure = (s: string) => `\x1b[1;31m${s}\x1b[0m`;
 const success = (s: string) => `\x1b[1;32m${s}\x1b[0m`;
 
@@ -35,6 +34,12 @@ const taskBadges = {
 function renderDetail(entry: Detail, width: number): string[] {
 	const wrap = (text: string, indent = 0) => text.split("\n").flatMap(line => wrapTextWithAnsi(plain(line), width - indent));
 	if (typeof entry === "string") return wrap(entry);
+	if (entry.kind === "field") {
+		const style = entry.tone ? { accent, warning, failure, success }[entry.tone] : (s: string) => s;
+		const label = muted(entry.label.padEnd(10));
+		if (width < 22) return [muted(entry.label), ...wrap(entry.text).map(style)];
+		return wrap(entry.text, 10).map((line, i) => (i ? "          " : label) + style(line));
+	}
 	if (entry.kind !== "tool") {
 		const lines = wrap(entry.text);
 		if (entry.kind === "marker") return ["", ...lines.map(muted)];
@@ -154,7 +159,7 @@ export class Dashboard implements Component, Focusable {
 			let line = offset, i = 0;
 			while (line >= chunks[i].length) line -= chunks[i++].length;
 			const entry = detail[i];
-			this.positions.set(history, typeof entry === "string" ? { offset } : { anchor: entry, offset: line });
+			this.positions.set(history, typeof entry === "string" || entry.kind === "field" ? { offset } : { anchor: entry, offset: line });
 		}
 		return Math.min(offset, max);
 	}
