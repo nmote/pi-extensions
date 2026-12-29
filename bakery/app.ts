@@ -4,11 +4,13 @@ import { readCosts } from "../exts/backlog/costs.ts";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
+import { pending } from "../exts/backlog/threads.ts";
 import { expandHome } from "../exts/backlog/repo.ts";
+import { publishActivity } from "../exts/shared/bakery-groups.ts";
 import { workerLimits } from "./policy.ts";
 import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
-import { assignment, hasAssignment } from "./prompt.ts";
+import { assignment, dependencyWarning, hasAssignment } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
 
@@ -69,7 +71,7 @@ export function startSession(recent: Run[], run: Run, session: string) {
 	run.model = previous.model;
 	run.activity = previous.activity;
 	run.discarded = previous.discarded;
-	append(run, { kind: "marker", text: `${new Date(run.started).toISOString()} · Resumed (${run.mode})` });
+	append(run, { kind: "marker", text: `${new Date(run.started).toISOString()} · Resumed` });
 }
 
 export function endSession(recent: Run[], run: Run, ended: number) {
@@ -163,6 +165,7 @@ export class Bakery implements App {
 	private reservations() { return [...this.jobs.keys(), ...this.survivors.keys()]; }
 
 	private async watch(limits: ReturnType<typeof workerLimits>) {
+		let published: string | undefined;
 		while (!this.state.stopping) {
 			this.wake = new AbortController();
 			try {
@@ -205,6 +208,12 @@ export class Bakery implements App {
 					this.state.active.push(run);
 					job.done = this.dispatch(job, snapshot);
 				}
+				const active = this.reservations(), failed = [...this.state.errors.keys()];
+				const key = JSON.stringify([active, failed]);
+				if (key !== published) {
+					publishActivity(this.store, active, failed);
+					published = key;
+				}
 				this.notify();
 			} catch (error) {
 				for (const id of this.jobs.keys()) this.interrupt(id, new Error(`Cannot monitor assignment: ${error}`));
@@ -222,7 +231,7 @@ export class Bakery implements App {
 
 	private async dispatch(job: Job, original: StoreSnapshot) {
 		const { run, cancel: { signal } } = job;
-		const { id, mode } = run;
+		const { id } = run;
 		try {
 			const stored = original.items.get(id)!;
 			const delivery = deliveryMode(original, stored.item);
@@ -230,21 +239,21 @@ export class Bakery implements App {
 				signal.throwIfAborted();
 				const others = this.reservations().filter(key => key !== id);
 				return !job.pausing && sameRepo(snapshot, original, id) && schedule(snapshot, this.state.errors, others).candidates
-					.some(next => next.id === id && next.mode === mode);
+					.some(next => next.id === id && next.recovery === run.recovery);
 			};
-			if (mode === "task" && delivery === "pr") return;
+			if (delivery === "pr") return;
 			await assertTaskStopped(this.store, id);
 			const ws = await workspace(this.store, stored.item, signal);
 			if (ws.release) this.held.set(id, ws.release);
 			let resume: string | undefined;
-			if (mode === "task" && ws.sessionFile && hasAssignment(id, SessionManager.open(ws.sessionFile).getBranch())) {
+			if (ws.sessionFile && hasAssignment(id, SessionManager.open(ws.sessionFile).getBranch())) {
 				const prior = this.state.recent.find(run => run.session === ws.session);
 				resume = prior?.outcome === "paused" ? "Pause lifted; check progress notes."
 					: prior && !prior.suspended ? "Retry after interruption; reconcile unfinished work."
 					: "Recover from the last recorded progress and check for interrupted work.";
 			}
 			const changed = new Error("Assignment changed during startup");
-			if (mode === "task" && stored.item.status === "open") {
+			if (stored.item.status === "open") {
 				await runBacklogOperations(this.store, [{ action: "update", id, status: "in_progress" }], {
 					cwd: ws.physical, scheduler: true, beforeWrite: snapshot => {
 						if (snapshot.items.get(id)?.item.status !== "open" || !eligible(snapshot)) throw changed;
@@ -252,25 +261,25 @@ export class Bakery implements App {
 				}).catch(error => { if (error !== changed) throw error; });
 			}
 			const start = await mutateTask(this.store, id, (item, snapshot) => {
-				if (!eligible(snapshot) || (mode === "task" && item.status !== "in_progress")) return;
+				if (!eligible(snapshot) || item.status !== "in_progress") return;
 				if (deliveryMode(snapshot, item) !== delivery) throw changed;
 				const data = item.bakery ??= {};
 				if (data.base !== ws.base || data.branch !== ws.branch || data.sessions?.at(-1) !== stored.item.bakery?.sessions?.at(-1)) {
 					throw new Error("Workspace changed during startup");
 				}
 				if (data.sessions?.at(-1) !== ws.session) (data.sessions ??= []).push(ws.session);
-				if (mode === "task") {
-					delete data.wait;
-					if (!resume) delete data.reviewed;
-				}
-				const updates = mode === "task" ? briefing(item, snapshot) : "";
-				return { updates, prompt: assignment(item, snapshot, mode, updates, delivery, resume) };
+				delete data.wait;
+				if (!resume) delete data.reviewed;
+				if (run.recovery) data.recovery = { reason: run.recovery, seen: false };
+				else if (data.recovery?.seen) delete data.recovery;
+				const updates = briefing(item, snapshot);
+				return { updates, blocker: dependencyBlock(snapshot, item), prompt: assignment(item, snapshot, updates, delivery, resume) };
 			});
 			if (!start || job.pausing) return;
 			signal.throwIfAborted();
 			startSession(this.state.recent, run, ws.session);
 			let sent = start.updates;
-			const worker = job.worker = this.startWorker({ ...ws, store: this.store, id, mode, delivery, prompt: start.prompt, onEvent: event => {
+			const worker = job.worker = this.startWorker({ ...ws, store: this.store, id, delivery, prompt: start.prompt, onEvent: event => {
 				if (event.type === "pause_compaction_failed") {
 					const text = `#${id} pause compaction failed: ${event.error}`;
 					append(run, { kind: "error", text });
@@ -280,6 +289,7 @@ export class Bakery implements App {
 				if (activity(run, event)) this.notify();
 			} });
 			this.notify();
+			let blocker = start.blocker;
 			let dependencyPaused = false;
 			const failed = (error: unknown) => { if (this.jobs.get(id) === job) this.interrupt(id, new Error(String(error))); };
 			job.monitor = snapshot => {
@@ -291,28 +301,30 @@ export class Bakery implements App {
 				}
 				if (deliveryMode(snapshot, current.item) !== delivery) throw new Error("Delivery authority changed; retry task");
 				this.pauseIfNeeded(job, snapshot);
-				if (job.pausing || mode !== "task" || dependencyPaused || current.item.bakery?.wait) return;
-				if (dependencyBlock(snapshot, current.item)) {
+				if (job.pausing || dependencyPaused || current.item.bakery?.wait) return;
+				const dependency = dependencyBlock(snapshot, current.item);
+				if (dependency && !blocker && !pending(snapshot).some(q => q.recipient === id)) {
 					dependencyPaused = true;
 					void worker.pause().catch(failed);
-				} else {
-					const updates = briefing(current.item, snapshot);
-					if (updates !== sent) {
-						sent = updates;
-						if (updates) void worker.steer(updates).catch(failed);
-					}
+					return;
+				}
+				const updates = briefing(current.item, snapshot);
+				if (dependency !== blocker || updates !== sent) {
+					const warning = dependency === blocker ? "" : dependency ? dependencyWarning(dependency) : "Prerequisites complete.";
+					blocker = dependency;
+					sent = updates;
+					if (warning || updates) void worker.steer([warning, updates].filter(Boolean).join("\n")).catch(failed);
 				}
 			};
 			run.outcome = await worker.done;
 			delete job.monitor;
 			if (run.outcome === "finished") {
 				await this.releaseWorkspace(id);
-				if (mode === "task" && (delivery !== "findings" || ws.physical !== ws.cwd)) {
+				if (delivery !== "findings" || ws.physical !== ws.cwd) {
 					await cleanup(this.store, stored.item, ws, delivery).catch(error => this.notice(`Cleanup: ${error}`));
 				}
 			} else if (signal.aborted || run.outcome === "interrupted") throw signal.reason ?? new Error("Interrupted; retry when ready");
-			run.suspended = run.outcome === "suspended" || run.outcome === "paused" ||
-				(run.outcome === "answered" && !!stored.item.bakery?.wait);
+			run.suspended = run.outcome === "suspended" || run.outcome === "paused";
 		} catch (error) {
 			await job.worker?.interrupt().catch(e => { if (e !== error) this.notice(e); });
 			run.outcome = String(error);

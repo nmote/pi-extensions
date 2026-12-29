@@ -78,8 +78,11 @@ try {
 		{ ...update, dependsOn: [outside] }, { ...append, id: outside }, { action: "delete", id: child }, { ...reply, version: 3 },
 	]) await assert.rejects(run(append, denied), /Bakery|outside/, JSON.stringify(denied));
 	assert.equal((await item(id)).body, "");
+	await mutateTask(store, id, root => { root.dependsOn = [other]; });
 	await run(delegate);
 	assert.equal((await item(planned)).assignedTo, "bakery");
+	await assert.rejects(run({ ...update, id, dependsOn: [] }), /outstanding assignment prerequisites/);
+	await mutateTask(store, id, root => { delete root.dependsOn; });
 	await assert.rejects(run({ ...update, id: grandchild, dependsOn: [id] }), /deadlock/);
 	await assert.rejects(run({ ...update, dependsOn: [other] }, { ...update, id: grandchild, dependsOn: [child] }), /deadlock/);
 	await assert.rejects(run({ ...update, dependsOn: [other] }, { ...update, parent: other }), /deadlock/);
@@ -100,7 +103,7 @@ try {
 	await mutateTask(store, id, root => { root.title = "External"; });
 	await run(append, append);
 	assert.equal((await item(id)).bakery?.reviewed, undefined);
-	process.env.BAKERY_MODE = "answer";
+	delete process.env.BAKERY_MODE;
 	await run({ action: "read", id: outside });
 	await assert.rejects(run(append), /only list and read/);
 	process.env.BAKERY_MODE = "task";

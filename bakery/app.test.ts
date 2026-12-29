@@ -14,7 +14,7 @@ const cwd = realpathSync(mkdtempSync(join(tmpdir(), "bakery-monitor-")));
 const store = new BacklogStore(join(cwd, "backlog"));
 const id = "aaaaaa", child = "bbbbbb", other = "cccccc";
 const worker = "session";
-const session = (session: string): Run => ({ id, session, mode: "task", started: 0, tokens: 0, activity: [] });
+const session = (session: string): Run => ({ id, session, started: 0, tokens: 0, activity: [] });
 const transcript = session("transcript");
 const assignment = "Assignment: " + "a".repeat(2500);
 const steering = "Update: " + "b".repeat(2500);
@@ -58,7 +58,7 @@ try {
 	const config = (delivery: string) => writeFileSync(join(cwd, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery } } }));
 	assert.equal(await next(), undefined);
 	config("pr");
-	assert.deepEqual(await next(), { id: child, mode: "task" });
+	assert.deepEqual(await next(), { id: child });
 	held.set(child, "failed");
 	assert.equal(await next(), undefined, "PR roots require draft PR delivery");
 	held.clear();
@@ -66,25 +66,25 @@ try {
 	await mutateTask(store, child, item => { item.repos = [join(cwd, "unknown")]; });
 	assert.equal((await next())?.id, id, "a missing child policy does not stall eligible work");
 	await mutateTask(store, child, item => { item.repos = [cwd]; });
-	assert.deepEqual(await next(), { id: child, mode: "task" });
+	assert.deepEqual(await next(), { id: child });
+	await mutateTask(store, id, (parent, snapshot) => {
+		parent.dependsOn = [other];
+		assert(suspend(snapshot, id, "Need branch"));
+	});
 	const thread = await mutateTask(store, child, (target, snapshot) => {
 		const question = ask(target, "Which architecture?", "question");
 		suspend(snapshot, child, "Need decision");
 		return question.id;
 	});
-	await mutateTask(store, id, (parent, snapshot) => {
-		parent.dependsOn = [other];
-		suspend(snapshot, id, "Need branch");
-	});
-	assert.deepEqual(schedule(await store.load(), held).candidates, [{ id, mode: "answer" }, { id: other, mode: "task" }]);
-	assert.deepEqual(schedule(await store.load(), held, [child]).candidates[0], { id, mode: "answer" });
+	assert.deepEqual(schedule(await store.load(), held).candidates, [{ id }, { id: other }]);
+	assert.deepEqual(schedule(await store.load(), held, [child]).candidates[0], { id });
 	held.set(id, "failed");
 	assert.equal((await next())?.id, other);
 	held.clear();
 	delete process.env.BAKERY_ID;
 	const dashboard = new Bakery(store);
 	await dashboard.setPaused(id, true);
-	assert.deepEqual(schedule(await store.load(), held).candidates, [{ id: other, mode: "task" }], "even supervisor replies wait");
+	assert.deepEqual(schedule(await store.load(), held).candidates, [{ id: other }], "even supervisor replies wait");
 	await dashboard.setPaused(child, true);
 	await mutateTask(store, child, (_, snapshot) => respond(snapshot, child, thread, 1, id, "answer", "arm64"));
 	await dashboard.setPaused(id, false);
@@ -161,7 +161,42 @@ try {
 	assert.deepEqual(ready(), [other, child, id]);
 	ask(leaf, "Which interface?", "question");
 	assert.deepEqual(schedule(nested, held).candidates, [
-		{ id: child, mode: "answer" }, { id: other, mode: "task" }, { id, mode: "task" },
+		{ id: child }, { id: other }, { id },
 	]);
-	assert.deepEqual(ready(child), [other, id], "a running session reserves both modes");
+	assert.deepEqual(ready(child), [other, id], "a running supervisor receives updates in place");
+
+	// The leaf needs its grandparent. Either a human answer or a sibling
+	// handoff can wake the grandparent without resolving that request.
+	const request = leaf.bakery!.threads![0];
+	respond(nested, other, request.id, 1, child, "escalate", "");
+	assert(suspend(nested, other, "Need interface"));
+	acknowledge(root, nested, briefing(root, nested));
+	const escape: BacklogItem = { ...leaf, id: "dddddd", parent: id, bakery: undefined };
+	nested.items.set(escape.id, { item: escape, revision: "" });
+	assert(suspend(nested, child, "Need leaf"));
+	assert(suspend(nested, id, "Await another handoff"));
+	assert.deepEqual(ready(), [escape.id]);
+	const outside = { ...escape, id: "eeeeee", parent: undefined };
+	nested.items.set(outside.id, { item: outside, revision: "" });
+	root.parent = outside.id;
+	assert(suspend(nested, outside.id, "Await subtree"));
+	escape.dependsOn = [child, "ffffff"];
+	nested.items.set("ffffff", { item: { ...outside, id: "ffffff", bakery: undefined }, revision: "" });
+	const recovery = schedule(nested, held).candidates[0];
+	assert.equal(recovery.id, id, "wake the highest participant, not the downstream waiter");
+	assert.match(recovery.recovery!, /aaaaaa awaits child bbbbbb.*bbbbbb awaits child cccccc.*cccccc needs answer .* from aaaaaa.*dddddd requires bbbbbb/);
+	assert.deepEqual(ready(other), ["ffffff"], "a running worker can still progress");
+	held.set(child, "failed");
+	assert.deepEqual(ready(), ["ffffff"]);
+	held.clear();
+	escape.bakery = { pausedAt: "1" };
+	assert.deepEqual(ready(), ["ffffff"]);
+	delete escape.bakery;
+	root.bakery!.recovery = { reason: recovery.recovery!, seen: false };
+	assert.deepEqual(schedule(nested, held).candidates[0], recovery, "interrupted recovery replays until delivered");
+	acknowledge(root, nested, briefing(root, nested));
+	assert.match(schedule(nested, held).blockers.get(id)!, /Human intervention/);
+	delete root.bakery!.recovery;
+	ask(middle, "Permission?", "guidance_change");
+	assert.deepEqual(ready(), ["ffffff"], "human input breaks the cycle");
 } finally { rmSync(cwd, { recursive: true, force: true }); }

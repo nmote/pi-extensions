@@ -1,12 +1,13 @@
 import type { CompactTask } from "../exts/background-tasks/widget.ts";
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
-import { pending, type Pending, unseenCheckpoints, wakeReason } from "../exts/backlog/threads.ts";
+import { pending, type Pending, unseenCheckpoints, unseenQuestion, wakeReason } from "../exts/backlog/threads.ts";
 import { nonCode } from "../exts/backlog/task.ts";
 import { MissingPolicy, policy } from "./policy.ts";
+import { recoveryGroups, stalled } from "./waits.ts";
 
 export interface Dispatch {
 	id: string;
-	mode: "task" | "answer";
+	recovery?: string;
 }
 export type Activity =
 	| { kind: "bakery" | "assistant" | "error" | "marker"; text: string }
@@ -92,6 +93,11 @@ function oldest(a: BacklogItem, b: BacklogItem) {
 export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, string>, active: Iterable<string> = []) {
 	const requests = pending(snapshot);
 	const owed = new Set(requests.map(q => q.recipient));
+	const fresh = new Set(requests.filter(q => {
+		const item = snapshot.items.get(q.recipient)?.item;
+		return item && unseenQuestion(item, q);
+	}).map(q => q.recipient));
+	const idle = new Map<string, boolean>();
 	const inbox = requests.filter(q => q.recipient === "human");
 	const blockers = new Map(snapshot.errors);
 	const missingPolicies = new Set<string>();
@@ -122,29 +128,37 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 			} else blockers.set(id, String(error));
 			continue;
 		}
-		if (errors.has(id)) continue;
-		if (owed.has(id)) supervisors.push(item);
+		if (errors.has(id) || reserved.has(id)) continue;
 		if (mode === "pr") { blockers.set(id, "Draft PR delivery is not available yet"); continue; }
+		const wake = wakeReason(snapshot, id);
+		if (fresh.has(id) || wake === "question") { supervisors.push(item); continue; }
+		const wait = !wake && item.bakery?.wait;
+		idle.set(id, !!wait);
 		const dependency = dependencyBlock(snapshot, item);
 		if (dependency) { blockers.set(id, dependency); continue; }
-		if (item.bakery?.wait) {
-			const wake = wakeReason(snapshot, id);
-			if (!wake) { blockers.set(id, item.bakery.wait.reason); continue; }
-			awakened.add(id);
-			if (wake === "handoff") handoffs.add(id);
-		}
-		if (!reserved.has(id) && !owed.has(id)) tasks.push(item);
+		if (wait) { blockers.set(id, wait.reason); continue; }
+		if (wake) awakened.add(id);
+		if (wake === "handoff") handoffs.add(id);
+		tasks.push(item);
 	}
 	for (const request of requests) {
-		if (request.recipient === "human") continue;
+		if (request.recipient === "human" || !idle.get(request.origin)) continue;
 		const reason = errors.get(request.recipient) ?? blockers.get(request.recipient);
-		if (reason && !supervisors.some(s => s.id === request.recipient)) {
-			blockers.set(request.origin, `Awaiting ${request.recipient}: ${reason}`);
-		}
+		if (reason) blockers.set(request.origin, `Awaiting ${request.recipient}: ${reason}`);
 	}
-	const candidates: Dispatch[] = [];
-	for (const { id } of supervisors.sort(oldest)) {
-		if (!reserved.has(id)) candidates.push({ id, mode: "answer" });
+	const candidates: Dispatch[] = supervisors.sort(oldest).map(({ id }) => ({ id }));
+	const deadlocks = recoveryGroups(stalled(snapshot, requests, idle));
+	for (const { reached, reason } of deadlocks) {
+		const participants = [...reached].map(id => snapshot.items.get(id)!.item);
+		const supervisor = participants.filter(item => owed.has(item.id) || participants.some(child => child.parent === item.id))
+			.sort((a, b) => ancestors(snapshot, a).size - ancestors(snapshot, b).size || oldest(a, b))[0];
+		const attempt = supervisor?.bakery?.recovery;
+		if (!supervisor || (attempt?.seen && attempt.reason === reason)) {
+			for (const id of reached) blockers.set(id, `Human intervention required: ${reason}`);
+		} else {
+			blockers.delete(supervisor.id);
+			candidates.push({ id: supervisor.id, recovery: reason });
+		}
 	}
 	// Order nested handoffs outermost first, then ordinary tasks from the leaves up.
 	const priority = new Set(tasks.filter(item => handoffs.has(item.id)).map(item => item.id));
@@ -165,6 +179,6 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		if (left !== undefined || right !== undefined) return (left ?? Infinity) - (right ?? Infinity) || oldest(a, b);
 		return (height.get(a.id) ?? 0) - (height.get(b.id) ?? 0) || rank(a) - rank(b) || oldest(a, b);
 	});
-	for (const { id } of tasks) candidates.push({ id, mode: "task" });
-	return { candidates, inbox, blockers, missingPolicies };
+	for (const { id } of tasks) candidates.push({ id });
+	return { candidates, inbox, blockers, missingPolicies, deadlocks };
 }

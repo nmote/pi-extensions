@@ -20,8 +20,8 @@ const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", 
 const read = async () => (await store.load()).items.get(id)!.item;
 const input = { summary: "Result", validation: "Test passed", integration: "Review locally" };
 
-function worker(mode: "task" | "answer") {
-	Object.assign(process.env, { BAKERY_ID: id, BAKERY_SESSION: session, BAKERY_MODE: mode, BAKERY_ROOT: cwd, PI_BACKLOG_DIR: store.dir });
+function worker() {
+	Object.assign(process.env, { BAKERY_ID: id, BAKERY_SESSION: session, BAKERY_MODE: "task", BAKERY_ROOT: cwd, PI_BACKLOG_DIR: store.dir });
 	const tools = new Map<string, any>();
 	const notices: string[] = [];
 	let busy = false;
@@ -39,7 +39,7 @@ function worker(mode: "task" | "answer") {
 	return { notices, tools, setBusy(value: boolean) { busy = value; },
 		async call(name: string, params: object, interrupt = false) {
 			const result = await tools.get(name).execute("call", params, undefined, undefined, ctx);
-			if (!interrupt && mode === "task") await messageEnd({ message: { role: "toolResult", toolName: name, content: result.content } });
+			if (!interrupt) await messageEnd({ message: { role: "toolResult", toolName: name, content: result.content } });
 			return result;
 		} };
 }
@@ -61,7 +61,7 @@ try {
 	await store.commit(new Map([[id, formatItem(item)], [item.parent, formatItem({ ...item, id: item.parent, parent: undefined, bakery: undefined })]]), []);
 	await writeFile(join(store.dir, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery: "pr" } } }));
 	process.env.BAKERY_RUN_DIR = await mkdtemp(join(store.dir, "run-"));
-	const task = worker("task");
+	const task = worker();
 	const deliver = () => task.call("finish", input);
 	await assert.rejects(deliver(), /task branch/);
 	git("switch", "-qc", "feature");
@@ -84,7 +84,7 @@ try {
 	delete process.env.BAKERY_RUN_DIR;
 	const first = git("rev-parse", "HEAD");
 	assert.equal((await task.call("checkpoint", input)).terminate, false);
-	await worker("task").call("checkpoint", input);
+	await worker().call("checkpoint", input);
 	assert.equal((await read()).bakery?.checkpoints?.length, 1);
 	git("switch", "-qc", "child", base);
 	const integrate = async (text: string, previous?: string) => {
@@ -97,7 +97,7 @@ try {
 		});
 		git("switch", "-q", "feature");
 		git("cherry-pick", previous ? `${previous}..${commit}` : commit);
-		const lost = await worker("task").call("checkpoint", input, true);
+		const lost = await worker().call("checkpoint", input, true);
 		assert.match(lost.content[0].text, /Not delivered/);
 		assert.deepEqual((await task.call("checkpoint", input)).content, lost.content);
 		await assert.rejects(task.call("checkpoint", { ...input, integrated: [base] }), /Unknown child handoff/);
@@ -132,7 +132,7 @@ try {
 
 	delete item.parent;
 	await store.commit(new Map([[id, formatItem(item)]]), [child, "abcdef"]);
-	const next = worker("task");
+	const next = worker();
 	const wait = () => next.call("suspend", { reason: "Decision" });
 	await next.call("ask", { question: "Which?" });
 	await assert.rejects(next.call("finish", input), /Outstanding questions/);
@@ -153,21 +153,37 @@ try {
 
 	await store.commit(new Map([[child, formatItem({ ...item, id: child, parent: id, bakery: undefined })]]), []);
 	const questions = await mutateTask(store, child, item => [ask(item, "How?", "question"), ask(item, "When?", "question")]);
-	const supervisor = worker("answer");
-	assert.deepEqual([...supervisor.tools.keys()], ["answer", "escalate"]);
+	await mutateTask(store, id, item => { delete item.bakery!.wait; item.dependsOn = [child]; });
+	const supervisor = worker();
+	const race = await supervisor.call("suspend", { reason: "Decision" }, true);
+	assert.match(race.content[0].text, /Not suspended.*How\?.*When\?/s);
+	assert.deepEqual((await supervisor.call("suspend", { reason: "Decision" })).content, race.content);
+	await assert.rejects(supervisor.call("checkpoint", input), /Depends on/);
 	await supervisor.call("escalate", { origin: child, thread: questions[0].id, version: 1 });
 	assert.deepEqual(supervisor.notices, []);
 	const answer = () => supervisor.call("answer", { origin: child, thread: questions[1].id, version: 1, text: "Today" });
 	await mutateTask(store, id, item => { delete item.assignedTo; });
 	await assert.rejects(answer(), /assignment/);
 	await mutateTask(store, id, item => { item.assignedTo = "bakery"; });
-	await answer();
-	assert.deepEqual(supervisor.notices, ["answered"]);
-	assert.deepEqual((await read()).bakery?.wait, prior);
+	assert.equal((await answer()).terminate, false);
+	assert.deepEqual(supervisor.notices, []);
+	await supervisor.call("ask", { question: "Further advice?" });
+	assert.equal((await supervisor.call("suspend", { reason: "Advice" })).terminate, true);
+
+	await writeFile(join(store.dir, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery: "local" } } }));
+	await store.commit(new Map([[id, formatItem(item)], [child, formatItem({ ...item, id: child, parent: id, bakery: { wait: { reason: "Reply" } } })]]), []);
+	await mutateTask(store, child, child => ask(child, "Ready?", "question"));
+	const deferred = worker();
+	assert.match((await deferred.call("finish", input)).content[0].text, /Not delivered.*Ready\?/s);
+	const defer = () => deferred.call("suspend", { reason: "Need child" });
+	await assert.rejects(defer(), /Wait deadlock: abc123 awaits child def456.*needs answer.*abc123/);
+	assert.equal((await read()).bakery?.wait, undefined);
+	await deferred.call("ask", { question: "Can we proceed?" });
+	assert.equal((await defer()).terminate, true, "a human decision can wake the supervisor");
 
 	await store.commit(new Map([[id, formatItem({ ...item, title: "[non-code] Investigation only" })]]), [child]);
 	process.env.BAKERY_DELIVERY = "findings";
-	const investigation = worker("task");
+	const investigation = worker();
 	await assert.rejects(investigation.call("finish", input), /external description/);
 	await mutateTask(store, id, item => { item.bakery!.reviewed = descriptionKey(item); });
 	await assert.rejects(investigation.call("checkpoint", input), /code task/);

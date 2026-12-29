@@ -373,7 +373,7 @@ function appendLog(
 }
 
 function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: BacklogOperation, repo: string): void {
-	assert(process.env.BAKERY_MODE === "task" && !process.env[SUBAGENT_TOKEN_ENV], "Bakery assistants and answer workers can only list and read backlog items");
+	assert(process.env.BAKERY_MODE === "task" && !process.env[SUBAGENT_TOKEN_ENV], "Only active Bakery task workers can modify backlog items; assistants can only list and read");
 	assert(root.assignedTo === "bakery" && !isTerminal(root) && !root.bakery?.wait, "Inactive Bakery assignment");
 	const session = root.bakery?.sessions?.at(-1);
 	assert(session && session === process.env.BAKERY_SESSION, "Missing or stale Bakery session");
@@ -401,7 +401,9 @@ function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: Backlog
 		assert(!repos || (repos.length === 1 && repos[0] === repo), "Bakery children must target the assigned repository");
 	}
 	if (op.action === "append") return;
-	assert(!blockers(snapshot, root).length, "Blocked Bakery assignment: only progress logs permitted");
+	if (target === root && op.dependsOn !== undefined) {
+		assert(!blockers(snapshot, root).length, "Cannot remove outstanding assignment prerequisites");
+	}
 	if (op.action === "add" || op.parent !== undefined) {
 		const parent = snapshot.items.get(op.parent as string)?.item;
 		assert(target !== root && parent && inScope(parent.id), "Bakery requires a parent within the assignment and cannot move its root");

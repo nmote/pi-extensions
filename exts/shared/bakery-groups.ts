@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -56,6 +56,20 @@ export async function acquireScheduler(store: BacklogStore): Promise<() => Promi
 		await release();
 		throw error;
 	}
+}
+
+// A worker checking a proposed wait cannot infer active runs or error holds
+// from backlog items. Only the scheduler writes this per-process snapshot.
+export function publishActivity(store: BacklogStore, active: string[], failed: string[]) {
+	const path = join(store.dir, ".bakery", "activity.json");
+	const temp = `${path}.${randomUUID()}`;
+	writeFileSync(temp, JSON.stringify({ active, failed }), { flag: "wx", mode: 0o600 });
+	renameSync(temp, path);
+}
+
+export function schedulerActivity(store: BacklogStore): { active: string[]; failed: string[] } {
+	if (!process.env.BAKERY_RUN_DIR) return { active: [], failed: [] };
+	return JSON.parse(readFileSync(join(store.dir, ".bakery", "activity.json"), "utf8"));
 }
 
 export async function assertTaskStopped(store: BacklogStore, id: string): Promise<void> {

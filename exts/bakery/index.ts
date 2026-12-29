@@ -3,22 +3,22 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { defaultBranch } from "../../bakery/policy.ts";
-import { assigned, dependencyBlock, pausedBy } from "../../bakery/model.ts";
+import { assigned, dependencyBlock, pausedBy, schedule } from "../../bakery/model.ts";
 import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
 import type { CompactTask } from "../background-tasks/widget.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../backlog/association.ts";
 import { expandHome } from "../backlog/repo.ts";
 import { backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
-import { acknowledge, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
-import { ask, pending, preview, respond, suspend, takeUpdates } from "../backlog/threads.ts";
-import { runPaused } from "../shared/bakery-groups.ts";
+import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
+import { ask, preview, respond, suspend, takeUpdates } from "../backlog/threads.ts";
+import { runPaused, schedulerActivity } from "../shared/bakery-groups.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { repository } from "../worktrees/git.ts";
 import { guardSessions } from "../worktrees/guard.ts";
 import { deliverySchema, deliver } from "./delivery.ts";
 import { withRepoLock } from "./local.ts";
 
-type Outcome = "suspended" | "finished" | "answered";
+type Outcome = "suspended" | "finished";
 function notify(ctx: ExtensionContext, type: Outcome | "failure" | "ready" | "waiting", reason?: string) {
 	ctx.ui.notify(`bakery:${JSON.stringify({ type, reason })}`, "info");
 }
@@ -35,7 +35,6 @@ export default function bakery(pi: ExtensionAPI) {
 	guardSessions(pi);
 	if (process.env[SUBAGENT_TOKEN_ENV]) return;
 	const store = new BacklogStore(backlogDir());
-	const mode = process.env.BAKERY_MODE;
 	const sessionId = process.env.BAKERY_SESSION;
 	const root = process.env.BAKERY_ROOT;
 	const token = process.env.BAKERY_WORKTREE_TOKEN;
@@ -60,10 +59,7 @@ export default function bakery(pi: ExtensionAPI) {
 		if (stopped || !item || !assigned(item) || item.repos.length !== 1 || realpathSync(expandHome(item.repos[0])) !== root ||
 			!sessionId || item.bakery?.sessions?.at(-1) !== sessionId) throw new Error("Bakery assignment or session changed");
 		if (!allowPaused && (runPaused() || pausedBy(snapshot, item))) throw new Error("Bakery paused; record progress and end the turn");
-		if (mode === "task") {
-			const blocker = dependencyBlock(snapshot, item) ?? item.bakery.wait?.reason;
-			if (blocker) throw new Error(blocker);
-		}
+		if (item.bakery.wait) throw new Error(item.bakery.wait.reason);
 	};
 
 	async function checkWorkspace() {
@@ -88,7 +84,7 @@ export default function bakery(pi: ExtensionAPI) {
 			const active = pi.getActiveTools();
 			const missing = tools.filter(name => !active.includes(name));
 			if (missing.length) throw new Error(`Missing Bakery tools: ${missing.join(", ")}`);
-			if (mode === "task" && (!outstanding || !pi.getCommands().some(c => c.name === "autonomous"))) {
+			if (!outstanding || !pi.getCommands().some(c => c.name === "autonomous")) {
 				throw new Error("Missing background tasks or autonomy");
 			}
 			if (associatedItem(ctx.sessionManager) !== id) pi.appendEntry(ASSOCIATION_ENTRY, { id, sessionId });
@@ -116,35 +112,14 @@ export default function bakery(pi: ExtensionAPI) {
 				origin: Type.String(), thread: Type.String(), version: Type.Integer({ minimum: 1 }),
 				text: name === "answer" ? Type.String() : Type.Optional(Type.String()),
 			}),
-			async execute(_, { origin, thread, version, text }, signal, _update, ctx) {
-				const done = await mutateTask(store, origin, (_item, snapshot) => {
+			async execute(_, { origin, thread, version, text }, signal) {
+				await mutateTask(store, origin, (_item, snapshot) => {
 					check(snapshot, signal);
 					respond(snapshot, origin, thread, version, id, name, text ?? "");
-					return mode === "answer" && !pending(snapshot).some(q => q.recipient === id);
 				});
-				return done ? complete(ctx, "answered") : result("Response recorded.");
+				return result("Response recorded. Continue task execution.");
 			},
 		});
-	}
-	if (mode === "answer") {
-		let windingDown = false;
-		pi.registerCommand("bakery-pause", {
-			description: "Stop supervisor reminders for this run",
-			async handler() { windingDown = true; },
-		});
-		pi.on("agent_before_settle", async (event, ctx) => {
-			if (stopped || event.outcome !== "completed" || event.continue) return;
-			const snapshot = await store.load();
-			if (windingDown) return;
-			check(snapshot, ctx.signal, true);
-			const owed = pending(snapshot).filter(q => q.recipient === id);
-			if (!owed.length) { complete(ctx, "answered"); return; }
-			return { entries: [...event.entries, {
-				type: "custom_message", customType: "bakery-questions", display: true,
-				content: `Answer or escalate the remaining questions: ${JSON.stringify(owed)}`,
-			}], continue: true };
-		});
-		return;
 	}
 
 	pi.on("message_end", async ({ message }) => {
@@ -156,7 +131,7 @@ export default function bakery(pi: ExtensionAPI) {
 			message.content.map(part => part.type === "text" ? part.text : "").join("\n");
 		await mutateTask(store, id, (item, snapshot) => {
 			if (!assigned(item) || item.bakery?.wait || item.bakery?.sessions?.at(-1) !== sessionId) return;
-			if (message.role === "user") acknowledge(item, snapshot, text);
+			if (message.role === "user" || message.toolName === "suspend") acknowledge(item, snapshot, text);
 			else {
 				const updates = preview(snapshot, id).join("\n");
 				if (updates && text.endsWith(`\n${updates}`)) takeUpdates(snapshot, id);
@@ -193,15 +168,23 @@ export default function bakery(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...action, name: "suspend", label: "Suspend",
-		description: "Call alone when no independent authorized work remains. Give a reason. Requires an outstanding question or unfinished direct child. Continue on any answer, child checkpoint, completion or drop.",
+		description: "Call alone when no independent authorized work remains. Give a reason. Requires a pending request for an answer, unfinished direct child or unmet prerequisite. You may defer routed questions if another event can wake you.",
 		parameters: Type.Object({ reason: Type.String({ pattern: "\\S" }) }),
 		async execute(_, { reason }, signal, _update, ctx) {
-			const updates = await mutateTask(store, id, (_item, snapshot) => {
+			const updates = await mutateTask(store, id, (item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
-				if (!suspend(snapshot, id, reason)) return preview(snapshot, id);
+				const unseen = briefing(item, snapshot);
+				if (unseen) return unseen;
+				suspend(snapshot, id, reason);
+				const { active, failed } = schedulerActivity(store);
+				// A worker shutting down after suspend is not a live escape.
+				const running = active.filter(key => !snapshot.items.get(key)?.item.bakery?.wait);
+				const { deadlocks } = schedule(snapshot, new Map(failed.map(key => [key, "failed"])), running);
+				const cycle = deadlocks.find(group => group.reached.has(id));
+				if (cycle) throw new Error(cycle.reason);
 			});
-			return updates ? result(`Not suspended. Continue with:\n${updates.join("\n")}`) : complete(ctx, "suspended");
+			return updates ? result(`Not suspended. Continue with:\n${updates}`) : complete(ctx, "suspended");
 		},
 	});
 	for (const name of ["checkpoint", "finish"] as const) pi.registerTool({
@@ -215,6 +198,8 @@ export default function bakery(pi: ExtensionAPI) {
 			const attempt = (target?: string, prepared?: string) => mutateTask(store, id, async (item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
+				const dependency = dependencyBlock(snapshot, item);
+				if (dependency) throw new Error(dependency);
 				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error("Reconcile the latest external description update before delivery");
 				const unseen = preview(snapshot, id);
 				if (unseen.length) return { updates: unseen };

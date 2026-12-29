@@ -19,7 +19,7 @@ The footer shows `#ID` across reloads, tree navigation and resumes. Association 
 
 `read` includes Bakery threads. In interactive Pi, ask the agent to relay an answer with `reply` (`id`, `threadId`, `version` from `read`, and `text`). Replies identify the session and reject stale thread versions. Answer guidance requests yourself in Bakery.
 
-Bakery task workers can read all items but only maintain their assigned item and descendants. New children use the worker’s repository and inherit assignment unless added with `assignedTo: ""`. To delegate an unassigned open direct child targeting only that repository, update only `assignedTo` to `"bakery"`. This pins the worker’s committed tip at assignment. Only the worker’s `finish` can complete its item; subagents and answer-only workers have read-only backlog access.
+Bakery task workers can read all items but only maintain their assigned item and descendants. New children use the worker’s repository and inherit assignment unless added with `assignedTo: ""`. To delegate an unassigned open direct child targeting only that repository, update only `assignedTo` to `"bakery"`. This pins the worker’s committed tip at assignment. Only the worker’s `finish` can complete its item; subagents have read-only backlog access.
 
 Parent links allow five levels, counting roots as level one. Reparenting must fit the entire subtree within that limit.
 

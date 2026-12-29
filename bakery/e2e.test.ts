@@ -7,7 +7,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readCosts } from "../exts/backlog/costs.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
-import { ask, pending, respond, suspend } from "../exts/backlog/threads.ts";
+import { ask, pending, respond, suspend, takeUpdates } from "../exts/backlog/threads.ts";
 import { Bakery } from "./app.ts";
 import type { Run } from "./model.ts";
 import "./fixtures/proc.ts";
@@ -257,4 +257,25 @@ try {
 	const escalated = await store.load();
 	assert.equal(pending(escalated).find(q => q.thread.id === question)?.recipient, "human");
 	assert.equal(escalated.items.get("kkkkkk")!.item.bakery?.wait?.reason, "Await child");
+
+	// Removing an independent child leaves the supervisor and requester stuck.
+	items.clear();
+	add("rrrrrr", "FIXTURE_RECOVERY");
+	add("ssssss", "Requester", { parent: "rrrrrr" });
+	add("tttttt", "Escape", { parent: "rrrrrr" });
+	await store.commit(items, []);
+	await mutateTask(store, "ssssss", (item, snapshot) => {
+		ask(item, "Which interface?", "question");
+		assert(suspend(snapshot, item.id, "Need decision"));
+	});
+	await mutateTask(store, "rrrrrr", (item, snapshot) => {
+		takeUpdates(snapshot, item.id);
+		assert(suspend(snapshot, item.id, "Need escape"));
+	});
+	await store.commit(new Map(), ["tttttt"]);
+	const [recovered] = await run(1);
+	assert.equal(recovered.id, "rrrrrr");
+	assert.match(prompt(recovered), /Wait deadlock: rrrrrr awaits child ssssss.*needs answer.*rrrrrr/);
+	assert.equal(recovered.outcome, "suspended", JSON.stringify(recovered));
+	assert.equal(pending(await store.load()).find(q => q.origin === "ssssss")?.recipient, "human");
 } finally { rmSync(root, { recursive: true, force: true }); }
