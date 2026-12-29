@@ -1,6 +1,10 @@
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { BacklogItem } from "../exts/backlog/store.ts";
 import { acceptedAt, type Pending } from "../exts/backlog/threads.ts";
 import { type Activity, ancestors, pausedBy, type Run, type View } from "./model.ts";
+
+// Backlog and worker output may contain terminal commands, including OSC clipboard writes.
+export const plain = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
 
 export interface Row {
 	key: string;
@@ -133,6 +137,10 @@ export function failedRun(view: View, id: string) {
 	return latest?.outcome === view.errors.get(id) ? latest : undefined;
 }
 
+function padCell(text: string, width: number) {
+	return text + " ".repeat(width - visibleWidth(text));
+}
+
 export function workers(view: View): Row[] {
 	const rows: Row[] = [];
 	const runs = [
@@ -140,18 +148,38 @@ export function workers(view: View): Row[] {
 		...view.recent.filter(run => run.suspended),
 		...view.recent.filter(run => !run.suspended),
 	];
-	for (const run of runs) {
-		const { id, mode, started, ended, model, tokens, outcome } = run;
-		const seconds = Math.max(0, Math.floor(((run.priorMs ?? 0) + (ended ?? Date.now()) - started) / 1000));
-		const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+	const now = Date.now();
+	const entries = runs.map(run => {
+		const { started, ended, outcome } = run;
+		const seconds = Math.max(0, Math.floor(((run.priorMs ?? 0) + (ended ?? now) - started) / 1000));
+		const minutes = Math.floor(seconds / 60);
+		const clock = minutes < 60 ? String(minutes) : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
+		const elapsed = `${clock}:${String(seconds % 60).padStart(2, "0")}`;
 		const cost = run.cost === undefined ? "cost n/a" : `$${run.cost.toFixed(3)}`;
 		const status = run.suspended ? "suspended" : outcome ?? "running";
-		const label = `#${id}  ${mode} · ${elapsed} · ${status} · ${model ?? "…"} · ${tokens} tokens · ${cost}`;
+		return { run, elapsed, cost, status, model: plain(run.model ?? "…"), tokens: `${run.tokens} tokens` };
+	});
+	const idWidth = Math.max(0, ...runs.map(r => r.id.length), ...Array.from(view.errors.keys(), id => id.length));
+	const modeWidth = Math.max(0, ...runs.map(r => r.mode.length));
+	const timeWidth = Math.max("hh:mm:ss".length, ...entries.map(e => e.elapsed.length));
+	const statusWidth = "interrupted".length;
+	const modelWidth = Math.max(0, ...entries.map(e => visibleWidth(e.model)));
+	const tokenWidth = Math.max(0, ...entries.map(e => e.tokens.length));
+	for (const { run, elapsed, cost, status, model, tokens } of entries) {
+		const { id, mode, started } = run;
+		const summary = `#${id}  ${mode} · ${elapsed} · ${status} · ${model} · ${tokens} · ${cost}`;
+		// Outcomes can be arbitrary errors. Keep the full text in the detail pane.
+		const state = stripTerminalSequences(truncateToWidth(plain(status), statusWidth, "…"));
+		const label = [
+			`#${id.padEnd(idWidth)}  ${mode.padEnd(modeWidth)}`, elapsed.padStart(timeWidth),
+			padCell(state, statusWidth), padCell(model, modelWidth),
+			tokens.padStart(tokenWidth), cost,
+		].join(" · ");
 		rows.push({ key: run.session ?? `${id}:${started}`, id, label, run,
-			detail: () => [view.snapshot.items.get(id)?.item.title ?? "", ...run.activity, "", label] });
+			detail: () => [view.snapshot.items.get(id)?.item.title ?? "", ...run.activity, "", summary] });
 	}
 	for (const [id, error] of view.errors) {
-		if (!failedRun(view, id)) rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [{ kind: "error", text: error }] });
+		if (!failedRun(view, id)) rows.push({ key: id, id, label: `#${id.padEnd(idWidth)}  ! ${error}`, detail: () => [{ kind: "error", text: error }] });
 	}
 	return rows;
 }

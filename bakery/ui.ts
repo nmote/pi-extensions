@@ -8,14 +8,12 @@ import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
 import type { Activity, App, Run } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
-import { failedRun, inbox, type Row, tasks, workers } from "./views.ts";
+import { failedRun, inbox, plain, type Row, tasks, workers } from "./views.ts";
 
 const tabs = ["Tasks", "Inbox", "Workers"] as const;
 const accent = (s: string) => `\x1b[1;36m${s}\x1b[0m`;
 const warning = (s: string) => `\x1b[1;33m${s}\x1b[0m`;
 const muted = (s: string) => `\x1b[2m${s}\x1b[0m`;
-// Backlog and worker output may contain terminal commands, including OSC clipboard writes.
-const plain = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
 const taskTheme = {
 	fg: (color: "accent" | "warning" | "dim", text: string) => ({ accent, warning, dim: muted })[color](plain(text)),
 };
