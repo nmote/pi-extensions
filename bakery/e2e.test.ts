@@ -122,7 +122,7 @@ try {
 	assert.equal(before.items.get("cccccc")!.item.status, "in_progress");
 	assert.equal(before.items.get("cccccc")!.item.bakery?.deliveries, undefined);
 	const waiting = before.items.get("aaaaaa")!.item.bakery!;
-	assert.equal(waiting.wait?.until, "question_answered");
+	assert.deepEqual(waiting.wait, { reason: "Need color" });
 	assert.equal(waiting.sessions?.length, 1);
 	assert.equal(byId("aaaaaa").session, waiting.sessions[0]);
 	const claims = join(first, ".worktrees/backlog");
@@ -208,14 +208,14 @@ try {
 	await store.commit(items, []);
 	const question = await mutateTask(store, "mmmmmm", (item, snapshot) => {
 		const thread = ask(item, "Choose an interface", "question");
-		suspend(snapshot, item.id, "question_answered", "Need a choice");
+		suspend(snapshot, item.id, "Need a choice");
 		return thread.id;
 	});
-	await mutateTask(store, "kkkkkk", (item, snapshot) => suspend(snapshot, item.id, "child_completed", "Need result"));
+	await mutateTask(store, "kkkkkk", (item, snapshot) => suspend(snapshot, item.id, "Need result"));
 	const [supervisor] = await run(1);
 	assert.equal(supervisor.outcome, "answered", JSON.stringify(supervisor));
 	const escalated = await store.load();
-	assert.equal(escalated.items.get("kkkkkk")!.item.bakery?.wait?.until, "child_completed");
+	assert.equal(escalated.items.get("kkkkkk")!.item.bakery?.wait?.reason, "Need result");
 	assert.equal(pending(escalated).find(q => q.thread.id === question)?.recipient, "human");
 
 	items.clear();

@@ -8,7 +8,8 @@ const text = Type.String({ pattern: "\\S" });
 const session = Type.String({ pattern: "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" });
 const ref = Type.String({ pattern: "^[^-\\s][^\\s\\x00-\\x1f]*$" });
 const count = Type.Integer({ minimum: 0 });
-const waitKind = Type.Enum(["question_answered", "child_completed"]);
+const legacyUntil = Type.Enum(["question_answered", "child_completed"]);
+const wakeKind = Type.Enum(["answer", "handoff", "exhausted"]);
 const threadKind = Type.Enum(["question", "guidance_change"]);
 const threadSchema = Type.Object({
 	id: text, kind: threadKind,
@@ -31,7 +32,9 @@ const bakerySchema = Type.Object({
 	integrations: Type.Optional(Type.Array(Type.Object({ child: text, commit: ref, into: ref }, strict))),
 	reviewed: Type.Optional(text),
 	threads: Type.Optional(Type.Array(threadSchema)),
-	wait: Type.Optional(Type.Object({ until: waitKind, reason: text, ready: Type.Optional(Type.Boolean()) }, strict)),
+	wait: Type.Optional(Type.Object({
+		reason: text, until: Type.Optional(legacyUntil), ready: Type.Optional(Type.Union([wakeKind, Type.Boolean()])),
+	}, strict)),
 	seenAnswers: Type.Optional(Type.Array(Type.Object({ thread: text, version: count }, strict))),
 	seenChildren: Type.Optional(Type.Array(Type.Object({
 		id: text, status: Type.Enum(["done", "dropped"]), deliveries: count,
@@ -47,7 +50,7 @@ const bakerySchema = Type.Object({
 	}, strict))),
 }, strict);
 
-export type WaitKind = Static<typeof waitKind>;
+type WakeKind = Static<typeof wakeKind>;
 export type ThreadKind = Static<typeof threadKind>;
 export type Thread = Static<typeof threadSchema>;
 export type BakeryData = Static<typeof bakerySchema>;
@@ -218,33 +221,31 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 	return { answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
 }
 
-export function suspend(snapshot: StoreSnapshot, id: string, until: WaitKind, reason: string): boolean {
-	if (!reason.trim() || !Value.Check(waitKind, until)) throw new Error("expected a reason and valid wake condition");
+export function suspend(snapshot: StoreSnapshot, id: string, reason: string): boolean {
+	if (!Value.Check(text, reason)) throw new Error("expected a nonblank reason");
 	const item = itemFor(snapshot, id);
 	const changes = observations(snapshot, item);
-	if (until === "question_answered") {
-		if (changes.answers.length) return false;
-		if (!changes.outstanding) throw new Error("no outstanding questions");
-	} else {
-		if (changes.children.length) return false;
-		if (!changes.unfinished) throw new Error("no unfinished children");
-		// A reopened child may complete again with the same terminal status.
-		(item.bakery ??= {}).seenChildren = changes.seenChildren;
-	}
-	(item.bakery ??= {}).wait = { until, reason };
+	if (changes.answers.length || changes.children.length) return false;
+	if (!changes.outstanding && !changes.unfinished) throw new Error("no outstanding questions or unfinished children");
+	const data = item.bakery ??= {};
+	// A reopened child may complete again with the same terminal status.
+	data.seenChildren = changes.seenChildren;
+	data.wait = { reason };
 	return true;
 }
 
-function ready(until: WaitKind, changes: ReturnType<typeof observations>): boolean {
-	return until === "question_answered"
-		? changes.answers.length > 0 || !changes.outstanding
-		: changes.children.length > 0 || !changes.unfinished;
+function ready(wait: NonNullable<BakeryData["wait"]>, changes: ReturnType<typeof observations>): WakeKind | undefined {
+	// A child handoff takes priority even if an answer arrived first.
+	if (changes.children.length) return "handoff";
+	if (wait.ready === true) return wait.until === "child_completed" ? "handoff" : "answer";
+	if (wait.ready) return wait.ready;
+	if (changes.answers.length) return "answer";
+	if (!changes.outstanding && !changes.unfinished) return "exhausted";
 }
 
-export function wakeReason(snapshot: StoreSnapshot, id: string): string | undefined {
+export function wakeReason(snapshot: StoreSnapshot, id: string): WakeKind | undefined {
 	const item = snapshot.items.get(id)?.item;
-	const wait = item?.bakery?.wait;
-	if (item && wait && (wait.ready || ready(wait.until, observations(snapshot, item)))) return wait.until;
+	if (item?.bakery?.wait) return ready(item.bakery.wait, observations(snapshot, item));
 }
 
 export function preview(snapshot: StoreSnapshot, id: string): string[] {
@@ -257,7 +258,7 @@ export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {
 	const data = item.bakery ??= {};
 	const changes = observations(snapshot, item);
 	// Reading updates must not consume a wake while a worker is shutting down.
-	if (data.wait && ready(data.wait.until, changes)) data.wait.ready = true;
+	if (data.wait) data.wait.ready = ready(data.wait, changes);
 	data.seenAnswers = changes.seenAnswers;
 	data.seenChildren = changes.seenChildren;
 	if (changes.seenCheckpoints.size) data.seenCheckpoints = Array.from(changes.seenCheckpoints, ([id, count]) => ({ id, count }));

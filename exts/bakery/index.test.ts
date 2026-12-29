@@ -133,7 +133,7 @@ try {
 	delete item.parent;
 	await store.commit(new Map([[id, formatItem(item)]]), [child, "abcdef"]);
 	const next = worker("task");
-	const wait = () => next.call("suspend", { until: "question_answered", reason: "Decision" });
+	const wait = () => next.call("suspend", { reason: "Decision" });
 	await next.call("ask", { question: "Which?" });
 	await assert.rejects(next.call("finish", input), /Outstanding questions/);
 	const thread = (await read()).bakery!.threads![0].id;
@@ -149,7 +149,7 @@ try {
 	await wait();
 	assert.deepEqual(next.notices, ["suspended"]);
 	const prior = (await read()).bakery!.wait;
-	assert.equal(prior?.until, "question_answered");
+	assert.deepEqual(prior, { reason: "Decision" });
 
 	await store.commit(new Map([[child, formatItem({ ...item, id: child, parent: id, bakery: undefined })]]), []);
 	const questions = await mutateTask(store, child, item => [ask(item, "How?", "question"), ask(item, "When?", "question")]);

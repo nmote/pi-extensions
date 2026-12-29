@@ -193,13 +193,13 @@ export default function bakery(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...action, name: "suspend", label: "Suspend",
-		description: "Call alone when no independent authorized work remains. Wait for an answer or child checkpoint/completion. If a result arrived, continue instead.",
-		parameters: Type.Object({ until: Type.Enum(["question_answered", "child_completed"]), reason: Type.String() }),
-		async execute(_, { until, reason }, signal, _update, ctx) {
+		description: "Call alone when no independent authorized work remains. Give a reason. Requires an outstanding question or unfinished direct child. Continue on any answer, child checkpoint, completion or drop.",
+		parameters: Type.Object({ reason: Type.String({ pattern: "\\S" }) }),
+		async execute(_, { reason }, signal, _update, ctx) {
 			const updates = await mutateTask(store, id, (_item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
-				if (!suspend(snapshot, id, until, reason)) return preview(snapshot, id);
+				if (!suspend(snapshot, id, reason)) return preview(snapshot, id);
 			});
 			return updates ? result(`Not suspended. Continue with:\n${updates.join("\n")}`) : complete(ctx, "suspended");
 		},

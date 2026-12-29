@@ -320,7 +320,7 @@ function readItem(snapshot: StoreSnapshot, stored: StoredItem): string {
 		if (related.length) lines.push(`${heading} (${related.length}):`, ...related.map((id) => `  ${describe(id)}`));
 	}
 	const wait = item.bakery?.wait;
-	if (wait) lines.push(`suspended until ${wait.until}: ${wait.reason}`);
+	if (wait) lines.push(`suspended: ${wait.reason}`);
 	const landing = item.bakery?.landing;
 	if (landing) lines.push(`pending ${landing.checkpoint ? "checkpoint" : "finish"}: ${landing.commit} → ${landing.target}`);
 	for (const point of item.bakery?.checkpoints ?? []) {

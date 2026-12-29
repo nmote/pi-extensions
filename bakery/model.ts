@@ -128,9 +128,10 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		const dependency = dependencyBlock(snapshot, item);
 		if (dependency) { blockers.set(id, dependency); continue; }
 		if (item.bakery?.wait) {
-			if (!wakeReason(snapshot, id)) { blockers.set(id, item.bakery.wait.reason); continue; }
+			const wake = wakeReason(snapshot, id);
+			if (!wake) { blockers.set(id, item.bakery.wait.reason); continue; }
 			awakened.add(id);
-			if (item.bakery.wait.until === "child_completed") handoffs.add(id);
+			if (wake === "handoff") handoffs.add(id);
 		}
 		tasks.push(item);
 		for (const parent of ancestors(snapshot, item)) ancestorsOfReady.add(parent);

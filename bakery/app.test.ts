@@ -69,12 +69,12 @@ try {
 	assert.deepEqual(await next(), { id: child, mode: "task" });
 	const thread = await mutateTask(store, child, (target, snapshot) => {
 		const question = ask(target, "Which architecture?", "question");
-		suspend(snapshot, child, "question_answered", "Need decision");
+		suspend(snapshot, child, "Need decision");
 		return question.id;
 	});
 	await mutateTask(store, id, (parent, snapshot) => {
 		parent.dependsOn = [other];
-		suspend(snapshot, id, "child_completed", "Need branch");
+		suspend(snapshot, id, "Need branch");
 	});
 	assert.deepEqual(schedule(await store.load(), held).candidates, [{ id, mode: "answer" }, { id: other, mode: "task" }]);
 	assert.deepEqual(schedule(await store.load(), held, [child]).candidates, [{ id: other, mode: "task" }]);
@@ -132,12 +132,23 @@ try {
 	const middle = nested.items.get(child)!.item;
 	const leaf = nested.items.get(other)!.item;
 	leaf.parent = child;
-	assert(suspend(nested, id, "child_completed", "Waiting for middle"));
-	assert(suspend(nested, child, "child_completed", "Waiting for leaf"));
+	const decision = ask(root, "Which branch?", "question");
+	assert(suspend(nested, id, "Waiting for middle or decision"));
+	assert(suspend(nested, child, "Waiting for leaf"));
+	const ready = (...active: string[]) => schedule(nested, held, active).candidates.map(c => c.id);
+	respond(nested, id, decision.id, 1, "human", "answer", "main");
+	assert.deepEqual(ready(), [other], "an answer alone does not outrank a ready descendant");
+	held.set(other, "failed");
+	assert.deepEqual(ready(), [id], "the answer wakes the parent with an unfinished child");
+	held.clear();
+	leaf.parent = id;
+	middle.status = "done";
+	assert.deepEqual(ready(), [id], "a simultaneous child completion outranks a ready sibling");
+	middle.status = "in_progress";
+	leaf.parent = child;
 	const checkpoint = { summary: "Ready", validation: "Tested", integration: "Pick", repo: cwd, branch: "work", commit: "abc", at: "4" };
 	middle.bakery!.checkpoints = [{ ...checkpoint, recipient: id }];
 	leaf.bakery = { checkpoints: [{ ...checkpoint, recipient: child }] };
-	const ready = (...active: string[]) => schedule(nested, held, active).candidates.map(c => c.id);
 	assert.deepEqual(ready(other), []);
 	assert.deepEqual(ready(), [id]);
 	delete root.bakery!.wait;

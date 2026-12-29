@@ -44,7 +44,7 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 		if (step === 0 && prompt.includes("FIXTURE_DENY")) return call("bash", { command: "touch denied" });
 		if (prompt.includes("FIXTURE_DENY")) {
 			if (step === 1) return call("ask", { question: "Policy blocked", kind: "guidance_change" });
-			if (step === 2) return call("suspend", { reason: "Denied", until: "question_answered" });
+			if (step === 2) return call("suspend", { reason: "Denied" });
 		} else if (prompt.includes("FIXTURE_LEAF") || prompt.includes("FIXTURE_PARENT")) {
 			const leaf = prompt.includes("FIXTURE_LEAF");
 			if (leaf ? prompt.includes("answered by human: finalize") : /Child \w+ done:/.test(prompt)) {
@@ -60,7 +60,7 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 				if (step === 1) return call("bash", { command: validation });
 				if (step === 2) return call("checkpoint", evidence);
 				if (leaf && step === 3) return call("ask", { question: "Next color?", kind: "guidance_change" });
-				if (step === (leaf ? 4 : 3)) return call("suspend", { reason: "Next color", until: leaf ? "question_answered" : "child_completed" });
+				if (step === (leaf ? 4 : 3)) return call("suspend", { reason: "Next color" });
 			}
 		} else if (prompt.includes("FIXTURE_OK") || /\bblue\b/i.test(prompt)) {
 			if (step === 0) return call("bash", { command: commit("blue") });
@@ -69,7 +69,7 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 		} else if (prompt.includes("FIXTURE_WAIT")) {
 			if (step === 0) return call("ask", { question: "Which color?" });
 			if (step === 1) return call("bash", { command: "git status --short" });
-			if (step === 2) return call("suspend", { reason: "Need color", until: "question_answered" });
+			if (step === 2) return call("suspend", { reason: "Need color" });
 		}
 		throw new Error(`Unexpected fixture step ${step}`);
 	}
