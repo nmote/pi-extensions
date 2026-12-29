@@ -67,13 +67,15 @@ export function assigned(item?: BacklogItem) {
 	return item?.assignedTo === "bakery" && (item.status === "open" || item.status === "in_progress");
 }
 
+export function isExecutionRoot(snapshot: StoreSnapshot, item: BacklogItem) {
+	return !item.parent || snapshot.items.get(item.parent)?.item.assignedTo !== "bakery";
+}
+
 export function deliveryMode(snapshot: StoreSnapshot, item: BacklogItem) {
 	const mode = policy(item.repos[0]);
-	const parent = item.parent && snapshot.items.get(item.parent)?.item;
-	if (item.parent && !parent) throw new Error(`Cannot determine assignment of parent ${item.parent}`);
+	if (item.parent && !snapshot.items.has(item.parent)) throw new Error(`Cannot determine assignment of parent ${item.parent}`);
 	if (nonCode(item.title)) return "findings";
-	if (parent && parent.assignedTo === "bakery") return "branch";
-	return mode;
+	return isExecutionRoot(snapshot, item) ? mode : "branch";
 }
 
 export function ancestors(snapshot: StoreSnapshot, item: BacklogItem) {

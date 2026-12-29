@@ -6,7 +6,7 @@ import { renderWidget } from "../exts/background-tasks/widget.ts";
 import { loadGuidance, saveGuidance } from "../exts/backlog/guidance.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
-import { type Activity, type App, type Run, warningBanner } from "./model.ts";
+import { type Activity, type App, assigned, isExecutionRoot, type Run, warningBanner } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
 import { failedRun, inbox, plain, type Row, tasks, workers } from "./views.ts";
 
@@ -283,10 +283,13 @@ export class Dashboard implements Component, Focusable {
 		const frame = (body: string[]) => [...banner, ...body].map(line => truncateToWidth(line, width));
 		if (width < 12 || height < 5) return frame([this.confirm ? `${this.confirm.action}? y/n` : "Resize terminal"]);
 		const tab = tabs[this.tab];
-		const count = view.inbox.length;
+		const counts = { Tasks: 0, Inbox: view.inbox.length, Workers: view.active.length };
+		for (const { item } of view.snapshot.items.values()) {
+			if (assigned(item) && isExecutionRoot(view.snapshot, item)) counts.Tasks++;
+		}
 		const requests = view.inbox.some(q => q.thread.kind === "guidance_change");
 		const nav = tabs.map((name, i) => {
-			const label = name === "Inbox" ? `Inbox ${count}${requests ? " ! GUIDANCE" : ""}` : name;
+			const label = `${name} ${counts[name]}${name === "Inbox" && requests ? " ! GUIDANCE" : ""}`;
 			return i === this.tab ? accent(`[${label}]`) : requests && name === "Inbox" ? warning(label) : label;
 		});
 		const running = view.active.map(run => `#${run.id}`).join(" ");

@@ -137,6 +137,7 @@ try {
 			items.set(status, { item: { ...root, id: status, status, title: "🍞".repeat(100) }, revision: "" });
 		}
 		const dashboard = new Dashboard({ ...app, view: () => ({ ...view, snapshot: { ...snapshot, items } }) }, tui, () => {});
+		assert.match(stripTerminalSequences(dashboard.render(90)[0]), /\[Tasks 2\]/);
 		for (const width of [90, 12]) {
 			const rows = dashboard.render(width).slice(1, 4);
 			assert(rows.every(line => visibleWidth(line) <= width));
@@ -150,6 +151,7 @@ try {
 		assert.match(await press(" ", "\r"), /Pause #aaaaaa\?/);
 		assert.match(await press("n"), /Space pause/);
 		assert.match(await press(" ", "y"), /#aaaaaa  Pausing/);
+		assert.match(await press("l"), /\[Tasks 1\]   Inbox 1 ! GUIDANCE   Workers 1/);
 		view.snapshot.items.get(root.id)!.item.assignedTo = "other";
 		assert.match(await press("l"), /#bbbbbb  Pausing via #aaaaaa/);
 		view.active = [];
@@ -160,6 +162,11 @@ try {
 		assert.match(await press("\x1b"), /Space resume/);
 		assert.match(await press(" ", "y"), /#bbbbbb  Paused · Toast/);
 		assert.doesNotMatch(await press(" ", "y"), /Paused/);
+		assert.match(frame(), /\[Tasks 1\]/);
+		view.snapshot.items.get(child.id)!.item.status = "dropped";
+		view.recent = [{ ...run, id: child.id, ended: Date.now() }];
+		assert.match(frame(), /\[Tasks 0\]   Inbox 1 ! GUIDANCE   Workers 0/);
+		view.recent = [];
 		view.snapshot = snapshot;
 		view.active = [run];
 		frame();
