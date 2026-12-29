@@ -372,7 +372,7 @@ async function main(): Promise<void> {
 				{ author: worker, action: "ask", at: item.created, text: "Which platform?" },
 			] }];
 		});
-		const reads = [supervisor, worker].map(id => ({ action: "read", id }));
+		const reads = [supervisor, worker].map(id => ({ action: "read", id, section: "messages" }));
 		check("worker conversations appear once on both items", (await runBacklogOperations(bakery, reads, context)).every(
 			text => text.split("Which platform?").length === 2 && text.includes(`awaiting ${supervisor}`)));
 		check("completion cannot discharge worker requests", await rejects(

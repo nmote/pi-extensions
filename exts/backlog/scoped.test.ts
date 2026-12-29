@@ -62,7 +62,7 @@ try {
 	const [request] = await run({ action: "read", id: other });
 	assert.ok(request.includes(`awaiting ${other}`) && request.includes("session:interactive") && request.includes("Include ARM"));
 	await mutateTask(store, other, (_, snapshot) => sendMessage(snapshot, other, "session:interactive", "Verified", chat));
-	const [response] = await run({ action: "read", id: other });
+	const [response] = await run({ action: "read", id: other, threadId: chat });
 	assert.ok(response.includes(`${other} message: Verified`) && !response.includes(`awaiting ${other}`));
 
 	process.env.BAKERY_ID = id;

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import backlog, { parseGraphArgs } from "./index.ts";
 import { BacklogStore } from "./store.ts";
+import { mutateTask } from "./task.ts";
+import { sendMessage } from "./threads.ts";
 
 for (const args of ["aa0001", "  aa0001\n"]) {
 	assert.deepEqual(parseGraphArgs(args), { id: "aa0001", format: "html" });
@@ -120,6 +122,45 @@ try {
 	await delay(1200);
 	assert.equal((await readCosts()).get(item.value), 1, "failed startup capture retains usage appended before repair");
 	await handlers.get("session_shutdown")!({}, ctx);
+	const execute = async (...operations: object[]): Promise<string> =>
+		(await tool.execute("history", { operations }, undefined, undefined, ctx)).content[0].text;
+	const body = "é\n".repeat(16_666) + "OK";
+	const id = (await execute({ action: "add", title: "History", assignedTo: "bakery", body })).split(" ")[1];
+	const read = { action: "read", id };
+	const checkpoints = { ...read, section: "checkpoints" };
+	const store = new BacklogStore(process.env.PI_BACKLOG_DIR);
+	const threadId = await mutateTask(store, id, (task, snapshot) => {
+		const point = { at: task.created, repo: temp, branch: "work", commit: "abc", validation: "tested", integration: "landed" };
+		task.bakery = {
+			checkpoints: [{ ...point, recipient: "local", summary: "old".repeat(20_000) }, { ...point, recipient: "local", summary: "recent milestone" }],
+			integrations: [{ child: item.value, commit: "def", into: "abc" }],
+			deliveries: [{ ...point, summary: "old\n".repeat(2_100) }, { ...point, summary: "final result", cleanup: "released" }],
+		};
+		const chat = sendMessage(snapshot, "session:test", id, "Progress?", undefined, true);
+		sendMessage(snapshot, id, "session:test", "All tests passed", chat.id);
+		for (let i = 0; i < 8; i++) sendMessage(snapshot, "session:test", id, `Pending ${i} ${"x".repeat(300)}`, undefined, true);
+		return chat.id;
+	});
+	const current = await execute(read);
+	assert.ok(Buffer.byteLength(current) > 51_200 && current.endsWith(body));
+	assert.match(current, /revision: \w+/);
+	assert.ok(current.includes(`awaiting ${id}`) && current.includes("Pending 7"));
+	assert.doesNotMatch(current, /recent milestone|final result|Progress\?|All tests passed|x{200}|Output truncated/);
+	const messages = await execute({ ...read, section: "messages" });
+	assert.ok(messages.includes(`threadId: ${threadId} · version: 2 · no reply owed`));
+	assert.match(messages, /Pending 7.*All tests passed/s);
+	assert.doesNotMatch(messages, /Progress\?|recent milestone|final result/);
+	assert.match(await execute({ ...read, threadId }), /session:test message \(needsReply\): Progress\?.*message: All tests passed/s);
+	await assert.rejects(execute({ ...read, id: item.value, threadId }), /no matching thread/);
+	await assert.rejects(execute({ ...checkpoints, threadId }), /not both/);
+	await assert.rejects(execute({ ...read, section: "body" }), /section/);
+	const history = await execute(checkpoints);
+	assert.match(history, /integrated .* def into abc.*recent milestone.*Output truncated.*section/s);
+	assert.ok(Buffer.byteLength(history) <= 51_200);
+	assert.equal(await execute(checkpoints, read, checkpoints), `${history}\n\n${current}`);
+	const deliveries = await execute({ ...read, section: "deliveries" });
+	assert.match(deliveries, /final result.*cleanup: released.*Output truncated/s);
+	assert.equal(deliveries.split("\n").length, 2_000);
 	rmSync(process.env.PI_BACKLOG_DIR, { recursive: true });
 	writeFileSync(process.env.PI_BACKLOG_DIR, "not a directory");
 	assert.equal(await graph(""), null);

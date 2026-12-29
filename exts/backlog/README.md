@@ -19,7 +19,16 @@ The footer shows `#ID` across reloads, tree navigation and resumes. Association 
 
 - `backlog` — List, read, add, update, append to, or delete items in atomic batches of up to 20 operations. Supports repository/status/text filters, parent links, dependencies, and revision-checked updates. Legacy `approved` items read as `open`; status grants no permissions.
 
-In interactive Pi, use `message` (`id`, `text`) to steer any active Bakery item, including running children. Pass `threadId` to continue this session’s conversation. Set `needsReply: true` to request a response and show the wait in Background tasks. The next worker reply wakes this session or queues during a turn. It satisfies all outstanding requests on that thread; ordinary messages don’t cancel them. Continue working or end your turn without polling. Closing, switching or reloading clears waits. Use `read` for history. Anyone can read a conversation on either item, but only its participants can write. Steering grants no permissions and does not answer Inbox questions.
+`read` with `id` returns metadata, relationships, current Bakery state, outstanding requests and the complete body (50,000 UTF-8 bytes maximum on write). For history, add one selector:
+
+- `section: "messages"` — Thread IDs, participants, versions, reply status and latest previews.
+- `threadId` — One complete conversation in chronological order.
+- `section: "checkpoints"` — Checkpoints and child integrations.
+- `section: "deliveries"` — Delivery evidence and cleanup.
+
+Sections show newest entries first and share a 2,000-line / 50 KiB batch limit with lists and mutation results. Default reads and individual conversations are exempt.
+
+In interactive Pi, use `message` (`id`, `text`) to steer any active Bakery item, including running children. Pass `threadId` to continue this session’s conversation. Set `needsReply: true` to request a response and show the wait in Background tasks. The next worker reply wakes this session or queues during a turn. It satisfies all outstanding requests on that thread; ordinary messages don’t cancel them. Continue working or end your turn without polling. Closing, switching or reloading clears waits. Anyone can read a conversation on either item, but only its participants can write. Steering grants no permissions and does not answer Inbox questions.
 
 Dropping or unassigning work closes its conversations and clears reply obligations. Drop rather than delete items that store message history.
 

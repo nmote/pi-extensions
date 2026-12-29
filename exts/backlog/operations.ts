@@ -38,6 +38,7 @@ export interface BacklogOperation {
 	title?: unknown;
 	body?: unknown;
 	text?: unknown;
+	section?: unknown;
 	threadId?: unknown;
 	needsReply?: unknown;
 	version?: unknown;
@@ -76,7 +77,7 @@ export interface OperationContext {
 
 const FIELDS: Record<string, readonly string[]> = {
 	list: ["repo", "statuses", "query", "parent", "blocked", "assignedTo"],
-	read: ["id"],
+	read: ["id", "section", "threadId"],
 	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo", "rigor"],
 	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo", "rigor"],
 	append: ["id", "text"],
@@ -155,6 +156,11 @@ function validateOperation(operation: BacklogOperation): void {
 		);
 	}
 	switch (action) {
+		case "read":
+			assert(operation.section === undefined || operation.threadId === undefined, "read accepts either section or threadId, not both");
+			assert(operation.section === undefined || operation.section === "messages" || operation.section === "checkpoints" || operation.section === "deliveries", "expected messages, checkpoints or deliveries section");
+			assert(operation.threadId === undefined || (typeof operation.threadId === "string" && operation.threadId.trim()), "expected threadId from read");
+			return;
 		case "list":
 			assert(operation.repo === undefined || (typeof operation.repo === "string" && operation.repo.trim()), "repo must be a path");
 			assert(
@@ -322,8 +328,63 @@ function listItems(snapshot: StoreSnapshot, operation: BacklogOperation): string
 	return lines.join("\n");
 }
 
-function readItem(snapshot: StoreSnapshot, stored: StoredItem): string {
-	const { item, revision } = stored;
+function readItem(snapshot: StoreSnapshot, stored: StoredItem, operation: BacklogOperation): string {
+	const { item } = stored;
+	const { section, threadId } = operation;
+	if (section === "checkpoints" || section === "deliveries") {
+		const lines = [`${item.id} ${section}:`];
+		if (section === "checkpoints") {
+			for (const r of item.bakery?.integrations?.slice().reverse() ?? []) lines.push(`integrated ${r.child} ${r.commit} into ${r.into}`);
+			for (const point of item.bakery?.checkpoints?.slice().reverse() ?? []) {
+				const accepted = acceptedAt(snapshot, item.id, point);
+				lines.push(`checkpoint ${point.at} · ${point.repo} ${point.branch} ${point.commit} → ${point.recipient}${accepted ? ` accepted at ${accepted}` : " published"}`,
+					point.summary, `validation: ${point.validation}`, `integration: ${point.integration}`);
+			}
+		} else {
+			for (const delivery of item.bakery?.deliveries?.slice().reverse() ?? []) {
+				lines.push(`delivery ${delivery.at} · ${[delivery.repo, delivery.branch, delivery.commit].filter(Boolean).join(" ")}`,
+					delivery.summary, `validation: ${delivery.validation}`);
+				if (delivery.integration) lines.push(`integration: ${delivery.integration}`);
+				if (delivery.cleanup) lines.push(`cleanup: ${delivery.cleanup}`);
+			}
+		}
+		return lines.length === 1 ? `${lines[0]} none` : lines.join("\n");
+	}
+	const messages = readMessages(snapshot, item, operation);
+	if (threadId) return messages.join("\n");
+	if (section === "messages") return `${item.id} messages:\n${messages.join("\n") || "none"}`;
+	return readCurrent(snapshot, stored, messages);
+}
+
+function readMessages(snapshot: StoreSnapshot, item: BacklogItem, { section, threadId }: BacklogOperation): string[] {
+	const inbox = item.bakery?.threads?.filter(thread => !thread.participants) ?? [];
+	const threads = [...inbox, ...conversations(snapshot, item.id)];
+	const outstanding = new Map(pending(snapshot).map(entry => [entry.thread, entry.recipient]));
+	if (section === "messages") threads.reverse().sort((a, b) => b.messages.at(-1)!.at.localeCompare(a.messages.at(-1)!.at));
+	const messages: string[] = [];
+	for (const thread of threads) {
+		if (threadId !== undefined && thread.id !== threadId) continue;
+		const recipient = outstanding.get(thread);
+		if (!section && !threadId && !recipient) continue;
+		const latest = thread.messages.at(-1)!;
+		const label = thread.participants ? `message (${thread.participants.join(" ↔ ")})` : `${thread.kind} (${item.id} ↔ human)`;
+		const state = thread.closed ? `closed: ${thread.closed}` : recipient ? `awaiting ${recipient}` :
+			thread.participants ? "no reply owed" : latest.action === "answer" ? "answered" : "inactive";
+		messages.push(`${label} threadId: ${thread.id} · version: ${thread.messages.length} · ${state}`);
+		if (threadId) {
+			for (const message of thread.messages) {
+				messages.push(`  ${message.at} ${message.author} ${message.action}${message.needsReply ? " (needsReply)" : ""}: ${message.text}`);
+			}
+			return messages;
+		}
+		const preview = latest.text.replace(/\s+/g, " ").trim();
+		messages.push(`  ${latest.at} ${latest.author}: ${preview.length > 160 ? preview.slice(0, 159) + "…" : preview}`);
+	}
+	assert(!threadId, `no matching thread on ${item.id}`);
+	return messages;
+}
+
+function readCurrent(snapshot: StoreSnapshot, { item, revision }: StoredItem, messages: string[]): string {
 	const describe = (id: string) => {
 		const found = snapshot.items.get(id)?.item;
 		return found ? summary(snapshot, found) : `${id} (not found)`;
@@ -346,33 +407,8 @@ function readItem(snapshot: StoreSnapshot, stored: StoredItem): string {
 	if (wait) lines.push(`suspended: ${wait.reason}`);
 	const landing = item.bakery?.landing;
 	if (landing) lines.push(`pending ${landing.checkpoint ? "checkpoint" : "finish"}: ${landing.commit} → ${landing.target}`);
-	for (const point of item.bakery?.checkpoints ?? []) {
-		const accepted = acceptedAt(snapshot, item.id, point);
-		lines.push(`checkpoint ${point.at} · ${point.repo} ${point.branch} ${point.commit} → ${point.recipient}${accepted ? ` accepted at ${accepted}` : " published"}`,
-			point.summary, `validation: ${point.validation}`, `integration: ${point.integration}`);
-	}
-	for (const r of item.bakery?.integrations ?? []) lines.push(`integrated ${r.child} ${r.commit} into ${r.into}`);
-	for (const delivery of item.bakery?.deliveries ?? []) {
-		lines.push(`delivery ${delivery.at} · ${[delivery.repo, delivery.branch, delivery.commit].filter(Boolean).join(" ")}`,
-			delivery.summary, `validation: ${delivery.validation}`);
-		if (delivery.integration) lines.push(`integration: ${delivery.integration}`);
-		if (delivery.cleanup) lines.push(`cleanup: ${delivery.cleanup}`);
-	}
-	const chats = conversations(snapshot, item.id);
-	const inbox = item.bakery?.threads?.filter(thread => !thread.participants) ?? [];
-	if (inbox.length || chats.length) {
-		const outstanding = pending(snapshot);
-		for (const thread of [...inbox, ...chats]) {
-			const recipient = outstanding.find(entry => entry.thread === thread)?.recipient;
-			const label = thread.participants ? `message (${thread.participants.join(" ↔ ")})` : thread.kind;
-			const state = thread.closed ? `closed: ${thread.closed}` : recipient ? `awaiting ${recipient}` :
-				thread.participants ? "no reply owed" : thread.messages.at(-1)?.action === "answer" ? "answered" : "inactive";
-			lines.push(`${label} threadId: ${thread.id} · version: ${thread.messages.length} · ${state}`);
-			for (const message of thread.messages) {
-				lines.push(`  ${message.at} ${message.author} ${message.action}${message.needsReply ? " (needsReply)" : ""}: ${message.text}`);
-			}
-		}
-	}
+	if (item.bakery?.pausedAt) lines.push(`paused: ${item.bakery.pausedAt}`);
+	lines.push(...messages);
 	return item.body ? `${lines.join("\n")}\n\n${item.body}` : lines.join("\n");
 }
 
@@ -589,7 +625,7 @@ export async function runBacklogOperations(
 					lines.push(listItems(snapshot, operation));
 					break;
 				case "read":
-					lines.push(readItem(snapshot, existing(operation.id as string)));
+					lines.push(readItem(snapshot, existing(operation.id as string), operation));
 					break;
 				case "message": {
 					assert(context.interactive && context.sessionId && !process.env[SUBAGENT_TOKEN_ENV], "Messages require an interactive Pi session");

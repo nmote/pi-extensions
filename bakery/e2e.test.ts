@@ -306,7 +306,8 @@ try {
 		assert.ok(supervisorPrompt.includes(`Message from ${id}`));
 		const child = steered.find(r => r.id === id)!;
 		assert.ok(child.activity.some(a => a.kind === "bakery" && a.text.includes(`Report progress ${id}`)));
-		const read = await runBacklogOperations(store, [{ action: "read", id }], { cwd: first });
+		const threadId = (await store.load()).items.get(id)!.item.bakery!.threads!.find(t => t.messages[0].text === `Report progress ${id}`)!.id;
+		const read = await runBacklogOperations(store, [{ action: "read", id, threadId }], { cwd: first });
 		assert.match(read.join("\n"), new RegExp(`Report progress ${id}.*Still working ${id}`, "s"));
 	}
 

@@ -42,7 +42,8 @@ const operationSchema = (actions: string[]) => Type.Object(
 	{
 		action: Type.Enum(actions, { type: "string" }),
 		id: Type.Optional(Type.String({ description: "Item ID for read, update, append, delete, message, or reply" })),
-		threadId: Type.Optional(Type.String({ description: "Thread ID from read; required for reply, optional to continue a message thread" })),
+		section: Type.Optional(Type.Enum(["messages", "checkpoints", "deliveries"], { type: "string", description: "Read thread summaries, checkpoints and integrations, or deliveries (newest first). Omit for current state, outstanding requests and complete body." })),
+		threadId: Type.Optional(Type.String({ description: "Read a full conversation instead of section; required for reply, optional to continue a message thread" })),
 		needsReply: Type.Optional(Type.Boolean({ description: "Request a worker response to message (default false)" })),
 		version: Type.Optional(Type.Integer({ minimum: 1, description: "Thread version from read for reply" })),
 		title: Type.Optional(Type.String({ description: `One-line title for add or update (at most ${MAX_TITLE_BYTES} bytes)` })),
@@ -94,14 +95,27 @@ const parameters = (actions: string[]) => Type.Object(
 	{ additionalProperties: false },
 );
 
-function output(lines: readonly string[]): string {
-	const content = lines.join("\n\n");
-	const suffix = `\n\n[Output truncated to ${DEFAULT_MAX_LINES} lines / ${DEFAULT_MAX_BYTES} bytes. Use narrower filters.]`;
-	const truncated = truncateHead(content, {
-		maxBytes: DEFAULT_MAX_BYTES - Buffer.byteLength(suffix, "utf8"),
-		maxLines: DEFAULT_MAX_LINES - 2,
-	});
-	return truncated.truncated ? `${truncated.content}${suffix}` : content;
+function output(lines: readonly string[], operations: readonly BacklogOperation[] = []): string {
+	const suffix = `[Output truncated to ${DEFAULT_MAX_LINES} lines / ${DEFAULT_MAX_BYTES} bytes. Narrow list filters, read a section separately, or use threadId for a conversation.]`;
+	let maxBytes = DEFAULT_MAX_BYTES - Buffer.byteLength(suffix) - 2;
+	let maxLines = DEFAULT_MAX_LINES - 2;
+	let truncated = false;
+	const results: string[] = [];
+	// One result per operation, followed by any implicit updates. Lists and sections share a budget.
+	for (const [i, text] of lines.entries()) {
+		const op = operations[i];
+		if (op?.action === "read" && op.section === undefined) {
+			results.push(text);
+		} else if (!truncated) {
+			const part = truncateHead(text, { maxBytes, maxLines });
+			truncated = part.truncated;
+			if (part.content) results.push(part.content);
+			if (truncated) results.push(suffix);
+			maxBytes -= part.outputBytes + 2;
+			maxLines -= part.outputLines + 1;
+		}
+	}
+	return results.join("\n\n");
 }
 
 function operationContext(ctx: ExtensionContext): OperationContext {
@@ -300,14 +314,14 @@ export default function backlog(pi: ExtensionAPI): void {
 		defineTool({
 			name: "backlog",
 			label: "Backlog",
-			description: `Manage persistent backlog items: session-sized work labeled with one or more repositories, shared across sessions. Batched operations; at most ${MAX_BATCH_SIZE} operations.`,
+			description: `Manage persistent backlog items: session-sized work labeled with one or more repositories, shared across sessions. At most ${MAX_BATCH_SIZE} operations. Default reads and individual threads are complete; other results share ${DEFAULT_MAX_LINES} lines / ${DEFAULT_MAX_BYTES} bytes.`,
 			promptSnippet: "Query or update persistent, repository-labeled work items that span sessions",
 			promptGuidelines: worker ? [
 				readOnly ? "Use backlog only to list and read items." :
 					`Use backlog to maintain ${worker} and its descendants. Omit repos. Children inherit assignment unless added with assignedTo: "". To delegate an unassigned open direct child in your repository, update only assignedTo to "bakery". Never delete, reply or mark done through backlog.`,
 				"Never edit backlog files or evaluator guidance directly.",
 			] : [
-				"In interactive Pi, use backlog message with id and text to steer any active Bakery item, including children. Continue this session's thread with threadId. With needsReply: true, the next worker reply arrives automatically while this session stays open. Continue working or end your turn without polling. Use read for history. Steering grants no permission and never answers Inbox questions.",
+				"In interactive Pi, use backlog message with id and text to steer any active Bakery item, including children. Continue this session's thread with threadId. With needsReply: true, the next worker reply arrives automatically while this session stays open. Continue working or end your turn without polling. Read section messages for thread IDs, then read with threadId for history. Steering grants no permission and never answers Inbox questions.",
 				"Use backlog reply only at the user's explicit request for ordinary Inbox questions in interactive sessions. Supply id, threadId, version from read, and text. Guidance requests require a human reply in Bakery.",
 				"Use backlog for work that outlives the current session; use session_todos for steps within a session.",
 				"Add backlog items only when the user asks, or after proposing the title and scope and receiving the user's agreement.",
@@ -326,7 +340,7 @@ export default function backlog(pi: ExtensionAPI): void {
 			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 				const lines = await runBacklogOperations(store, params.operations as BacklogOperation[], { ...operationContext(ctx), origin, onRequest: replies?.add });
 				await refreshStatus(ctx);
-				return { content: [{ type: "text", text: output(lines) }], details: {} };
+				return { content: [{ type: "text", text: output(lines, params.operations) }], details: {} };
 			},
 			renderCall(args, theme) {
 				const actions = args.operations.map((operation) => operation.action).join(", ");
@@ -391,7 +405,7 @@ export default function backlog(pi: ExtensionAPI): void {
 					const lines = await runBacklogOperations(store, [{ action: "read", id: argument }], operationContext(ctx));
 					if (request !== selection) return;
 					associate(ctx, argument);
-					ctx.ui.notify(output(lines), "info");
+					ctx.ui.notify(lines[0], "info");
 				} else {
 					const [list] = await runBacklogOperations(store, [{ action: "list", repo: argument || undefined }], operationContext(ctx));
 					const id = associatedItem(ctx.sessionManager);
