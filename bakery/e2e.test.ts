@@ -75,7 +75,7 @@ try {
 	}
 	mkdirSync(join(home, "extensions"), { recursive: true });
 	const config = (file: string, value: unknown) => writeFileSync(join(home, file), JSON.stringify(value));
-	const repositories = { [first]: { delivery: "local" }, [second]: { delivery: "local" } };
+	const repositories = { [first]: { delivery: "local" }, [second]: { delivery: "local", maxWorkers: 1 } };
 	config("bakery.json", { repositories });
 	config("settings.json", { defaultProvider: "bakery-fixture", defaultModel: "test", retry: { enabled: false }, compaction: { keepRecentTokens: 1 } });
 	config("extensions/small-model.json", { provider: "bakery-fixture", model: "test" });

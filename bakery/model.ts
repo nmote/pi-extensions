@@ -97,7 +97,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 	const missingPolicies = new Set<string>();
 	const supervisors: BacklogItem[] = [];
 	const tasks: BacklogItem[] = [];
-	const ancestorsOfReady = new Set<string>();
+	const reserved = new Set(active);
 	const awakened = new Set<string>();
 	const handoffs = new Set<string>();
 	for (const { item } of snapshot.items.values()) {
@@ -133,8 +133,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 			awakened.add(id);
 			if (wake === "handoff") handoffs.add(id);
 		}
-		tasks.push(item);
-		for (const parent of ancestors(snapshot, item)) ancestorsOfReady.add(parent);
+		if (!reserved.has(id) && !owed.has(id)) tasks.push(item);
 	}
 	for (const request of requests) {
 		if (request.recipient === "human") continue;
@@ -143,28 +142,29 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 			blockers.set(request.origin, `Awaiting ${request.recipient}: ${reason}`);
 		}
 	}
-	const priority = new Set(tasks.filter(item => handoffs.has(item.id)).map(item => item.id));
-	const rank = (item: BacklogItem) => priority.has(item.id) || awakened.has(item.id) ? 0 : item.status === "in_progress" ? 1 : 2;
-	const reserved = new Set(active);
-	const parents = new Set<string>();
-	for (const id of reserved) {
-		const item = snapshot.items.get(id)?.item;
-		if (item) for (const parent of ancestors(snapshot, item)) parents.add(parent);
-	}
 	const candidates: Dispatch[] = [];
-	function offer(item: BacklogItem, mode: Dispatch["mode"]) {
-		const { id } = item;
-		if (reserved.has(id) || parents.has(id)) return;
-		const lineage = ancestors(snapshot, item);
-		// Drain active descendants before resuming the outermost ready supervisor.
-		for (const parent of lineage) if (reserved.has(parent) || (mode === "task" && priority.has(parent))) return;
-		reserved.add(id);
-		for (const parent of lineage) parents.add(parent);
-		candidates.push({ id, mode });
+	for (const { id } of supervisors.sort(oldest)) {
+		if (!reserved.has(id)) candidates.push({ id, mode: "answer" });
 	}
-	for (const item of supervisors.sort(oldest)) offer(item, "answer");
-	for (const item of tasks.sort((a, b) => rank(a) - rank(b) || oldest(a, b))) {
-		if (!ancestorsOfReady.has(item.id) || priority.has(item.id)) offer(item, "task");
+	// Order nested handoffs outermost first, then ordinary tasks from the leaves up.
+	const priority = new Set(tasks.filter(item => handoffs.has(item.id)).map(item => item.id));
+	const height = new Map<string, number>();
+	const handoffDepth = new Map<string, number>();
+	for (const item of tasks) {
+		let distance = 0, depth = 0;
+		for (const parent of ancestors(snapshot, item)) {
+			if (priority.has(parent)) depth++;
+			distance++;
+			height.set(parent, Math.max(height.get(parent) ?? 0, distance));
+		}
+		if (priority.has(item.id)) handoffDepth.set(item.id, depth);
 	}
+	const rank = (item: BacklogItem) => awakened.has(item.id) ? 0 : item.status === "in_progress" ? 1 : 2;
+	tasks.sort((a, b) => {
+		const left = handoffDepth.get(a.id), right = handoffDepth.get(b.id);
+		if (left !== undefined || right !== undefined) return (left ?? Infinity) - (right ?? Infinity) || oldest(a, b);
+		return (height.get(a.id) ?? 0) - (height.get(b.id) ?? 0) || rank(a) - rank(b) || oldest(a, b);
+	});
+	for (const { id } of tasks) candidates.push({ id, mode: "task" });
 	return { candidates, inbox, blockers, missingPolicies };
 }

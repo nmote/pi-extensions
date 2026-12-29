@@ -6,7 +6,7 @@ import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts"
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
 import { expandHome } from "../exts/backlog/repo.ts";
 import { workerLimits } from "./policy.ts";
-import { type Activity, ancestors, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View } from "./model.ts";
+import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
 import { assignment, hasAssignment } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
@@ -288,9 +288,6 @@ export class Bakery implements App {
 				if (!current || !assigned(current.item) || current.item.repos.length !== 1 || current.item.repos[0] !== stored.item.repos[0]) {
 					if (current?.item.status === "done" && current.item.bakery?.deliveries?.length !== stored.item.bakery?.deliveries?.length) return;
 					return this.interrupt(id);
-				}
-				for (const parent of ancestors(snapshot, current.item)) {
-					if (this.jobs.has(parent) || this.survivors.has(parent)) throw new Error(`Active ancestor ${parent}; retry task`);
 				}
 				if (deliveryMode(snapshot, current.item) !== delivery) throw new Error("Delivery authority changed; retry task");
 				this.pauseIfNeeded(job, snapshot);

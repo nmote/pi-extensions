@@ -77,7 +77,7 @@ try {
 		suspend(snapshot, id, "Need branch");
 	});
 	assert.deepEqual(schedule(await store.load(), held).candidates, [{ id, mode: "answer" }, { id: other, mode: "task" }]);
-	assert.deepEqual(schedule(await store.load(), held, [child]).candidates, [{ id: other, mode: "task" }]);
+	assert.deepEqual(schedule(await store.load(), held, [child]).candidates[0], { id, mode: "answer" });
 	held.set(id, "failed");
 	assert.equal((await next())?.id, other);
 	held.clear();
@@ -102,7 +102,7 @@ try {
 	assert.deepEqual(schedule(paused, held).candidates.map(c => c.id), [other]);
 	await restarted.setPaused(child, false);
 	assert.deepEqual(schedule(await store.load(), held).candidates.map(c => c.id), [child, other]);
-	assert.deepEqual(schedule(await store.load(), held, [id]).candidates.map(c => c.id), [other]);
+	assert.deepEqual(schedule(await store.load(), held, [id]).candidates.map(c => c.id), [child, other]);
 	const queued = await mutateTask(store, child, briefing);
 	assert.match(queued, /arm64/);
 	await mutateTask(store, child, (item, snapshot) => acknowledge(item, snapshot, "stale prompt"));
@@ -137,26 +137,31 @@ try {
 	assert(suspend(nested, child, "Waiting for leaf"));
 	const ready = (...active: string[]) => schedule(nested, held, active).candidates.map(c => c.id);
 	respond(nested, id, decision.id, 1, "human", "answer", "main");
-	assert.deepEqual(ready(), [other], "an answer alone does not outrank a ready descendant");
+	assert.deepEqual(ready(), [other, id], "an answer alone does not outrank a ready descendant");
 	held.set(other, "failed");
 	assert.deepEqual(ready(), [id], "the answer wakes the parent with an unfinished child");
 	held.clear();
 	leaf.parent = id;
 	middle.status = "done";
-	assert.deepEqual(ready(), [id], "a simultaneous child completion outranks a ready sibling");
+	assert.deepEqual(ready(), [id, other], "a simultaneous child completion outranks a ready sibling");
 	middle.status = "in_progress";
 	leaf.parent = child;
 	const checkpoint = { summary: "Ready", validation: "Tested", integration: "Pick", repo: cwd, branch: "work", commit: "abc", at: "4" };
 	middle.bakery!.checkpoints = [{ ...checkpoint, recipient: id }];
 	leaf.bakery = { checkpoints: [{ ...checkpoint, recipient: child }] };
-	assert.deepEqual(ready(other), []);
-	assert.deepEqual(ready(), [id]);
+	assert.deepEqual(ready(other), [id, child]);
+	assert.deepEqual(ready(), [id, child, other]);
 	delete root.bakery!.wait;
-	assert.deepEqual(ready(), [id], "unacknowledged checkpoint survives interrupted startup");
+	assert.deepEqual(ready(), [id, child, other], "unacknowledged checkpoint survives interrupted startup");
 	acknowledge(root, nested, briefing(root, nested));
-	assert.deepEqual(ready(id), []);
-	assert.deepEqual(ready(), [child]);
+	assert.deepEqual(ready(id), [child, other]);
+	assert.deepEqual(ready(), [child, other, id]);
 	delete middle.bakery!.wait;
 	acknowledge(middle, nested, briefing(middle, nested));
-	assert.deepEqual(ready(), [other]);
+	assert.deepEqual(ready(), [other, child, id]);
+	ask(leaf, "Which interface?", "question");
+	assert.deepEqual(schedule(nested, held).candidates, [
+		{ id: child, mode: "answer" }, { id: other, mode: "task" }, { id, mode: "task" },
+	]);
+	assert.deepEqual(ready(child), [other, id], "a running session reserves both modes");
 } finally { rmSync(cwd, { recursive: true, force: true }); }
