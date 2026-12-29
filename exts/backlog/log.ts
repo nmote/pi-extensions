@@ -157,7 +157,11 @@ export function importLogs(dir: string, db: DatabaseSync) {
 			} catch (error) { throw new Error(`${path}:${offset}: ${error}`); }
 			offset = newline + 1;
 		}
-		if (offset) advance(db, writer, { offset, seq, hash: digest(data.subarray(prior?.offset ?? 0, offset), prior?.hash),
+		if (!seq) {
+			if (offset && offset === data.length) warnings.push(`${path}: header without records; finish transferring and retry`);
+			continue;
+		}
+		advance(db, writer, { offset, seq, hash: digest(data.subarray(prior?.offset ?? 0, offset), prior?.hash),
 			stamp: offset === data.length ? current : undefined });
 	}
 	return { records, warnings };

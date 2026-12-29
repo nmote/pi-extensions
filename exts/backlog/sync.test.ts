@@ -111,6 +111,8 @@ async function migration(t: TestContext) {
 	writeFileSync(join(b.dir, `${x}.md`), stale);
 	copy(a, b);
 	const incoming = segment(a, b);
+	writeFileSync(incoming, baseline.slice(0, baseline.indexOf("\n") + 1));
+	await assert.rejects(b.sync(), /header without records/);
 	writeFileSync(incoming, baseline.slice(0, -10));
 	await assert.rejects(b.sync(), /incomplete|partial/i);
 	assert.equal(readFileSync(join(b.dir, `${x}.md`), "utf8"), stale);
