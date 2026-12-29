@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readCosts } from "../exts/backlog/costs.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
-import { descriptionKey, mutateTask } from "../exts/backlog/task.ts";
+import { mutateTask } from "../exts/backlog/task.ts";
 import { ask, pending, respond, suspend } from "../exts/backlog/threads.ts";
 import { Bakery } from "./app.ts";
 import type { Run } from "./model.ts";
@@ -132,8 +132,9 @@ try {
 	assert.doesNotMatch(initial, /Children:|Read the item/);
 	const decision = await mutateTask(store, "bbbbbb", item => ask(item, "Confirm color?", "question"));
 	const [dispatch] = await run(1);
-	assert.equal(dispatch.outcome, "answered", JSON.stringify(dispatch));
-	assert.match(prompt(dispatch), /Bakery supervisor dispatch.*Confirm color/s);
+	assert.equal(dispatch.outcome, "suspended", JSON.stringify(dispatch));
+	assert.match(prompt(dispatch), /Resume task execution.*Question routed to you: .*Confirm color/s);
+	assert.equal(dispatch.session, byId("dddddd").session);
 	await mutateTask(store, "bbbbbb", (_, state) => respond(state, "bbbbbb", decision.id, 2, "human", "answer", "Confirmed"));
 	const landed: string[] = [];
 	for (const [color, answer] of [["blue", "green"], ["green", "finalize"]]) {
@@ -203,43 +204,39 @@ try {
 	for (const id of ["ffffff", "gggggg", "hhhhhh", "jjjjjj"]) assert.equal(formatItem(after.items.get(id)!.item), items.get(id));
 
 	items.clear();
-	add("kkkkkk", "Supervisor", { status: "in_progress", dependsOn: ["gggggg"] });
+	add("kkkkkk", "FIXTURE_SUPERVISOR", { status: "in_progress", dependsOn: ["gggggg"] });
 	add("mmmmmm", "Child", { parent: "kkkkkk" });
 	await store.commit(items, []);
+	await mutateTask(store, "kkkkkk", (item, snapshot) => suspend(snapshot, item.id, "Need result"));
 	const question = await mutateTask(store, "mmmmmm", (item, snapshot) => {
 		const thread = ask(item, "Choose an interface", "question");
 		suspend(snapshot, item.id, "Need a choice");
 		return thread.id;
 	});
-	await mutateTask(store, "kkkkkk", (item, snapshot) => suspend(snapshot, item.id, "Need result"));
 	const [supervisor] = await run(1);
-	assert.equal(supervisor.outcome, "answered", JSON.stringify(supervisor));
-	const escalated = await store.load();
-	assert.equal(escalated.items.get("kkkkkk")!.item.bakery?.wait?.reason, "Need result");
-	assert.equal(pending(escalated).find(q => q.thread.id === question)?.recipient, "human");
-
-	items.clear();
-	await new Bakery(store).setPaused("cccccc", true);
-	await mutateTask(store, "kkkkkk", item => {
-		delete item.dependsOn;
-		delete item.bakery!.wait;
-		item.body = "FIXTURE_WAIT";
-		item.bakery!.reviewed = descriptionKey(item);
-	});
-	const [firstTask] = await run(1);
-	assert.equal(firstTask.session, supervisor.session);
+	assert.equal(supervisor.outcome, "suspended", JSON.stringify(supervisor));
+	assert.match(prompt(supervisor), /Bakery assignment kkkkkk.*FIXTURE_SUPERVISOR/s);
+	assert.match(prompt(supervisor), /gggggg/);
+	const deferred = await store.load();
+	const data = deferred.items.get("kkkkkk")!.item.bakery!;
+	assert.equal(data.wait?.reason, "Need guidance");
+	assert.equal(pending(deferred).find(q => q.thread.id === question)?.recipient, "kkkkkk");
 	assert.equal(realpathSync(join(claims, "kkkkkk")), slot);
-	assert.notEqual(firstTask.session, waiting.sessions[0]);
-	for (const run of [resumed[0], firstTask]) {
+	assert.notEqual(supervisor.session, waiting.sessions[0]);
+	for (const run of [resumed[0], supervisor]) {
 		const cwd = join(claims, run.id);
 		const file = SessionManager.findById(cwd, run.session!, join(home, "bakery/sessions"));
 		assert.ok(file);
 		assert.equal(SessionManager.open(file).getHeader()?.cwd, cwd);
 	}
-	assert.match(prompt(firstTask), /Bakery assignment kkkkkk.*Offline test\nFIXTURE_WAIT/s);
+
+	items.clear();
+	await new Bakery(store).setPaused("cccccc", true);
+	await mutateTask(store, "kkkkkk", item => { delete item.dependsOn; });
 	add("pppppp", "FIXTURE_PAUSE");
 	await store.commit(items, []);
 	const [paused] = await run(1, undefined, "pppppp");
+	assert.equal(paused.id, "pppppp", "a seen question does not redispatch its supervisor on restart");
 	assert.equal(paused.outcome, "paused", JSON.stringify(paused));
 	assert.ok((await store.load()).items.get(paused.id)!.item.bakery?.pausedAt);
 	assert.equal(git(first, "show", "main:bakery.txt"), "blue");
@@ -251,4 +248,13 @@ try {
 	assert.doesNotMatch(prompt(continued), /FIXTURE_PAUSE|Children:/);
 	assert.equal(continued.outcome, "finished", JSON.stringify(continued));
 	assert.equal(git(first, "show", "main:bakery.txt"), "green");
+
+	await mutateTask(store, "kkkkkk", (_, snapshot) => respond(snapshot, "kkkkkk", data.threads![0].id, 1, "human", "answer", "Escalate"));
+	const [awake] = await run(1);
+	assert.equal(awake.session, supervisor.session);
+	assert.match(prompt(awake), /Resume task execution.*Question routed to you: .*Choose an interface/s);
+	assert.equal(awake.outcome, "suspended", JSON.stringify(awake));
+	const escalated = await store.load();
+	assert.equal(pending(escalated).find(q => q.thread.id === question)?.recipient, "human");
+	assert.equal(escalated.items.get("kkkkkk")!.item.bakery?.wait?.reason, "Await child");
 } finally { rmSync(root, { recursive: true, force: true }); }

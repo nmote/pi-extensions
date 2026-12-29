@@ -15,7 +15,7 @@ const store = new BacklogStore(join(home, "backlog"));
 const [parent, a1, a2, b1, b2] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeeee"];
 const live = new Set<string>();
 const starts: string[] = [];
-const steered: string[] = [];
+const steered: { id: string; text: string }[] = [];
 const pauses: string[] = [];
 const settle = new Map<string, () => void>();
 const app = new Bakery(store, ({ id }) => {
@@ -31,7 +31,7 @@ const app = new Bakery(store, ({ id }) => {
 		async pause(explicit) {
 			if (explicit) pauses.push(id);
 		},
-		async steer() { steered.push(id); },
+		async steer(text) { steered.push({ id, text }); },
 	};
 });
 
@@ -94,17 +94,16 @@ try {
 	assert.deepEqual(live, new Set([a1, b2]), "a reply does not preempt running tasks");
 	app.interrupt(a1);
 	await until(() => live.has(parent));
-	assert.equal(app.view().active.find(run => run.id === parent)?.mode, "answer");
-	assert(live.has(b2), "supervisor replies outrank b1 while the requester runs");
+	assert(live.has(b2), "a routed question outranks b1 while the requester runs");
 	await mutateTask(store, b2, (_, snapshot) => respond(snapshot, b2, question.id, 1, parent, "answer", "main"));
-	await until(() => steered.includes(b2));
+	await until(() => steered.some(s => s.id === b2 && s.text.includes("main")));
+	await mutateTask(store, b2, item => ask(item, "Which remote?", "question", question.id));
+	await until(() => steered.some(s => s.id === parent && s.text.includes("Which remote?")));
+	assert.equal(starts.filter(id => id === parent).length, 1, "the running supervisor receives the follow-up in place");
+	await mutateTask(store, b2, (_, snapshot) => respond(snapshot, b2, question.id, 3, parent, "answer", "origin"));
 	app.interrupt(b2);
 	await until(() => live.has(b1));
 	assert.deepEqual(live, new Set([parent, b1]), "a descendant starts under a running supervisor");
-	settle.get(parent)!();
-	await until(() => live.has(parent));
-	assert.equal(app.view().active.find(run => run.id === parent)?.mode, "task", "the task fills the spare slot after the reply");
-	assert(live.has(b1));
 	app.retry(b2);
 	app.interrupt(parent);
 	await until(() => live.has(b2));
@@ -138,7 +137,7 @@ try {
 		assert.deepEqual(restart.view().active, [], "global pause blocks supervisor replies");
 		restart.toggleGlobalPause();
 		await until(() => restart.view().active.length > 0, restart);
-		assert.equal(restart.view().active[0].mode, "answer");
+		assert.equal(restart.view().active[0].id, parent);
 		restart.toggleGlobalPause();
 		await until(() => !restart.view().active.length, restart);
 		assert.equal((await store.load()).items.get(parent)!.item.bakery?.pausedAt, undefined);

@@ -25,13 +25,20 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 			const fixture = JSON.stringify(messages.slice(0, i)).match(/FIXTURE_\w+/)?.[0];
 			if (fixture) prompt += ` ${fixture}`;
 		}
-		if (!prompt.includes("FIXTURE_") && !prompt.includes("Bakery supervisor dispatch")) continue;
+		const routed = prompt.match(/Question routed to you: (\{.*\})/)?.[1];
+		if (!prompt.includes("FIXTURE_") && !routed) continue;
 		const call = (name: string, args: ToolCall["arguments"]): ToolCall => ({
 			type: "toolCall", id: `bakery-${i}-${step}`, name, arguments: args,
 		});
-		if (prompt.includes("Bakery supervisor dispatch")) {
-			const [{ origin, thread }] = JSON.parse(prompt.slice(prompt.indexOf("[{")));
-			return call("escalate", { origin, thread: thread.id, version: thread.messages.length });
+		if (routed) {
+			if (step > 1) throw new Error("Expected supervisor to suspend");
+			if (prompt.includes("FIXTURE_SUPERVISOR") && !prompt.includes("answered by human: Escalate")) {
+				if (!step) return call("ask", { question: "Change the interface policy?", kind: "guidance_change" });
+				return call("suspend", { reason: "Need guidance" });
+			}
+			const { origin, thread } = JSON.parse(routed);
+			if (!step) return call("escalate", { origin, thread: thread.id, version: thread.messages.length });
+			return call("suspend", { reason: "Await child" });
 		}
 		if (prompt.includes("FIXTURE_PAUSE")) {
 			if (JSON.stringify(messages).includes("COMPACTED_GREEN")) {
