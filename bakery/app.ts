@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { readCosts } from "../exts/backlog/costs.ts";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
@@ -93,7 +94,7 @@ export class Bakery implements App {
 	private readonly listeners = new Set<() => void>();
 	private readonly survivors = new Map<string, string>();
 	private readonly state: View = {
-		globalPaused: false, survivors: this.survivors,
+		globalPaused: false, survivors: this.survivors, costs: new Map(),
 		snapshot: { items: new Map(), errors: new Map() }, inbox: [], active: [], recent: [], errors: new Map(), blockers: new Map(), missingPolicies: new Set(), stopping: false,
 	};
 	private readonly jobs = new Map<string, Job>();
@@ -171,10 +172,13 @@ export class Bakery implements App {
 						this.survivors.delete(id);
 					} catch (error) { this.state.errors.set(id, String(error)); }
 				}
-				const snapshot = await this.store.withLock(() => this.store.load());
+				const [snapshot, costs] = await Promise.all([
+					this.store.withLock(() => this.store.load()),
+					readCosts(this.store.dir).catch(() => this.state.costs),
+				]);
 				if (this.state.stopping || this.wake.signal.aborted) continue;
 				const { candidates, ...status } = schedule(snapshot, this.state.errors, this.reservations());
-				Object.assign(this.state, { snapshot, ...status });
+				Object.assign(this.state, { snapshot, costs, ...status });
 				for (const job of this.jobs.values()) {
 					try { job.monitor?.(snapshot); }
 					catch (error) { this.interrupt(job.run.id, new Error(String(error))); }

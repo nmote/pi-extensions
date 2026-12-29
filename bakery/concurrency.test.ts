@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { recordCosts } from "../exts/backlog/costs.ts";
 import { BacklogStore, formatItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { ask } from "../exts/backlog/threads.ts";
@@ -14,6 +15,7 @@ const store = new BacklogStore(join(home, "backlog"));
 const [parent, a1, a2, b1, b2] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeeee"];
 const live = new Set<string>();
 const starts: string[] = [];
+const steered: string[] = [];
 const pauses: string[] = [];
 const settle = new Map<string, () => void>();
 const app = new Bakery(store, ({ id }) => {
@@ -29,7 +31,7 @@ const app = new Bakery(store, ({ id }) => {
 		async pause(explicit) {
 			if (explicit) pauses.push(id);
 		},
-		async steer() {},
+		async steer() { steered.push(id); },
 	};
 });
 
@@ -69,6 +71,9 @@ try {
 	await until(() => live.size === 2);
 	assert.deepEqual(live, new Set([a1, b1]));
 	assert.equal(app.view().active.length, 2, "global limit holds back b2");
+	recordCosts(store.dir, "interactive", [{ entry: "usage", item: a1, cost: 1.25 }]);
+	await until(() => app.view().costs.get(a1) === 1.25);
+	assert.deepEqual(steered, [], "cost refresh does not steer workers");
 	repositories[repo].maxWorkers = 2;
 	writeFileSync(config, JSON.stringify({ maxWorkers: 4, repositories }));
 	app.interrupt(b1);

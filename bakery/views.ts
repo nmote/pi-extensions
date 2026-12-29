@@ -30,9 +30,13 @@ function taskContext(view: View, item: BacklogItem, paused: boolean): string {
 	return [owner, active && `running ${active.mode}`, queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
 }
 
-function taskDetail(view: View, item: BacklogItem, pause: string, context: string): string[] {
+function dollars(cost?: number) {
+	return cost === undefined ? "—" : `$${cost.toFixed(3)}`;
+}
+
+function taskDetail(view: View, item: BacklogItem, pause: string, context: string, direct?: number, descendants?: number): string[] {
 	const state = [item.status, pause, context].filter(Boolean).join(" · ");
-	const lines = [`#${item.id} ${item.title}`, state, item.repos.join(", ")];
+	const lines = [`#${item.id} ${item.title}`, state, `Cost: ${dollars(direct)} direct · ${dollars(descendants)} descendants`, item.repos.join(", ")];
 	if (item.dependsOn?.length) lines.push(`Depends on: ${item.dependsOn.join(", ")}`);
 	for (const d of [...(item.bakery?.deliveries ?? [])].reverse()) {
 		lines.push("", `Delivered ${d.at} · ${d.repo}`, [d.branch, d.commit].filter(Boolean).join(" "), d.summary,
@@ -58,6 +62,7 @@ function compareTasks(a: BacklogItem, b: BacklogItem) {
 export function tasks(view: View, expanded: Set<string>): Row[] {
 	const { items } = view.snapshot;
 	const children = new Map<string, BacklogItem[]>();
+	const descendantCosts = new Map<string, number>();
 	const roots: BacklogItem[] = [];
 	const running = new Set<string>();
 	for (const { id } of view.active) {
@@ -70,6 +75,12 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 		if (item.parent) {
 			if (!children.has(item.parent)) children.set(item.parent, []);
 			children.get(item.parent)!.push(item);
+		}
+		const cost = view.costs.get(item.id);
+		if (cost !== undefined) {
+			for (const id of ancestors(view.snapshot, item)) {
+				if (id !== item.id) descendantCosts.set(id, (descendantCosts.get(id) ?? 0) + cost);
+			}
 		}
 		if (!tracked(item)) continue;
 		let parent = item.parent;
@@ -107,9 +118,12 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 			if (source !== id) pause += ` via #${source}`;
 		}
 		const context = taskContext(view, item, !!source);
-		const label = `${prefix} #${id}  ` + [pause, item.title, context].filter(Boolean).join(" · ");
+		const direct = view.costs.get(id);
+		const below = descendantCosts.get(id);
+		const total = below === undefined ? direct : (direct ?? 0) + below;
+		const label = `${dollars(total).padStart(8)}  ${prefix} #${id}  ` + [pause, item.title, context].filter(Boolean).join(" · ");
 		rows.push({ key: id, id, parent, branch, taskStatus: item.status, explicitPause: source === id, label,
-			detail: () => taskDetail(view, item, pause, context) });
+			detail: () => taskDetail(view, item, pause, context, direct, below) });
 		if (open) for (const child of descendants.sort(compareTasks)) visit(child, depth + 1, id);
 	}
 	for (const root of active.sort(compareTasks).concat(done)) visit(root, 0);

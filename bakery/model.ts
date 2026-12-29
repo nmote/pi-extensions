@@ -28,6 +28,7 @@ export interface Run extends Dispatch {
 }
 export interface View {
 	snapshot: StoreSnapshot;
+	costs: ReadonlyMap<string, number>;
 	inbox: Pending[];
 	active: Run[];
 	recent: Run[];

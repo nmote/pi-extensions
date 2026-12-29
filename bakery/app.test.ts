@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { recordCosts } from "../exts/backlog/costs.ts";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { acknowledge, briefing, mutateTask } from "../exts/backlog/task.ts";
@@ -92,6 +93,10 @@ try {
 	const restarted = new Bakery(store);
 	restarted.retry(child);
 	const paused = await store.load();
+	const briefingBefore = await mutateTask(store, id, briefing);
+	recordCosts(store.dir, worker, [{ entry: "usage", item: child, cost: 1 }]);
+	assert.deepEqual(await store.load(), paused, "accounting preserves revisions, waits and scheduler inputs");
+	assert.equal(await mutateTask(store, id, briefing), briefingBefore);
 	assert.equal(paused.items.get(id)!.item.bakery?.wait?.reason, "Need branch");
 	assert.equal(paused.items.get(child)!.item.bakery?.wait?.reason, "Need decision");
 	assert.deepEqual(schedule(paused, held).candidates.map(c => c.id), [other]);

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { readCosts } from "../exts/backlog/costs.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { descriptionKey, mutateTask } from "../exts/backlog/task.ts";
 import { ask, pending, respond, suspend } from "../exts/backlog/threads.ts";
@@ -111,6 +112,7 @@ try {
 	}
 	assert.equal(byId("aaaaaa").outcome, "suspended");
 	assert.equal(byId("aaaaaa").cost, 0.375);
+	assert.equal((await readCosts(store.dir)).get("aaaaaa"), 0.375);
 	assert.match(byId("cccccc").outcome!, /index\.lock/);
 	assert.equal(git(first, "rev-parse", "bakery-cccccc"), git(first, "rev-parse", "main"));
 	assert.equal(byId("eeeeee").outcome, "suspended", JSON.stringify(runs));
@@ -176,6 +178,7 @@ try {
 	assert.ok(liveCosts.has(0.375) && liveCosts.has(0.5));
 	assert.equal(resumed[0].outcome, "finished", JSON.stringify(resumed));
 	assert.equal(resumed[0].cost, 0.75);
+	assert.equal((await readCosts(store.dir)).get("aaaaaa"), 0.75, "resuming counts only new usage");
 	assert.match(prompt(resumed[0]), /Resume task execution.*Edited task\nFIXTURE_WAIT revised.*answered by human: blue/s);
 	const after = await store.load();
 	assert.deepEqual(after.items.get("aaaaaa")!.item.bakery!.sessions, waiting.sessions);

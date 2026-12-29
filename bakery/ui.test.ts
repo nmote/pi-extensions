@@ -26,7 +26,7 @@ try {
 	await store.commit(new Map([[root.id, formatItem(root)], [child.id, formatItem(child)]]), []);
 	const snapshot = await store.load();
 	const errors = new Map<string, string>();
-	const view: View = { snapshot, errors, ...schedule(snapshot, errors), recent: [], stopping: false, globalPaused: false, survivors: new Map(),
+	const view: View = { snapshot, costs: new Map(), errors, ...schedule(snapshot, errors), recent: [], stopping: false, globalPaused: false, survivors: new Map(),
 		active: [{ id: root.id, session: "first", mode: "task", model: "test-model", started: Date.now() - 60000, tokens: 42,
 			activity: [] }] };
 	{
@@ -56,6 +56,19 @@ try {
 			...newest.slice(0, 10).map(date => `done${date}`),
 		]);
 		assert.equal(rows.find(row => row.id === "nested")?.parent, root.id);
+
+		const costs = new Map([[root.id, 1], ["drop02", 0.0004], ["nested", 0.0004], ["leaf10", 2], [child.id, 0]]);
+		function task(id: string) {
+			return tasks({ ...view, costs, snapshot: { ...snapshot, items } }, new Set([root.id])).find(row => row.id === id)!;
+		}
+		assert.match(task(root.id).label, /\$3\.001/);
+		assert(task(root.id).detail().includes("Cost: $1.000 direct · $2.001 descendants"));
+		assert.match(task(child.id).label, /\$0\.000/);
+		assert.match(task("worker").label, /—/);
+		items.get("drop02")!.item.parent = "worker";
+		assert.match(task(root.id).label, /\$3\.000/);
+		assert.match(task("worker").label, /\$0\.001/);
+		assert(task("worker").detail().includes("Cost: — direct · $0.001 descendants"));
 	}
 	let [run] = view.active;
 	function start(toolCallId: string, toolName: string) {
