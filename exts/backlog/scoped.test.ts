@@ -27,7 +27,13 @@ try {
 	const id = await add("Root", { assignedTo: "bakery", parent: outside, status: "in_progress" });
 	const child = await add("Child", { parent: id, assignedTo: "other" });
 	const other = await add("Other", { parent: id });
-	const done = await add("Done", { parent: id, status: "done" });
+	const done = await add("Done", { parent: id, status: "done", assignedTo: "" });
+	const planned = await add("Human plan", { parent: id, assignedTo: "" });
+	const nested = await add("Nested", { parent: other, assignedTo: "" });
+	const active = await add("Active", { parent: id, assignedTo: "", status: "in_progress" });
+	const elsewhere = join(cwd, "elsewhere");
+	const foreign = await add("Foreign", { parent: id, assignedTo: "", repos: [elsewhere] });
+	const multi = await add("Multi", { parent: id, assignedTo: "", repos: [cwd, elsewhere] });
 	const threadId = await mutateTask(store, id, root => ask(root, "Which target?", "question").id);
 	const guidance = await mutateTask(store, id, root => ask(root, "Change policy?", "guidance_change").id);
 	const reply = { action: "reply", id, threadId, version: 1, text: "Linux" };
@@ -57,7 +63,11 @@ try {
 	assert.equal((await item(grandchild)).parent, other);
 	const update = { action: "update", id: child };
 	const append = { action: "append", id, text: "Progress" };
+	const delegate = { action: "update", id: planned, assignedTo: "bakery" };
 	for (const denied of [
+		...[child, other, nested, active, done, foreign, multi].map(id => ({ ...delegate, id })),
+		{ ...delegate, assignedTo: "other" }, { ...delegate, title: "Edit" }, { ...delegate, parent: other },
+		{ ...delegate, id: nested, parent: id }, { ...delegate, dependsOn: [] }, { ...delegate, status: "in_progress" },
 		{ action: "add", title: "Root" }, { action: "add", title: "Override", parent: id, assignedTo: "bakery" },
 		{ action: "add", title: "Other repo", parent: id, repos: [join(cwd, "elsewhere")] },
 		{ action: "add", title: "Done", parent: id, status: "done" },
@@ -68,6 +78,8 @@ try {
 		{ ...update, dependsOn: [outside] }, { ...append, id: outside }, { action: "delete", id: child }, { ...reply, version: 3 },
 	]) await assert.rejects(run(append, denied), /Bakery|outside/, JSON.stringify(denied));
 	assert.equal((await item(id)).body, "");
+	await run(delegate);
+	assert.equal((await item(planned)).assignedTo, "bakery");
 	await assert.rejects(run({ ...update, id: grandchild, dependsOn: [id] }), /deadlock/);
 	await assert.rejects(run({ ...update, dependsOn: [other] }, { ...update, id: grandchild, dependsOn: [child] }), /deadlock/);
 	await assert.rejects(run({ ...update, dependsOn: [other] }, { ...update, parent: other }), /deadlock/);

@@ -379,7 +379,6 @@ function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: Backlog
 	assert(session && session === process.env.BAKERY_SESSION, "Missing or stale Bakery session");
 	assert(root.repos.length === 1 && root.repos[0] === repo, "Bakery assignment repository mismatch");
 	assert(op.action === "add" || op.action === "update" || op.action === "append", `Bakery cannot ${op.action}`);
-	assert(op.assignedTo === undefined, "Bakery cannot set assignedTo");
 	const inScope = (id: string) => reaches([id], root.id, key => {
 		const parent = snapshot.items.get(key)?.item.parent;
 		return parent ? [parent] : [];
@@ -388,8 +387,16 @@ function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: Backlog
 	if (op.action !== "add") {
 		assert(target && inScope(target.id), "Item outside Bakery assignment");
 		assert(op.repos === undefined, "Bakery cannot change repository labels");
+		if (op.assignedTo !== undefined) {
+			assert(op.assignedTo === "bakery" && Object.keys(op).every(key => ["action", "id", "assignedTo"].includes(key)),
+				"Bakery delegation requires an assignment-only update to bakery");
+			assert(target.parent === root.id && target.status === "open" && target.assignedTo === undefined &&
+				target.repos.length === 1 && target.repos[0] === repo,
+				"Bakery can only delegate unassigned open direct children in its repository");
+		}
 		if (typeof op.title === "string") assert(nonCode(op.title) === nonCode(target.title), "Bakery cannot change delivery scope");
 	} else {
+		assert(op.assignedTo === undefined || op.assignedTo === "", "Bakery children must inherit assignment or be unassigned");
 		const repos = op.repos as string[] | undefined;
 		assert(!repos || (repos.length === 1 && repos[0] === repo), "Bakery children must target the assigned repository");
 	}

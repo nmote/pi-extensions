@@ -6,7 +6,7 @@ import { type BacklogOperation, runBacklogOperations } from "../exts/backlog/ope
 import { BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { checkout } from "../exts/bakery/local.ts";
-import { dependencyBlock } from "./model.ts";
+import { assigned, dependencyBlock } from "./model.ts";
 import { workspace } from "./workspace.ts";
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "bakery-start-")));
@@ -33,16 +33,21 @@ try {
 	await mutateTask(store, legacy, item => { delete item.bakery!.start; });
 	const ws = await start(parent);
 	const git = checkout(ws.cwd);
+	const dependency = await add({ parent, assignedTo: "" });
+	await mutateTask(store, parent, item => { item.bakery!.sessions = [ws.session]; });
+	Object.assign(process.env, { BAKERY_ID: parent, BAKERY_MODE: "task", BAKERY_SESSION: ws.session });
+	const worker = (op: BacklogOperation) => runBacklogOperations(store, [op], { cwd: ws.cwd });
+	const [added] = await worker({ action: "add", title: "Child", parent, assignedTo: "", dependsOn: [dependency] });
+	const child = added.split(" ")[1];
+	assert.ok(!assigned(await load(child)));
+	assert.equal((await load(child)).bakery?.start, undefined);
 	git("commit", "--allow-empty", "-m", "prerequisite");
 	const tip = git("rev-parse", "HEAD");
 	writeFileSync(join(ws.cwd, "pending"), "pending");
 	git("add", "pending");
-	const dependency = await add({ parent, assignedTo: "" });
-	await mutateTask(store, parent, item => { item.bakery!.sessions = [ws.session]; });
-	Object.assign(process.env, { BAKERY_ID: parent, BAKERY_MODE: "task", BAKERY_SESSION: ws.session });
-	const [added] = await runBacklogOperations(store, [{ action: "add", title: "Child", parent, dependsOn: [dependency] }], { cwd: ws.cwd });
+	await worker({ action: "update", id: child, assignedTo: "bakery" });
 	delete process.env.BAKERY_ID;
-	const child = added.split(" ")[1];
+	assert.ok(assigned(await load(child)));
 	assert.ok(dependencyBlock(await store.load(), await load(child)));
 	assert.equal(root("rev-parse", `refs/bakery/starts/${tip}`), tip);
 	const other = await add({ parent, repos: [join(dir, "other")] });

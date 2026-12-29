@@ -184,7 +184,7 @@ export default function backlog(pi: ExtensionAPI): void {
 			promptSnippet: "Query or update persistent, repository-labeled work items that span sessions",
 			promptGuidelines: worker ? [
 				readOnly ? "Use backlog only to list and read items." :
-					`Use backlog to maintain ${worker} and its descendants. Children inherit assignment; omit assignedTo and repos. Never delete, reply or mark done through backlog.`,
+					`Use backlog to maintain ${worker} and its descendants. Omit repos. Children inherit assignment unless added with assignedTo: "". To delegate an unassigned open direct child in your repository, update only assignedTo to "bakery". Never delete, reply or mark done through backlog.`,
 				"Never edit backlog files or evaluator guidance directly.",
 			] : [
 				"Use backlog reply only at the user's direction for ordinary questions in interactive sessions. Supply id, threadId, version from read, and text. Guidance requests require a human reply in Bakery.",
