@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { BacklogItem } from "../exts/backlog/store.ts";
 import { acceptedAt, type Pending } from "../exts/backlog/threads.ts";
@@ -157,22 +158,24 @@ export function workers(view: View): Row[] {
 		const elapsed = `${clock}:${String(seconds % 60).padStart(2, "0")}`;
 		const cost = run.cost === undefined ? "cost n/a" : `$${run.cost.toFixed(3)}`;
 		const status = run.suspended ? "suspended" : outcome ?? "running";
-		return { run, elapsed, cost, status, model: plain(run.model ?? "…"), tokens: `${run.tokens} tokens` };
+		const repo = plain(basename(view.snapshot.items.get(run.id)?.item.repos[0] ?? "") || "…");
+		return { run, elapsed, cost, status, repo, model: plain(run.model ?? "…"), tokens: `${run.tokens} tokens` };
 	});
 	const idWidth = Math.max(0, ...runs.map(r => r.id.length), ...Array.from(view.errors.keys(), id => id.length));
 	const modeWidth = Math.max(0, ...runs.map(r => r.mode.length));
 	const timeWidth = Math.max("hh:mm:ss".length, ...entries.map(e => e.elapsed.length));
 	const statusWidth = "interrupted".length;
+	const repoWidth = Math.max(0, ...entries.map(e => visibleWidth(e.repo)));
 	const modelWidth = Math.max(0, ...entries.map(e => visibleWidth(e.model)));
 	const tokenWidth = Math.max(0, ...entries.map(e => e.tokens.length));
-	for (const { run, elapsed, cost, status, model, tokens } of entries) {
+	for (const { run, elapsed, cost, status, repo, model, tokens } of entries) {
 		const { id, mode, started } = run;
 		const summary = `#${id}  ${mode} · ${elapsed} · ${status} · ${model} · ${tokens} · ${cost}`;
 		// Outcomes can be arbitrary errors. Keep the full text in the detail pane.
 		const state = stripTerminalSequences(truncateToWidth(plain(status), statusWidth, "…"));
 		const label = [
 			`#${id.padEnd(idWidth)}  ${mode.padEnd(modeWidth)}`, elapsed.padStart(timeWidth),
-			padCell(state, statusWidth), padCell(model, modelWidth),
+			padCell(state, statusWidth), padCell(repo, repoWidth), padCell(model, modelWidth),
 			tokens.padStart(tokenWidth), cost,
 		].join(" · ");
 		rows.push({ key: run.session ?? `${id}:${started}`, id, label, run,
