@@ -177,8 +177,9 @@ async function provisionLockedStore(repo: Repository, name: string, startRef: st
 	} else if (!validName.test(key)) throw new Error("Use a simple worktree name or # followed by a backlog ID");
 	const parent = join(repo.root, ".worktrees", backlog ? "backlog" : "named");
 	const cwd = join(parent, key);
+	let poolGrowth: string | undefined;
 	const destination = async (physical: string, managed: NonNullable<Worktree["managed"]>) => ({
-		cwd, physical, backlogId: backlog ? key : undefined, managed,
+		cwd, physical, backlogId: backlog ? key : undefined, managed, poolGrowth,
 		release: options.activate ? await register(physical) : undefined,
 	});
 	const existing = repo.trees.find(t => t.path === cwd || t.managed?.name === name);
@@ -200,12 +201,19 @@ async function provisionLockedStore(repo: Repository, name: string, startRef: st
 	const head = await git(repo.root, "rev-parse", "--verify", "--end-of-options", `${base}^{commit}`);
 	const protectedPaths = [getAgentDir(), backlogDir(), ...(options.protectedPaths ?? [])];
 	repo = await releaseFinished(repo, protectedPaths, store);
-	let slot = options.fresh ? undefined : await reuse(repo, head, protectedPaths);
+	const skipped = new Map<string, number>();
+	let slot = options.fresh ? undefined : await reuse(repo, head, protectedPaths, reason => {
+		skipped.set(reason, (skipped.get(reason) ?? 0) + 1);
+	});
 	if (!slot) {
 		let n = 1;
 		while (repo.trees.some(t => t.pool === n) || await exists(join(pool, String(n)))) n++;
 		const path = join(pool, String(n));
 		slot = { path, managed: await create(repo, path, `pool/${n}`, head), pool: n };
+		if (skipped.size) {
+			const reasons = Array.from(skipped, ([reason, count]) => `${count} ${reason}`).join(", ");
+			poolGrowth = `Created pool/${n}; skipped: ${reasons}`;
+		}
 	}
 	await verify(repo.current, { ...slot, head, locked: false });
 	provisioningSignal.getStore()?.throwIfAborted();
@@ -309,7 +317,9 @@ export async function safety(repo: Repository, tree: Worktree, protectedPaths: s
 		const orphan = await git(path, "--no-replace-objects", "rev-list", "-1", "HEAD", "--not", "--branches");
 		if (orphan) {
 			const pins = await git(path, "--no-replace-objects", "for-each-ref", "--contains=HEAD", handoffFormat, "refs/bakery/handoffs/");
-			if (!pins.split("\n").some(handoffCommit)) return { blocked: `no local branch or verified handoff contains commit ${orphan.slice(0, 8)}` };
+			if (!pins.split("\n").some(handoffCommit)) {
+				return { blocked: `no local branch or verified handoff contains commit ${orphan.slice(0, 8)}`, summary: "unprotected HEAD" };
+			}
 		}
 		return { status: merged ? "merged" : tree.branch ? "branch preserved" : "detached, HEAD preserved" };
 	} catch { return { blocked: "cannot verify safety" }; }
@@ -370,22 +380,28 @@ async function releaseFinished(repo: Repository, protectedPaths: string[], store
 	return repository(repo.current);
 }
 
-async function reuse(repo: Repository, head: string, protectedPaths: string[]) {
-	const free = repo.trees.filter(t => t.pool && !t.branch && t.managed?.name === `pool/${t.pool}`);
-	free.sort((a, b) => Number(b.head === head) - Number(a.head === head) || b.recent! - a.recent!);
-	for (const tree of free) {
-		if ((await safety(repo, tree, protectedPaths)).blocked) continue;
+async function reuse(repo: Repository, head: string, protectedPaths: string[], skip: (reason: string) => void) {
+	const slots = repo.trees.filter(t => t.pool);
+	slots.sort((a, b) => Number(b.head === head) - Number(a.head === head) || (b.recent ?? 0) - (a.recent ?? 0));
+	for (const tree of slots) {
+		if (tree.managed?.name !== `pool/${tree.pool}`) {
+			skip(tree.managed?.name.startsWith("#") ? "claimed" : "not managed");
+			continue;
+		}
+		const { blocked, summary } = await safety(repo, tree, protectedPaths);
+		if (blocked) { skip(summary ?? blocked); continue; }
 		await verify(repo.current, tree);
 		if (tree.head !== head) {
 			try {
 				checkAdditions(tree.path, tree.head, head);
 				await git(tree.path, "switch", "--detach", "--no-overwrite-ignore", head);
-			} catch {
+			} catch (error) {
 				provisioningSignal.getStore()?.throwIfAborted();
+				skip(error instanceof Error && error.message.startsWith("Refusing to overwrite ") ? "ignored file collision" : "checkout failed");
 				continue;
 			}
 			await verify(repo.current, { ...tree, head });
-			if (await dirty(tree.path)) continue;
+			if (await dirty(tree.path)) { skip("dirty after checkout"); continue; }
 		}
 		const name = tree.managed!.name;
 		const token = `${name}\n${randomUUID()}`;

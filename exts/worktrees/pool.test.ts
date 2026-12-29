@@ -77,6 +77,8 @@ try {
 	git("-C", root, "commit", "-m", "conflict");
 	const cold = await provision(repo, "#abc444");
 	assert.notEqual(cold.physical, warm.physical);
+	assert.match(cold.poolGrowth!, /2 claimed/);
+	assert.match(cold.poolGrowth!, /1 ignored file collision/);
 	assert.equal(readFileSync(join(warm.physical, "build"), "utf8"), "cache");
 	await releaseLocked(root, await tree(cold.physical), []);
 	const exact = await provision(repo, "#abc444", claimed.head);
@@ -88,7 +90,11 @@ try {
 	await releaseLocked(root, ancestor, []);
 	const untracked = join(warm.physical, "notes");
 	writeFileSync(untracked, "keep");
-	assert.equal((await provision(repo, "#abc444", ancestor.head)).physical, cold.physical);
+	const fallback = await provision(repo, "#abc444", ancestor.head);
+	assert.equal(fallback.physical, cold.physical);
+	assert.equal(fallback.poolGrowth, undefined);
+	await releaseLocked(root, await tree(fallback.physical), []);
+	assert.equal((await provision(repo, "#abc444", undefined, { fresh: true })).poolGrowth, undefined);
 	assert.equal(readFileSync(untracked, "utf8"), "keep");
 	unlinkSync(untracked);
 	await removeLocked(root, await tree(warm.physical), []);

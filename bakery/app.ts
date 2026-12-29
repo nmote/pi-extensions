@@ -295,6 +295,7 @@ export class Bakery implements App {
 			signal.throwIfAborted();
 			await assertStoreAvailable(this.store, id, signal);
 			startSession(this.state.recent, run, ws.session);
+			if (ws.poolGrowth) append(run, { kind: "bakery", text: ws.poolGrowth });
 			let sent = start.updates;
 			const worker = job.worker = this.startWorker({ ...ws, store: this.store, id, delivery, prompt: start.prompt, onEvent: event => {
 				if (event.type === "pause_compaction_failed") {

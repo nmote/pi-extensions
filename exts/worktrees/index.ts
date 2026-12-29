@@ -40,7 +40,10 @@ async function command(args: string, ctx: ExtensionCommandContext) {
 	if (!fresh && name.startsWith("--")) throw new Error(usage);
 	const protectedPaths = [ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionFile()].filter((p): p is string => !!p);
 	const destination = await provision(repo, fresh?.[1] ?? name, undefined, { fresh: !!fresh, activate: true, protectedPaths });
-	try { await startSession(ctx, destination); }
+	try {
+		if (destination.poolGrowth) ctx.ui.notify(destination.poolGrowth, "info");
+		await startSession(ctx, destination);
+	}
 	finally { await destination.release?.(); }
 }
 

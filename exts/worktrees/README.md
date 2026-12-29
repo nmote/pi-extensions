@@ -21,7 +21,7 @@ Creation adds `/.worktrees/` to the shared `.git/info/exclude`. Unmanaged worktr
 
 Keep the worktrees extension enabled. Pi keys project trust by physical path; the extension ignores slot-specific trust, but repository-wide trust still applies. Don't bypass the guard with `--approve` or by disabling extensions.
 
-**A reused checkout is not pristine.** All ignored files, including executables, credentials and build outputs, can survive across tasks. Use `--fresh` before starting work that requires a clean environment. No setup or cache invalidation runs. Git conflicts with ignored files cause allocation to skip the slot. A matching HEAD is preferred, then a recently used checkout; the pool grows as needed and never evicts automatically.
+**A reused checkout is not pristine.** All ignored files, including executables, credentials and build outputs, can survive across tasks. Use `--fresh` before starting work that requires a clean environment. No setup or cache invalidation runs. Git conflicts with ignored files cause allocation to skip the slot. A matching HEAD is preferred, then a recently used checkout; the pool grows as needed and never evicts automatically. When skipped slots force a new checkout, `/wt` and Bakery worker logs summarize why.
 
 ## Cleanup
 
