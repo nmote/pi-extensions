@@ -13,6 +13,7 @@ try {
 	});
 	await loader.reload();
 	const prompt = formatSkillsForPrompt(loader.getSkills().skills);
+	assert.ok(!loader.getSkills().skills.some(skill => skill.name === "bakery"), "Bakery requires interactive discovery");
 	for (const name of ["thorough", "implementation-reviewer"]) {
 		assert.ok(prompt.includes(join(root, "skills", name, "SKILL.md")), `${name} missing from package skills`);
 	}

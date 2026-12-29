@@ -3,6 +3,7 @@ import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { loadSkills } from "@earendil-works/pi-coding-agent";
 import backlog, { parseGraphArgs } from "./index.ts";
 import { BacklogStore } from "./store.ts";
 import { mutateTask } from "./task.ts";
@@ -40,7 +41,7 @@ const previous = process.env.PI_BACKLOG_DIR;
 try {
 	process.env.PI_CODING_AGENT_DIR = temp;
 	process.env.PI_BACKLOG_DIR = join(temp, "backlog");
-	const handlers = new Map<string, (event: unknown, ctx: any) => Promise<void>>();
+	const handlers = new Map<string, (event: unknown, ctx: any) => any>();
 	const completions = new Map<string, (prefix: string) => Promise<{ value: string; description?: string }[] | null>>();
 	let tool: any;
 	const statuses: Array<{ color: string; text: string } | undefined> = [];
@@ -68,6 +69,11 @@ try {
 			select: async () => undefined,
 		},
 	};
+	const discover = handlers.get("resources_discover")!;
+	assert.equal(await discover({}, { ...ctx, mode: "rpc" }), undefined);
+	const { skillPaths } = await discover({}, ctx);
+	const { skills } = loadSkills({ cwd: temp, agentDir: temp, skillPaths, includeDefaults: false });
+	assert.deepEqual(skills.map(skill => skill.name), ["bakery"]);
 	assert.ok(handlers.has("backlog-sync"));
 	assert.ok(handlers.has("backlog-conflicts"));
 	await handlers.get("session_start")!({}, ctx);

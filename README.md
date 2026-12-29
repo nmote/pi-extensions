@@ -100,6 +100,8 @@ rerun `npm ci --ignore-scripts` and restart. Local dependency installation and
 updates are the checkout owner's responsibility. Limit tests/checks with
 `./scripts/test exts/auto-approve` or `./scripts/check exts/background-tasks`.
 
+In interactive Pi, use [`/skill:bakery`](exts/backlog/bakery/SKILL.md) to assign work, message workers and handle replies.
+
 Use `/skill:thorough` for an independently reviewed Markdown spec. Approval
 dispatches to [Bakery](bakery/README.md) with `rigor: thorough` by default;
 ask to stay interactive instead. Both paths use the bundled

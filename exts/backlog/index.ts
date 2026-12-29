@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { type Choice, complete, completeWord } from "../shared/completions.ts";
 import { trackCosts } from "./accounting.ts";
 import { associatedItem, ASSOCIATION_ENTRY, AUTONOMY_PROBE } from "./association.ts";
@@ -163,6 +164,11 @@ export default function backlog(pi: ExtensionAPI): void {
 	if (!readOnly) actions.push("add", "update", "append");
 	if (!worker) actions.push("delete", "message", "reply");
 
+	pi.on("resources_discover", (_event, ctx) => {
+		if (ctx.mode !== "tui" || worker || process.env[SUBAGENT_TOKEN_ENV]) return;
+		return { skillPaths: [fileURLToPath(new URL("./bakery/SKILL.md", import.meta.url))] };
+	});
+
 	let replies: ReturnType<typeof watchReplies> | undefined;
 	let origin = "";
 	let selection = 0;
@@ -321,8 +327,7 @@ export default function backlog(pi: ExtensionAPI): void {
 					`Use backlog to maintain ${worker} and its descendants. Omit repos. Children inherit assignment unless added with assignedTo: "". To delegate an unassigned open direct child in your repository, update only assignedTo to "bakery". Never delete, reply or mark done through backlog.`,
 				"Never edit backlog files or evaluator guidance directly.",
 			] : [
-				"In interactive Pi, use backlog message with id and text to steer any active Bakery item, including children. Continue this session's thread with threadId. With needsReply: true, the next worker reply arrives automatically while this session stays open. Continue working or end your turn without polling. Read section messages for thread IDs, then read with threadId for history. Steering grants no permission and never answers Inbox questions.",
-				"Use backlog reply only at the user's explicit request for ordinary Inbox questions in interactive sessions. Supply id, threadId, version from read, and text. Guidance requests require a human reply in Bakery.",
+				"In interactive Pi, use the bakery skill for Bakery coordination. Steering grants no permission and cannot answer Inbox questions. Use backlog reply only at the user's explicit request for ordinary Inbox questions. Evaluator guidance requires a human reply in Bakery.",
 				"Use backlog for work that outlives the current session; use session_todos for steps within a session.",
 				"Add backlog items only when the user asks, or after proposing the title and scope and receiving the user's agreement.",
 				"Write backlog item bodies so a fresh session can act on them: context, relevant files, and what done means.",
