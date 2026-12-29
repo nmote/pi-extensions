@@ -164,11 +164,11 @@ try {
 	const last = (await store.load()).items.get(child.id)?.item.bakery?.threads?.[0].messages.at(-1);
 	assert.equal(last?.author, "human");
 	assert.equal(last?.text, "q");
-	assert.match(await press("\t"), /test-model · 42 tokens · cost n\/a/);
+	assert.match(await press("\t"), /test-model · cost n\/a/);
 	activity(run, { type: "session_cost", cost: 0 });
-	assert.match(frame(), /42 tokens · \$0\.000/);
+	assert.match(frame(), /test-model · \$0\.000/);
 	activity(run, { type: "session_cost", cost: 1.234 });
-	assert.match(frame(), /42 tokens · \$1\.234/);
+	assert.match(frame(), /test-model · \$1\.234/);
 	start("a", "read");
 	start("b", "read");
 	end("b", "read", "second");
@@ -215,9 +215,9 @@ try {
 	other.ended = other.started + 3599000;
 	const columns = (line: string) => Array.from(line.matchAll(/ · /g), match => visibleWidth(line.slice(0, match.index)));
 	const [, running, suspended] = frame(120).split("\n");
-	assert.match(suspended, /› #aaaaaa .*0:05 · suspended +· bakery-ui-\S+ · test-model/);
+	assert.match(suspended, /› #aaaaaa .*0:05 · suspended +· bakery-ui-\S+ · test-model · \$1\.234/);
 	assert.match(running, /59:59 · running +· 界-api +· 界/);
-	assert.equal(columns(running).length, 6);
+	assert.equal(columns(running).length, 5);
 	assert.deepEqual(columns(running), columns(suspended));
 	other.ended += 1000;
 	other.outcome = "interrupted";
@@ -238,7 +238,8 @@ try {
 	view.active.pop();
 	const resumed = await press("\x04", "\x04");
 	assert.match(resumed, /live.*\n\n.*Z · Suspended\n\n.*Z · Resumed/s);
-	assert.match(resumed, /running · test-model · 50 tokens · \$1\.500/);
+	assert.match(resumed, /running · test-model · \$1\.500/);
+	assert.equal(run.tokens, 50);
 	activity(run, { assistantMessageEvent: { type: "text_delta", delta: " update\n".repeat(24) + "latest" } });
 	assert.match(frame(), /latest/);
 	for (let i = run.activity.length; i < 200; i++) start(String(i), "read");

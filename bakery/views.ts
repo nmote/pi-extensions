@@ -173,7 +173,7 @@ export function workers(view: View): Row[] {
 		const cost = run.cost === undefined ? "cost n/a" : `$${run.cost.toFixed(3)}`;
 		const status = run.suspended ? "suspended" : outcome ?? "running";
 		const repo = plain(basename(view.snapshot.items.get(run.id)?.item.repos[0] ?? "") || "…");
-		return { run, elapsed, cost, status, repo, model: plain(run.model ?? "…"), tokens: `${run.tokens} tokens` };
+		return { run, elapsed, cost, status, repo, model: plain(run.model ?? "…") };
 	});
 	const idWidth = Math.max(0, ...runs.map(r => r.id.length), ...Array.from(view.errors.keys(), id => id.length));
 	const modeWidth = Math.max(0, ...runs.map(r => r.mode.length));
@@ -181,16 +181,14 @@ export function workers(view: View): Row[] {
 	const statusWidth = "interrupted".length;
 	const repoWidth = Math.max(0, ...entries.map(e => visibleWidth(e.repo)));
 	const modelWidth = Math.max(0, ...entries.map(e => visibleWidth(e.model)));
-	const tokenWidth = Math.max(0, ...entries.map(e => e.tokens.length));
-	for (const { run, elapsed, cost, status, repo, model, tokens } of entries) {
+	for (const { run, elapsed, cost, status, repo, model } of entries) {
 		const { id, mode, started } = run;
-		const summary = `#${id}  ${mode} · ${elapsed} · ${status} · ${model} · ${tokens} · ${cost}`;
+		const summary = `#${id}  ${mode} · ${elapsed} · ${status} · ${model} · ${cost}`;
 		// Outcomes can be arbitrary errors. Keep the full text in the detail pane.
 		const state = stripTerminalSequences(truncateToWidth(plain(status), statusWidth, "…"));
 		const label = [
 			`#${id.padEnd(idWidth)}  ${mode.padEnd(modeWidth)}`, elapsed.padStart(timeWidth),
-			padCell(state, statusWidth), padCell(repo, repoWidth), padCell(model, modelWidth),
-			tokens.padStart(tokenWidth), cost,
+			padCell(state, statusWidth), padCell(repo, repoWidth), padCell(model, modelWidth), cost,
 		].join(" · ");
 		rows.push({ key: run.session ?? `${id}:${started}`, id, label, run,
 			detail: () => [view.snapshot.items.get(id)?.item.title ?? "", ...run.activity, "", summary] });
