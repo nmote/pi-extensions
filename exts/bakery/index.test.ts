@@ -114,13 +114,19 @@ try {
 	assert.deepEqual((await read()).bakery?.integrations, [one, two]);
 	await mutateTask(store, id, item => { item.dependsOn = [child]; });
 	await assert.rejects(deliver(), /Depends on/);
-	await mutateTask(store, child, item => { item.status = "done"; });
+	const final = git("rev-parse", "upstream");
+	await mutateTask(store, child, item => {
+		item.status = "done";
+		item.bakery!.start = final;
+		item.bakery!.deliveries = [{ ...input, commit: final, repo: cwd, branch: `bakery-${child}`, at: "2" }];
+	});
 	assert.equal((await deliver()).terminate, false, "must see the new child result first");
 	assert.deepEqual(task.notices, []);
 	assert.equal((await deliver()).terminate, true);
 	assert.deepEqual(task.notices, ["finished"]);
 	const done = await read();
 	assert.equal(done.status, "done");
+	assert.deepEqual(done.bakery?.integrations?.at(-1), { child, commit: final, into: git("rev-parse", "HEAD") });
 	assert.equal(done.bakery?.deliveries?.[0].commit, git("rev-parse", "HEAD"));
 	assert.equal(git("rev-parse", "main"), base);
 

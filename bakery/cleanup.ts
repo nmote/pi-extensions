@@ -18,21 +18,33 @@ function landed(ws: Workspace, commit: string) {
 	return { target, tip };
 }
 
-function deleteLandedBranch(ws: Workspace, commit: string) {
+function deleteBranch(ws: Workspace, commit: string, mode: ReturnType<typeof deliveryMode>) {
 	const git = checkout(ws.repo);
 	const ref = `refs/heads/${ws.branch}`;
-	const { target, tip } = landed(ws, commit);
+	if (ws.branch === ws.target) throw new Error("task branch is the default branch");
+	let verify = "";
+	if (mode === "local") {
+		const { target, tip } = landed(ws, commit);
+		verify = `verify ${target} ${tip}\n`;
+	} else if (mode === "branch") {
+		const pin = `refs/bakery/handoffs/${commit}`;
+		if (git("for-each-ref", "--format=%(refname) %(objectname)%(symref)", pin) !== `${pin} ${commit}`) {
+			throw new Error("missing or invalid handoff ref");
+		}
+		verify = `verify ${pin} ${commit}\n`;
+	}
 	if (git("for-each-ref", "--format=%(worktreepath)%(symref)", ref)) throw new Error("branch in use or symbolic");
 	execFileSync("git", ["update-ref", "--no-deref", "--stdin"], { cwd: ws.repo, timeout: 10_000, stdio: "pipe",
-		input: `verify ${target} ${tip}\ndelete ${ref} ${commit}\n` });
+		input: `${verify}delete ${ref} ${commit}\n` });
 }
 
 function reason(error: unknown, cwd: string) {
-	return String(error).replace("Error: ", "").replace(`${cwd}: `, "").split("\n")[0].slice(0, 120);
+	const detail = error instanceof Error && "stderr" in error ? String(error.stderr ?? "").trim() : "";
+	return (detail || String(error)).replace("Error: ", "").replace(`${cwd}: `, "").split("\n")[0].slice(0, 120);
 }
 
 export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Workspace, mode: ReturnType<typeof deliveryMode>) {
-	await withRepoLock(ws.repo, () => mutateTask(store, original.id, async item => {
+	await withRepoLock(ws.repo, () => mutateTask(store, original.id, async (item, snapshot) => {
 		const data = item.bakery;
 		if (item.status !== "done" || data?.deliveries?.length !== (original.bakery?.deliveries?.length ?? 0) + 1) return;
 		const delivery = data.deliveries.at(-1)!;
@@ -42,7 +54,7 @@ export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Wo
 		const findings = mode === "findings";
 		const commit = findings ? ws.base : delivery.commit;
 		if (!commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || repo !== original.repos[0] || item.repos.length !== 1 || item.repos[0] !== repo ||
-			data.branch !== ws.branch || data.sessions?.at(-1) !== ws.session || data.base !== ws.base ||
+			ws.branch !== `bakery-${item.id}` || data.branch !== ws.branch || data.sessions?.at(-1) !== ws.session || data.base !== ws.base ||
 			(findings ? !pooled || delivery.commit || branch : branch !== (mode === "local" ? ws.target : ws.branch))) {
 			delivery.cleanup = "skipped: no matching delivery";
 			return;
@@ -54,12 +66,14 @@ export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Wo
 			const tree = { path: ws.physical, managed: ws.managed, branch: ws.branch, head: commit, locked: false };
 			await provisioningSignal.run(AbortSignal.timeout(30_000), () => action(ws.repo, tree, [store.dir, getAgentDir()]));
 			delivery.cleanup = `${result}; kept branch`;
-			if (mode === "local") {
-				deleteLandedBranch(ws, commit);
-				// Reopened items need a fresh workspace baseline.
+			const child = item.parent && item.parent === original.parent && snapshot.items.get(item.parent)?.item.assignedTo === "bakery";
+			if (mode === "branch" && !child) throw new Error("missing or changed Bakery parent");
+			if (mode === "local" || mode === "branch" || (findings && child)) {
+				deleteBranch(ws, commit, mode);
+				if (mode === "branch") data.start = commit;
 				delete data.branch;
 				delete data.base;
-				delivery.cleanup = `${result} and local branch`;
+				delivery.cleanup = `${result} and ${mode === "local" ? "local" : "child"} branch`;
 			}
 		} catch (error) {
 			delivery.cleanup = `${delivery.cleanup ?? "skipped"}: ${reason(error, ws.physical)}`;

@@ -50,7 +50,7 @@ function receipts(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, into:
 			if (d.recipient === item.id && d.repo === item.repos[0]) commits.add(d.commit);
 		}
 		const final = child.bakery?.deliveries?.at(-1);
-		if (final?.commit && final.repo === item.repos[0] && final.branch === child.bakery?.branch) commits.add(final.commit);
+		if (final?.commit && final.repo === item.repos[0] && final.branch === `bakery-${child.id}`) commits.add(final.commit);
 		for (const commit of commits) {
 			const acknowledged = explicit.delete(commit);
 			if (item.bakery?.integrations?.some(r => r.child === child.id && r.commit === commit)) continue;

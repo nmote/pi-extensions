@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
-import { checkout } from "../exts/bakery/local.ts";
+import { checkout, pin } from "../exts/bakery/local.ts";
 import { markActive, provision, repository } from "../exts/worktrees/git.ts";
 import { cleanup } from "./cleanup.ts";
 import "./fixtures/proc.ts";
@@ -18,15 +18,15 @@ const root = checkout(repo);
 Object.assign(process.env, { PI_BACKLOG_DIR: store.dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test",
 	GIT_COMMITTER_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.org", GIT_COMMITTER_EMAIL: "test@example.org" });
 
-async function assignment(id: string) {
-	const item: BacklogItem = { id, title: id, assignedTo: "bakery", status: "in_progress", repos: [repo], body: "", created: "0", updated: "0" };
+async function assignment(id: string, parent?: string) {
+	const item: BacklogItem = { id, parent, title: id, assignedTo: "bakery", status: "in_progress", repos: [repo], body: "", created: "0", updated: "0" };
 	await store.commit(new Map([[id, formatItem(item)]]), []);
 	return item;
 }
 
-async function task(id: string, findings = false) {
-	const item = await assignment(id);
-	const reused = await provision(await repository(repo), `#${id}`);
+async function task(id: string, findings = false, parent?: string) {
+	const item = await assignment(id, parent);
+	const reused = await provision(await repository(repo), `#${id}`, parent && `bakery-${parent}`);
 	const ws = await workspace(store, item, new AbortController().signal);
 	assert.equal(ws.managed.token, reused.managed.token);
 	const git = checkout(ws.cwd);
@@ -35,7 +35,7 @@ async function task(id: string, findings = false) {
 		git("add", id);
 		git("commit", "-m", id);
 	}
-	async function deliver(mode: "local" | "pr" | "findings" = "local") {
+	async function deliver(mode: "local" | "pr" | "findings" | "branch" = "local") {
 		const commit = git("rev-parse", "HEAD");
 		if (mode === "local") root("merge", "--ff-only", ws.branch);
 		await mutateTask(store, id, current => {
@@ -77,15 +77,49 @@ try {
 	assert.ok(!existsSync(amended.ws.cwd));
 	assert.equal(checkout(amended.ws.physical)("branch", "--show-current"), "");
 	assert.equal(root("branch", "--list", amended.ws.branch), "");
-	const reopened = await mutateTask(store, "aaaaaa", item => {
-		item.status = "open";
-		return item;
-	});
-	const next = await workspace(store, reopened, new AbortController().signal);
+	async function reopen(id: string) {
+		const reopened = await mutateTask(store, id, item => {
+			item.status = "open";
+			return item;
+		});
+		return workspace(store, reopened, new AbortController().signal);
+	}
+	const next = await reopen("aaaaaa");
 	assert.equal(next.base, root("rev-parse", "main"));
 	assert.ok(existsSync(next.cwd));
 	assert.equal(next.physical, amended.ws.physical);
 	await next.release?.();
+
+	const child = await task("pppppp", false, "aaaaaa");
+	const tip = child.git("rev-parse", "HEAD");
+	pin(repo, "handoffs", tip);
+	assert.equal(await (await child.deliver("branch"))(), "released worktree and child branch");
+	assert.equal(root("branch", "--list", child.ws.branch), "");
+	assert.equal(root("rev-parse", `refs/bakery/handoffs/${tip}`), tip);
+	const research = await task("qqqqqq", true, "aaaaaa");
+	assert.equal(await (await research.deliver("findings"))(), "released worktree and child branch");
+	assert.equal(root("branch", "--list", research.ws.branch), "");
+	checkout(next.cwd)("commit", "--allow-empty", "-m", "parent advance");
+	const resumed = await reopen("pppppp");
+	assert.equal(root("rev-parse", resumed.branch), tip);
+	assert.equal(resumed.base, tip);
+	await resumed.release?.();
+	const fresh = await reopen("qqqqqq");
+	assert.equal(root("rev-parse", fresh.branch), root("rev-parse", next.branch));
+	await fresh.release?.();
+
+	const modified = await task("ssssss", true, "aaaaaa");
+	modified.git("commit", "--allow-empty", "-m", "unexpected work");
+	assert.match(await (await modified.deliver("findings"))(), /skipped: Worktree changed/);
+	assert.equal(root("log", "-1", "--format=%s", modified.ws.branch), "unexpected work");
+
+	const unpinned = await task("rrrrrr", false, "aaaaaa");
+	const failed = await unpinned.deliver("branch");
+	const reason = await failed();
+	assert.match(reason, /kept branch: .*handoff/);
+	pin(repo, "handoffs", root("rev-parse", unpinned.ws.branch));
+	assert.equal(await failed(), reason);
+	assert.equal(root("show", `${unpinned.ws.branch}:rrrrrr`), "rrrrrr");
 
 	const active = await task("bbbbbb");
 	const attempt = await active.deliver();

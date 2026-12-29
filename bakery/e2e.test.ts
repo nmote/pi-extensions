@@ -195,9 +195,9 @@ try {
 		assert.equal(result.commit, git(item.repos[0], "rev-parse", "main"));
 		assert.match(result.cleanup!, /^released worktree/);
 		assert.ok(!existsSync(join(item.repos[0], ".worktrees/backlog", id)));
-		assert.equal(git(item.repos[0], "branch", "--list", `bakery-${id}`), item.parent ? `bakery-${id}` : "");
+		assert.equal(git(item.repos[0], "branch", "--list", `bakery-${id}`), "");
 		assert.equal(result.branch, item.parent ? `bakery-${id}` : "main");
-		if (item.parent) assert.equal(git(second, "rev-parse", result.branch!), result.commit);
+		if (item.parent) assert.equal(git(second, "rev-parse", `refs/bakery/handoffs/${result.commit}`), result.commit);
 		assert.equal(git(item.repos[0], "rev-list", "--count", "main"), id === "aaaaaa" ? "2" : "3");
 	}
 	for (const id of ["ffffff", "gggggg", "hhhhhh", "jjjjjj"]) assert.equal(formatItem(after.items.get(id)!.item), items.get(id));
