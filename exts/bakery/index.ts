@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { thoroughReview } from "../../bakery/prompt.ts";
 import { defaultBranch } from "../../bakery/policy.ts";
 import { assigned, dependencyBlock, pausedBy, schedule } from "../../bakery/model.ts";
 import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
@@ -42,6 +43,7 @@ export default function bakery(pi: ExtensionAPI) {
 	const root = process.env.BAKERY_ROOT;
 	const token = process.env.BAKERY_WORKTREE_TOKEN;
 	const physical = process.cwd();
+	let thorough = false;
 	let ready = false;
 	let stopped = false;
 	let outstanding: (() => boolean) | undefined;
@@ -93,7 +95,9 @@ export default function bakery(pi: ExtensionAPI) {
 			assertWorkerPolicy(pi);
 			const parent = await store.withLock(async locked => {
 				const snapshot = await locked.load();
-				return supervisor(snapshot, check(snapshot, undefined, true));
+				const item = check(snapshot, undefined, true);
+				thorough = item.rigor === "thorough";
+				return supervisor(snapshot, item);
 			});
 			setTools(!parent);
 			if (!outstanding || !pi.getCommands().some(c => c.name === "autonomous")) {
@@ -105,6 +109,9 @@ export default function bakery(pi: ExtensionAPI) {
 		} catch (error) {
 			notify(ctx, "failure", String(error));
 		}
+	});
+	pi.on("before_agent_start", event => {
+		if (thorough) event.systemPromptOptions.sections.bakery_review = thoroughReview;
 	});
 	pi.on("tool_call", async (_event, ctx) => {
 		if (!ready || stopped) return { block: true, reason: "Bakery worker inactive", terminate: true };

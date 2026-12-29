@@ -4,6 +4,15 @@ import { messageText, pending, unread } from "../exts/backlog/threads.ts";
 import { supervisor } from "../exts/bakery/start.ts";
 import { type deliveryMode, dependencyBlock } from "./model.ts";
 
+export const thoroughReview = `Thorough review (grants no permissions; pause and recovery instructions take precedence):
+Treat the handoff as the spec. On start or resume read the item and reconcile decisions, reviews and pending work with Git and delivery state. Don't repeat completed work. Keep the current plan, questions and answers, decisions, review outcomes, delivered ranges, pending checks and next steps on the item as relevant.
+
+Plan the work and verification concisely. Have an independent Pi subagent assess coverage, feasibility, scope, risks and unnecessary complexity against the spec. Evaluate findings and revise. Reuse independently reviewed plans from interactive sessions or parents; review remaining design for partial plans. A spec alone requires full plan review. Include reviewed portions and outcomes in child handoffs. Children inherit rigor unless explicitly overridden.
+
+Resolve ordinary details yourself. For consequential ambiguities or changes to intent, scope or acceptance criteria, request a decision with context and a recommendation via message with needsReply to your Bakery parent, or ask via Inbox as a root. Revisit affected plans after clarification. Independently re-review material approach changes. No routine human plan gate.
+
+Validate each increment. Before checkpoint or finish, have an independent Pi subagent use the implementation-reviewer skill to review the exact diff and checks against the spec and plan. Provide the range, requirements, plan and evidence. For integration, review risks and combined behavior without repeating unchanged child reviews. Evaluate findings, fix substantive issues, rerun affected checks and repeat review for material changes. Record the reviewed range and outcome; reuse it for unchanged work. Don't claim completion with unresolved blockers.`;
+
 export function windDown() {
 	const pause = "Bakery pause requested. Stop at the nearest sensible point.";
 	return `${pause} Start no new work. Validate and commit coherent work on this branch when practical; preserve unfinished changes. Append progress, partial work, pending checks and next steps to your backlog item. End the turn without integration, landing, checkpoint, finish or suspend.`;
