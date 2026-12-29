@@ -5,8 +5,9 @@ import type { SyncReport } from "../exts/backlog/history.ts";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { assertAvailable, type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { assertStoreAvailable } from "../exts/bakery/availability.ts";
+import { supervisor } from "../exts/bakery/start.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
-import { pending } from "../exts/backlog/threads.ts";
+import { freshRecipients, pending } from "../exts/backlog/threads.ts";
 import { expandHome } from "../exts/backlog/repo.ts";
 import { publishActivity } from "../exts/shared/bakery-groups.ts";
 import { workerLimits } from "./policy.ts";
@@ -288,7 +289,7 @@ export class Bakery implements App {
 				if (run.recovery) data.recovery = { reason: run.recovery, seen: false };
 				else if (data.recovery?.seen) delete data.recovery;
 				const updates = briefing(item, snapshot);
-				return { updates, blocker: dependencyBlock(snapshot, item), prompt: assignment(item, snapshot, updates, delivery, resume) };
+				return { updates, parent: supervisor(snapshot, item)?.id, blocker: dependencyBlock(snapshot, item), prompt: assignment(item, snapshot, updates, delivery, resume) };
 			});
 			if (!start || job.pausing) return;
 			signal.throwIfAborted();
@@ -305,7 +306,7 @@ export class Bakery implements App {
 				if (activity(run, event)) this.notify();
 			} });
 			this.notify();
-			let blocker = start.blocker;
+			let blocker = start.blocker, parent = start.parent;
 			let dependencyPaused = false;
 			const failed = (error: unknown) => { if (this.jobs.get(id) === job) this.interrupt(id, new Error(String(error))); };
 			job.monitor = snapshot => {
@@ -320,17 +321,20 @@ export class Bakery implements App {
 				this.pauseIfNeeded(job, snapshot);
 				if (job.pausing || dependencyPaused || current.item.bakery?.wait) return;
 				const dependency = dependencyBlock(snapshot, current.item);
-				if (dependency && !blocker && !pending(snapshot).some(q => q.recipient === id)) {
+				if (dependency && !blocker && !freshRecipients(snapshot).has(id) && !pending(snapshot).some(q => q.recipient === id)) {
 					dependencyPaused = true;
 					void worker.pause().catch(failed);
 					return;
 				}
 				const updates = briefing(current.item, snapshot);
-				if (dependency !== blocker || updates !== sent) {
+				const next = supervisor(snapshot, current.item)?.id;
+				if (dependency !== blocker || updates !== sent || parent !== next) {
 					const warning = dependency === blocker ? "" : dependency ? dependencyWarning(dependency) : "Prerequisites complete.";
+					const route = parent === next ? "" : next ? `Message ${next} for decisions.` : "No active supervisor. Use ask for decisions.";
+					parent = next;
 					blocker = dependency;
 					sent = updates;
-					if (warning || updates) void worker.steer([warning, updates].filter(Boolean).join("\n")).catch(failed);
+					if (warning || route || updates) void worker.steer([warning, route, updates].filter(Boolean).join("\n")).catch(failed);
 				}
 			};
 			run.outcome = await worker.done;

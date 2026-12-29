@@ -1,7 +1,7 @@
 import type { CompactTask } from "../exts/background-tasks/widget.ts";
 import type { Conflict } from "../exts/backlog/history.ts";
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
-import { pending, type Pending, unseenCheckpoints, unseenQuestion, wakeReason } from "../exts/backlog/threads.ts";
+import { freshRecipients, pending, type Pending, unseenCheckpoints, wakeReason } from "../exts/backlog/threads.ts";
 import { nonCode } from "../exts/backlog/task.ts";
 import { MissingPolicy, policy } from "./policy.ts";
 import { recoveryGroups, stalled } from "./waits.ts";
@@ -104,16 +104,13 @@ function oldest(a: BacklogItem, b: BacklogItem) {
 export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, string>, active: Iterable<string> = []) {
 	const requests = pending(snapshot);
 	const owed = new Set(requests.map(q => q.recipient));
-	const fresh = new Set(requests.filter(q => {
-		const item = snapshot.items.get(q.recipient)?.item;
-		return item && unseenQuestion(item, q);
-	}).map(q => q.recipient));
+	const fresh = freshRecipients(snapshot);
 	const idle = new Map<string, boolean>();
 	const inbox = requests.filter(q => q.recipient === "human");
 	const blockers = new Map(snapshot.errors);
 	for (const [id, reason] of snapshot.blocked ?? []) blockers.set(id, reason);
 	const missingPolicies = new Set<string>();
-	const supervisors: BacklogItem[] = [];
+	const recipients: BacklogItem[] = [];
 	const tasks: BacklogItem[] = [];
 	const reserved = new Set(active);
 	const awakened = new Set<string>();
@@ -144,7 +141,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		if (errors.has(id) || reserved.has(id)) continue;
 		if (mode === "pr") { blockers.set(id, "Draft PR delivery is not available yet"); continue; }
 		const wake = wakeReason(snapshot, id);
-		if (fresh.has(id) || wake === "question") { supervisors.push(item); continue; }
+		if (fresh.has(id) || wake === "question") { recipients.push(item); continue; }
 		const wait = !wake && item.bakery?.wait;
 		idle.set(id, !!wait);
 		const dependency = dependencyBlock(snapshot, item);
@@ -159,7 +156,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		const reason = errors.get(request.recipient) ?? blockers.get(request.recipient);
 		if (reason) blockers.set(request.origin, `Awaiting ${request.recipient}: ${reason}`);
 	}
-	const candidates: Dispatch[] = supervisors.sort(oldest).map(({ id }) => ({ id }));
+	const candidates: Dispatch[] = recipients.sort(oldest).map(({ id }) => ({ id }));
 	const deadlocks = recoveryGroups(stalled(snapshot, requests, idle));
 	for (const { reached, reason } of deadlocks) {
 		const participants = [...reached].flatMap(id => {

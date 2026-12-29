@@ -37,9 +37,10 @@ export function acknowledge(item: BacklogItem, snapshot: StoreSnapshot, text: st
 }
 
 /** Apply a single-item transition to the latest snapshot, never a caller's stale copy. */
-export async function mutateTask<T>(store: BacklogStore, id: string, fn: (item: BacklogItem, snapshot: StoreSnapshot) => T | Promise<T>): Promise<T> {
+export async function mutateTask<T>(store: BacklogStore, target: string | ((snapshot: StoreSnapshot) => string), fn: (item: BacklogItem, snapshot: StoreSnapshot) => T | Promise<T>): Promise<T> {
 	return store.withLock(async store => {
 		const snapshot = await store.load();
+		const id = typeof target === "string" ? target : target(snapshot);
 		assertAvailable(snapshot, id);
 		const stored = snapshot.items.get(id);
 		if (!stored) throw new Error(snapshot.errors.get(id) ?? `No backlog item ${id}`);

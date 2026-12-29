@@ -6,7 +6,7 @@ import { recordCosts } from "../exts/backlog/costs.ts";
 import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { acknowledge, briefing, mutateTask } from "../exts/backlog/task.ts";
-import { ask, respond, suspend } from "../exts/backlog/threads.ts";
+import { ask, respond, sendMessage, suspend } from "../exts/backlog/threads.ts";
 import { activity, Bakery, endSession, startSession } from "./app.ts";
 import { type Run, schedule } from "./model.ts";
 
@@ -79,8 +79,8 @@ try {
 		parent.dependsOn = [other];
 		assert(suspend(snapshot, id, "Need branch"));
 	});
-	const thread = await mutateTask(store, child, (target, snapshot) => {
-		const question = ask(target, "Which architecture?", "question");
+	const thread = await mutateTask(store, child, (_, snapshot) => {
+		const question = sendMessage(snapshot, child, id, "Which architecture?", undefined, true);
 		suspend(snapshot, child, "Need decision");
 		return question.id;
 	});
@@ -94,7 +94,12 @@ try {
 	await dashboard.setPaused(id, true);
 	assert.deepEqual(schedule(await store.load(), held).candidates, [{ id: other }], "even supervisor replies wait");
 	await dashboard.setPaused(child, true);
-	await mutateTask(store, child, (_, snapshot) => respond(snapshot, child, thread, 1, id, "answer", "arm64"));
+	await mutateTask(store, id, (parent, snapshot) => {
+		delete parent.bakery!.wait;
+		acknowledge(parent, snapshot, briefing(parent, snapshot));
+		assert(suspend(snapshot, id, "Need branch"));
+	});
+	await mutateTask(store, child, (_, snapshot) => sendMessage(snapshot, id, child, "arm64", thread));
 	await dashboard.setPaused(id, false);
 	await runBacklogOperations(store, [{ action: "update", id: child, assignedTo: "" }], { cwd });
 	await runBacklogOperations(store, [{ action: "update", id: child, assignedTo: "bakery" }], { cwd });
@@ -107,9 +112,9 @@ try {
 	assert.equal(await mutateTask(store, id, briefing), briefingBefore);
 	assert.equal(paused.items.get(id)!.item.bakery?.wait?.reason, "Need branch");
 	assert.equal(paused.items.get(child)!.item.bakery?.wait?.reason, "Need decision");
-	assert.deepEqual(schedule(paused, held).candidates.map(c => c.id), [other]);
+	assert.deepEqual(schedule(paused, held).candidates.map(c => c.id), [id, other], "loss of assignment wakes the counterpart");
 	await restarted.setPaused(child, false);
-	assert.deepEqual(schedule(await store.load(), held).candidates.map(c => c.id), [child, other]);
+	assert.deepEqual(schedule(await store.load(), held).candidates.map(c => c.id), [id, child, other]);
 	assert.deepEqual(schedule(await store.load(), held, [id]).candidates.map(c => c.id), [child, other]);
 	const queued = await mutateTask(store, child, briefing);
 	assert.match(queued, /arm64/);
@@ -167,22 +172,25 @@ try {
 	delete middle.bakery!.wait;
 	acknowledge(middle, nested, briefing(middle, nested));
 	assert.deepEqual(ready(), [other, child, id]);
-	ask(leaf, "Which interface?", "question");
+	sendMessage(nested, other, child, "Which interface?", undefined, true);
 	assert.deepEqual(schedule(nested, held).candidates, [
 		{ id: child }, { id: other }, { id },
 	]);
 	assert.deepEqual(ready(child), [other, id], "a running supervisor receives updates in place");
 
-	// The leaf needs its grandparent. Either a human answer or a sibling
-	// handoff can wake the grandparent without resolving that request.
-	const request = leaf.bakery!.threads![0];
-	respond(nested, other, request.id, 1, child, "escalate", "");
+	// The supervisor and child owe each other replies on separate threads.
+	sendMessage(nested, child, id, "Which interface?", undefined, true);
+	sendMessage(nested, id, child, "Send a prototype", undefined, true);
+	acknowledge(middle, nested, briefing(middle, nested));
 	assert(suspend(nested, other, "Need interface"));
 	acknowledge(root, nested, briefing(root, nested));
 	const escape: BacklogItem = { ...leaf, id: "dddddd", parent: id, bakery: undefined };
 	nested.items.set(escape.id, { item: escape, revision: "" });
 	assert(suspend(nested, child, "Need leaf"));
 	assert(suspend(nested, id, "Await another handoff"));
+	middle.dependsOn = [other];
+	assert.deepEqual(ready(id), [escape.id], "the running parent's reply can unblock independent work");
+	delete middle.dependsOn;
 	assert.deepEqual(ready(), [escape.id]);
 	const outside = { ...escape, id: "eeeeee", parent: undefined };
 	nested.items.set(outside.id, { item: outside, revision: "" });
@@ -192,7 +200,7 @@ try {
 	nested.items.set("ffffff", { item: { ...outside, id: "ffffff", bakery: undefined }, revision: "" });
 	const recovery = schedule(nested, held).candidates[0];
 	assert.equal(recovery.id, id, "wake the highest participant, not the downstream waiter");
-	assert.match(recovery.recovery!, /aaaaaa awaits child bbbbbb.*bbbbbb awaits child cccccc.*cccccc needs answer .* from aaaaaa.*dddddd requires bbbbbb/);
+	assert.match(recovery.recovery!, /aaaaaa needs answer .* from bbbbbb.*bbbbbb needs answer .* from aaaaaa.*cccccc needs answer .* from bbbbbb.*dddddd requires bbbbbb/);
 	assert.deepEqual(ready(other), ["ffffff"], "a running worker can still progress");
 	held.set(child, "failed");
 	assert.deepEqual(ready(), ["ffffff"]);
@@ -205,6 +213,8 @@ try {
 	acknowledge(root, nested, briefing(root, nested));
 	assert.match(schedule(nested, held).blockers.get(id)!, /Human intervention/);
 	delete root.bakery!.recovery;
-	ask(middle, "Permission?", "guidance_change");
+	nested.items.delete(outside.id);
+	delete root.parent;
+	ask(root, "Permission?", "guidance_change");
 	assert.deepEqual(ready(), ["ffffff"], "human input breaks the cycle");
 } finally { rmSync(cwd, { recursive: true, force: true }); }

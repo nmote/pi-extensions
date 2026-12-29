@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { BacklogItem } from "../exts/backlog/store.ts";
-import { acceptedAt, type Pending } from "../exts/backlog/threads.ts";
+import { acceptedAt, conversations, pending, type Pending } from "../exts/backlog/threads.ts";
 import { type Activity, ancestors, pausedBy, type Run, type View } from "./model.ts";
 
 // Backlog and worker output may contain terminal commands, including OSC clipboard writes.
@@ -47,6 +47,13 @@ function taskDetail(view: View, item: BacklogItem, pause: string, context: strin
 		const accepted = acceptedAt(view.snapshot, item.id, point);
 		lines.push("", `Checkpoint ${point.at} → ${point.recipient}`, point.commit, accepted ? `Accepted at ${accepted}` : "Published",
 			point.summary, `Validation: ${point.validation}`, point.integration);
+	}
+	const requests = pending(view.snapshot);
+	for (const thread of conversations(view.snapshot, item.id)) {
+		const request = requests.find(q => q.thread === thread);
+		const state = thread.closed ?? (request ? `Awaiting ${request.recipient}` : "No reply owed");
+		lines.push("", `Messages · ${thread.participants!.join(" ↔ ")} · ${state}`, thread.id);
+		for (const m of thread.messages) lines.push(`${m.at} ${m.author}${m.needsReply ? " (reply requested)" : ""}: ${m.text}`);
 	}
 	return [...lines, "", item.body];
 }

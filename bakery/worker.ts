@@ -171,6 +171,11 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		await rpc.flushEvents();
 		if (response.data?.disposition !== "handled") throw new Error(`Pi did not handle ${message}`);
 	}
+	// A worker waiting on background work may be idle. Plain RPC steer only queues.
+	async function steerPrompt(message: string) {
+		const response = await rpc.send({ type: "prompt", message, streamingBehavior: "steer" }, timeout);
+		if (!["queued", "started"].includes(response.data?.disposition)) throw new Error("Pi did not accept the steering prompt");
+	}
 	async function start() {
 		await assertStoreAvailable(opts.store, opts.id);
 		await assertTaskStopped(opts.store, opts.id);
@@ -239,15 +244,14 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 					await send("steer", "A dependency is blocking this task. Stop work, record progress and end the turn.");
 					return;
 				}
-				const response = await rpc.send({ type: "prompt", message: windDown(), streamingBehavior: "steer" }, timeout);
-				if (!["queued", "started"].includes(response.data?.disposition)) throw new Error("Pi did not accept the pause prompt");
+				await steerPrompt(windDown());
 			} catch (error) { fail(error); }
 		},
 		async steer(text) {
 			await started;
 			if (closed || terminal || pausing) return;
 			await assertStoreAvailable(opts.store, opts.id);
-			if (!closed && !terminal && !pausing) await send("steer", `Bakery update:\n${text}`).catch(fail);
+			if (!closed && !terminal && !pausing) await steerPrompt(`Bakery update:\n${text}`).catch(fail);
 		},
 	};
 }

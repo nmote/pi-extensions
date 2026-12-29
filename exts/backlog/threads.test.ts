@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BacklogStore, formatItem, timestamp, type BacklogItem, type StoreSnapshot } from "./store.ts";
 import { mutateTask } from "./task.ts";
-import { ask, pending, respond, suspend, takeUpdates, wakeReason } from "./threads.ts";
+import { ask, conversations, freshRecipients, pending, respond, sendMessage, suspend, takeUpdates, wakeReason } from "./threads.ts";
 
 const [root, parent, child, other] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd"];
 function task(id: string, parent?: string): BacklogItem {
@@ -24,24 +24,25 @@ async function reset(...items: BacklogItem[]): Promise<StoreSnapshot> {
 try {
 	const s = await reset(task(root), task(parent, root), task(child, parent), task(other, root));
 	const item = s.items.get(child)!.item;
-	const thread = ask(item, "Choose?", "question");
+	const thread = sendMessage(s, parent, child, "Choose?", undefined, true);
 	const target = () => pending(s)[0]?.recipient;
+	sendMessage(s, parent, child, "Details", thread.id);
+	assert.equal(target(), child);
+	assert.throws(() => sendMessage(s, root, child, "skip parent"));
+	assert.throws(() => sendMessage(s, other, child, "sibling"));
+	assert.throws(() => sendMessage(s, root, parent, "wrong pair", thread.id));
+	assert.throws(() => respond(s, child, thread.id, 2, "human", "answer", "wrong tool"));
+	assert.match(takeUpdates(s, child).join(), /Choose.*Details/);
+	assert.throws(() => suspend(s, child, "Only owe a reply"), /no outstanding/);
+	sendMessage(s, child, parent, "A. Why?", thread.id, true);
+	sendMessage(s, child, parent, "When?", thread.id, true);
 	assert.equal(target(), parent);
-	respond(s, child, thread.id, 1, parent, "escalate", "");
-	assert.equal(target(), root);
-	item.parent = other;
-	assert.equal(target(), other);
-	assert.throws(() => respond(s, child, thread.id, 2, root, "answer", "wrong route"));
-	delete s.items.get(other)!.item.assignedTo;
-	assert.equal(target(), "human");
-	item.parent = parent;
-	assert.equal(target(), root);
-	respond(s, child, thread.id, 2, root, "answer", "A");
-	assert.equal(ask(item, "Why?", "question", thread.id), thread);
-	assert.equal(target(), parent);
-	assert.throws(() => respond(s, child, thread.id, 1, parent, "answer", "stale"));
-	respond(s, child, thread.id, 4, parent, "answer", "Because");
-	assert.equal(takeUpdates(s, child).length, 2);
+	assert(suspend(s, child, "Need response"));
+	sendMessage(s, parent, child, "Because", thread.id);
+	assert.equal(target(), undefined);
+	assert.deepEqual(freshRecipients(s), new Set([parent, child]), "sending does not consume unread messages");
+	assert.equal(wakeReason(s, child), "question");
+	assert.equal(conversations(s, parent)[0], thread);
 	const guidance = ask(item, "Allow?", "guidance_change");
 	assert.equal(target(), "human");
 	for (const author of [parent, "session:interactive"]) {
@@ -100,7 +101,7 @@ try {
 
 	const routing = await reset(task(root), task(parent, root), task(other, root));
 	assert(suspend(routing, root, "Await a child"));
-	const routed = ask(routing.items.get(parent)!.item, "Release?", "question");
+	const routed = sendMessage(routing, parent, root, "Release?", undefined, true);
 	assert.equal(wakeReason(routing, root), "question");
 	delete routing.items.get(root)!.item.bakery!.wait;
 	assert.equal(suspend(routing, root, "Await sibling"), false);
@@ -108,10 +109,27 @@ try {
 	assert(suspend(routing, root, "Await sibling"));
 	const restart = await reset(...Array.from(routing.items.values(), entry => entry.item));
 	assert.equal(wakeReason(restart, root), undefined);
-	respond(restart, parent, routed.id, 1, root, "answer", "Yes");
-	ask(restart.items.get(parent)!.item, "When?", "question", routed.id);
+	sendMessage(restart, root, parent, "Yes", routed.id);
+	sendMessage(restart, parent, root, "When?", routed.id);
 	assert.equal(wakeReason(restart, root), "question");
 	assert.match(takeUpdates(restart, root).join(), /When\?/);
+
+	const oldChild = task(child, parent);
+	const questionMessage = { author: child, action: "ask" as const, at: timestamp(), text: "Choose?" };
+	oldChild.bakery = { threads: [
+		{ id: "history", kind: "question", messages: [questionMessage, { author: other, action: "answer", at: timestamp(), text: "Old reply" }] },
+		{ id: "worker", kind: "question", messages: [questionMessage] },
+		{ id: "inbox", kind: "question", messages: [questionMessage, { author: parent, action: "escalate", at: timestamp(), text: "Help" }] },
+	] };
+	const migrated = await reset(task(parent), oldChild);
+	assert.deepEqual(pending(migrated).map(q => q.recipient), [parent, "human"]);
+	assert.equal(conversations(migrated, other)[0].id, "history");
+	assert.throws(() => sendMessage(migrated, parent, child, "Not my thread", "history"));
+	sendMessage(migrated, parent, child, "Yes", "worker");
+	respond(migrated, child, "inbox", 2, "human", "answer", "No");
+	const saved = await reset(...Array.from(migrated.items.values(), entry => entry.item));
+	assert.deepEqual(pending(saved), []);
+	assert.match(takeUpdates(saved, child).join(), /Yes.*No/);
 
 	const legacy = task(root);
 	legacy.bakery = { wait: { reason: "Decision", until: "question_answered" } };

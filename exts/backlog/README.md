@@ -19,7 +19,11 @@ The footer shows `#ID` across reloads, tree navigation and resumes. Association 
 
 - `backlog` — List, read, add, update, append to, or delete items in atomic batches of up to 20 operations. Supports repository/status/text filters, parent links, dependencies, and revision-checked updates. Legacy `approved` items read as `open`; status grants no permissions.
 
-`read` includes Bakery threads. In interactive Pi, ask the agent to relay an answer with `reply` (`id`, `threadId`, `version` from `read`, and `text`). Replies identify the session and reject stale thread versions. Answer guidance requests yourself in Bakery.
+In interactive Pi, use `message` (`id`, `text`) to steer any active Bakery item, including running children. Set `needsReply: true` to request a response. Pass `threadId` to continue this session’s conversation. Check `read` for replies; they don’t wake the session. Anyone can read a conversation on either item, but only its participants can write. Steering grants no permissions and does not answer Inbox questions.
+
+Dropping or unassigning work closes its conversations and clears reply obligations. Drop rather than delete items that store message history.
+
+At your explicit request, an interactive agent can answer an ordinary Inbox question with `reply` (`id`, `threadId`, `version` from `read`, and `text`). Replies identify the session and reject stale thread versions. Answer guidance requests yourself in Bakery.
 
 Bakery task workers can read all items but only maintain their assigned item and descendants. New children use the worker’s repository and inherit assignment unless added with `assignedTo: ""`. To delegate an unassigned open direct child targeting only that repository, update only `assignedTo` to `"bakery"`. This pins the worker’s committed tip at assignment. Only the worker’s `finish` can complete its item; subagents have read-only backlog access.
 

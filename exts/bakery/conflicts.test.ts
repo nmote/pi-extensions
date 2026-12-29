@@ -71,6 +71,17 @@ try {
 	};
 	await handlers.get("session_start")!({ reason: "startup" }, ctx);
 	assert(notices.some(text => text.includes('"ready"')), notices.join("\n"));
+	assert(active.includes("ask") && active.includes("message"));
+	const parent = "pppppp";
+	await store.commit(new Map([[parent, formatItem({ ...item, id: parent })]]), []);
+	await mutateTask(store, id, task => { task.parent = parent; });
+	const update = () => handlers.get("message_end")!({ message: { role: "user", content: "Supervisor changed" } }, ctx);
+	await update();
+	assert(!active.includes("ask"));
+	await mutateTask(store, parent, task => { task.status = "dropped"; });
+	await update();
+	assert(active.includes("ask"));
+	const question = { question: "Proceed?", context: "No tests", recommendation: "Add tests" };
 	const toolCall = handlers.get("tool_call")!;
 	assert.equal(await toolCall({ toolName: "bash", input: {} }, ctx), undefined);
 	const blocked = new Map([[id, "synthetic conflict"]]);
@@ -80,12 +91,12 @@ try {
 		assert.equal(result.block, true);
 		assert.equal(result.terminate, true);
 		assert.match(result.reason, /synthetic conflict/);
-		await assert.rejects(tools.get("ask").execute("call", { question: "Blocked?" }, undefined, undefined, ctx), /synthetic conflict/);
+		await assert.rejects(tools.get("ask").execute("call", question, undefined, undefined, ctx), /synthetic conflict/);
 		assert.equal((await store.load()).items.get(id)!.item.bakery?.threads, undefined);
 		blocked.clear();
 		assert.equal(await toolCall({ toolName: "bash", input: {} }, ctx), undefined);
-		await tools.get("ask").execute("call", { question: "Allowed?" }, undefined, undefined, ctx);
-		assert.equal((await store.load()).items.get(id)!.item.bakery?.threads?.length, 1);
+		await tools.get("ask").execute("call", question, undefined, undefined, ctx);
+		assert.equal((await store.load()).items.get(id)!.item.bakery?.threads?.[0].messages[0].text, "Proceed?\nNo tests\nRecommendation: Add tests");
 	} finally { restore(); }
 	await ws.release?.();
 } finally {

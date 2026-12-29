@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { AUTO_APPROVE_STATE_CHANNEL } from "../shared/subagent-protocol.ts";
 
 export const childTools = ["read", "write", "edit", "find", "grep", "ls", "bash", "backlog", "list_models", "session_notes", "session_todos", "web_fetch"];
-export const workerActions = new Set(["ask", "answer", "escalate", "suspend", "checkpoint", "finish"]);
+export const workerActions = new Set(["ask", "message", "suspend", "checkpoint", "finish"]);
 
 export function workerTools(child: boolean): string[] {
 	if (process.env.BAKERY_MODE !== "task") throw new Error("Invalid Bakery mode");

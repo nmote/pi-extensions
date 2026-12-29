@@ -4,9 +4,10 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recordCosts } from "../exts/backlog/costs.ts";
+import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem } from "../exts/backlog/store.ts";
-import { mutateTask } from "../exts/backlog/task.ts";
-import { ask, respond } from "../exts/backlog/threads.ts";
+import { acknowledge, mutateTask } from "../exts/backlog/task.ts";
+import { freshRecipients, sendMessage } from "../exts/backlog/threads.ts";
 import { Bakery } from "./app.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-slots-")));
@@ -89,18 +90,29 @@ try {
 	assert.deepEqual(starts.slice(2), [b2, a2, a1]);
 	app.retry(b1);
 	assert.deepEqual([...app.view().errors.keys()], [a2]);
-	const question = await mutateTask(store, b2, item => ask(item, "Which branch?", "question"));
-	await until(() => !!app.view().snapshot.items.get(b2)?.item.bakery?.threads?.length);
-	assert.deepEqual(live, new Set([a1, b2]), "a reply does not preempt running tasks");
+	const question = await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, b2, parent, "Which branch?", undefined, true));
+	await until(() => freshRecipients(app.view().snapshot).has(parent));
+	await runBacklogOperations(store, [
+		{ action: "update", id: b2, dependsOn: [b1] },
+		{ action: "message", id: b2, text: "Checkpoint partial work" },
+	], { cwd: repo, interactive: true, sessionId: "operator" });
+	const steering = () => steered.find(s => s.id === b2 && s.text.includes("Checkpoint partial work"));
+	await until(() => !!steering());
+	assert.match(steering()!.text, /independent work only/);
+	assert.deepEqual(live, new Set([a1, b2]), "interactive steering reaches a running child without preemption");
+	await mutateTask(store, b2, (item, snapshot) => acknowledge(item, snapshot, steering()!.text));
+	await runBacklogOperations(store, [{ action: "update", id: b2, dependsOn: [] }], { cwd: repo });
 	app.interrupt(a1);
 	await until(() => live.has(parent));
-	assert(live.has(b2), "a routed question outranks b1 while the requester runs");
-	await mutateTask(store, b2, (_, snapshot) => respond(snapshot, b2, question.id, 1, parent, "answer", "main"));
+	assert(live.has(b2), "an unread message outranks b1 while the requester runs");
+	await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, parent, b2, "main", question.id));
 	await until(() => steered.some(s => s.id === b2 && s.text.includes("main")));
-	await mutateTask(store, b2, item => ask(item, "Which remote?", "question", question.id));
-	await until(() => steered.some(s => s.id === parent && s.text.includes("Which remote?")));
+	await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, b2, parent, "Which remote?", question.id, true));
+	const followUp = () => steered.find(s => s.id === parent && s.text.includes("Which remote?"));
+	await until(() => !!followUp());
+	await mutateTask(store, parent, (item, snapshot) => acknowledge(item, snapshot, followUp()!.text));
 	assert.equal(starts.filter(id => id === parent).length, 1, "the running supervisor receives the follow-up in place");
-	await mutateTask(store, b2, (_, snapshot) => respond(snapshot, b2, question.id, 3, parent, "answer", "origin"));
+	await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, parent, b2, "origin", question.id));
 	app.interrupt(b2);
 	await until(() => live.has(b1));
 	assert.deepEqual(live, new Set([parent, b1]), "a descendant starts under a running supervisor");
@@ -132,8 +144,9 @@ try {
 		assert.deepEqual(restart.view().active, [], "no restart to finish winding down, including new children");
 		restart.toggleGlobalPause();
 		await restart.setPaused(parent, false);
-		await mutateTask(store, added, item => ask(item, "Which branch?", "question"));
-		await until(() => !!restart.view().snapshot.items.get(added)?.item.bakery?.threads?.length, restart);
+		assert(!freshRecipients(restart.view().snapshot).has(parent));
+		await mutateTask(store, added, (_, snapshot) => sendMessage(snapshot, added, parent, "New checkpoint pending"));
+		await until(() => freshRecipients(restart.view().snapshot).has(parent), restart);
 		assert.deepEqual(restart.view().active, [], "global pause blocks supervisor replies");
 		restart.toggleGlobalPause();
 		await until(() => restart.view().active.length > 0, restart);

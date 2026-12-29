@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readCosts } from "../exts/backlog/costs.ts";
+import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
-import { ask, pending, respond, suspend, takeUpdates } from "../exts/backlog/threads.ts";
+import { pending, respond, suspend, takeUpdates } from "../exts/backlog/threads.ts";
 import { Bakery } from "./app.ts";
 import type { Run } from "./model.ts";
 import "./fixtures/proc.ts";
@@ -23,11 +24,19 @@ const fixture = {
 	extension: join(import.meta.dirname, "fixtures/provider.ts"),
 };
 
+const interactive = { cwd: first, interactive: true, sessionId: "operator" };
+
+function legacyQuestion(author: string, id: string, text: string, kind: "question" | "guidance_change" = "question") {
+	return { id, kind, messages: [{ author, action: "ask" as const, text, at: new Date().toISOString() }] };
+}
+
 function prompt(run: Run) {
 	return run.activity.find(a => a.kind === "bakery" && a.text.startsWith("Bakery #"))?.text ?? "";
 }
 
-async function run(count: number, liveCosts?: Set<number>, pauseAfterTool?: string) {
+async function run(count: number, { liveCosts, pauseAfterTool, steer }: {
+	liveCosts?: Set<number>; pauseAfterTool?: string; steer?: string[];
+} = {}) {
 	const initial = git(second, "rev-parse", "main");
 	const app = new Bakery(store, opts => {
 		if (opts.cwd.startsWith(second + "/")) assert.equal(git(second, "rev-parse", "main"), initial, "only the root can land");
@@ -40,6 +49,12 @@ async function run(count: number, liveCosts?: Set<number>, pauseAfterTool?: stri
 			const timer = setTimeout(() => fail(new Error(JSON.stringify([app.view().notice, app.view().recent, app.view().active]))), 90_000);
 			app.subscribe(() => {
 				const { recent, notice, active } = app.view();
+				if (steer && steer.every(id => active.find(r => r.id === id)?.activity.some(a => a.kind === "tool" && a.name === "message" && a.status === "success"))) {
+					void runBacklogOperations(store, steer.map(id => ({
+						action: "message", id, text: `Report progress ${id}`, needsReply: true,
+					})), interactive).catch(fail);
+					steer = undefined;
+				}
 				for (const run of active) {
 					if (run.cost !== undefined) liveCosts?.add(run.cost);
 					if (run.id === pauseAfterTool && run.activity.some(a => a.kind === "tool" && a.status === "success")) {
@@ -95,7 +110,11 @@ try {
 	const chain = ["nnnnnn", "bbbbbb", "dddddd"];
 	add("dddddd", "FIXTURE_PARENT", { repos: [second] });
 	add("bbbbbb", "FIXTURE_PARENT", { parent: "dddddd", repos: [second] });
-	add("nnnnnn", "FIXTURE_LEAF", { parent: "bbbbbb", repos: [second] });
+	// Outstanding human decisions on a legacy child must survive the migration.
+	add("nnnnnn", "FIXTURE_LEAF", { parent: "bbbbbb", repos: [second], bakery: { threads: [
+		legacyQuestion("nnnnnn", "color", "Next color?", "guidance_change"),
+		legacyQuestion("nnnnnn", "final", "Finalize?", "guidance_change"),
+	] } });
 	add("eeeeee", "FIXTURE_DENY");
 	add("ffffff", "Unassigned", { assignedTo: undefined });
 	add("gggggg", "Dropped", { status: "dropped" });
@@ -130,12 +149,11 @@ try {
 	const initial = prompt(byId("dddddd"));
 	assert.match(initial, /Bakery assignment dddddd.*Offline test\nFIXTURE_PARENT/s);
 	assert.doesNotMatch(initial, /Children:|Read the item/);
-	const decision = await mutateTask(store, "bbbbbb", item => ask(item, "Confirm color?", "question"));
+	await runBacklogOperations(store, [{ action: "message", id: "dddddd", text: "Wait for the next checkpoint" }], interactive);
 	const [dispatch] = await run(1);
 	assert.equal(dispatch.outcome, "suspended", JSON.stringify(dispatch));
-	assert.match(prompt(dispatch), /Resume task execution.*Question routed to you: .*Confirm color/s);
+	assert.match(prompt(dispatch), /Resume task execution.*Wait for the next checkpoint/s);
 	assert.equal(dispatch.session, byId("dddddd").session);
-	await mutateTask(store, "bbbbbb", (_, state) => respond(state, "bbbbbb", decision.id, 2, "human", "answer", "Confirmed"));
 	const landed: string[] = [];
 	for (const [color, answer] of [["blue", "green"], ["green", "finalize"]]) {
 		const snapshot = await store.load();
@@ -159,8 +177,8 @@ try {
 				assert.deepEqual(parent.bakery?.integrations, landed.map(commit => ({ child: id, commit, into: commit })));
 			} else assert.equal(checkpoint.accepted, head);
 		}
-		const thread = snapshot.items.get("nnnnnn")!.item.bakery!.threads!.at(-1)!;
-		await mutateTask(store, "nnnnnn", (_, state) => respond(state, "nnnnnn", thread.id, 1, "human", "answer", answer));
+		const thread = answer === "green" ? "color" : "final";
+		await mutateTask(store, "nnnnnn", (_, state) => respond(state, "nnnnnn", thread, 1, "human", "answer", answer));
 		const next = await run(chain.length);
 		assert.deepEqual(next.map(r => r.id), chain, JSON.stringify(next));
 		for (const run of next) {
@@ -168,8 +186,7 @@ try {
 			assert.doesNotMatch(prompt(run), /Bakery assignment|Children:|Current description|FIXTURE_/);
 		}
 		assert.match(prompt(next[0]), new RegExp(`answered by human: ${answer}`));
-		if (answer === "green") assert.match(prompt(next[1]), /answered by human: Confirmed.*Child nnnnnn checkpoint/s);
-		else assert.doesNotMatch(prompt(next[1]), /Confirmed/);
+		assert.doesNotMatch(prompt(next[2]), /Wait for the next checkpoint/);
 		assert.equal(next[2].session, dispatch.session);
 		assert.match(prompt(next[2]), answer === "green" ? /Child bbbbbb checkpoint.*"commit"/s : /Child bbbbbb done.*"commit"/s);
 		assert.ok(next.every(r => r.outcome === (answer === "finalize" ? "finished" : "suspended")), JSON.stringify(next));
@@ -180,7 +197,7 @@ try {
 		respond(snapshot, "aaaaaa", waiting.threads![0].id, 1, "human", "answer", "blue");
 	});
 	const liveCosts = new Set<number>();
-	const resumed = await run(1, liveCosts);
+	const resumed = await run(1, { liveCosts });
 	assert.ok(liveCosts.has(0.375) && liveCosts.has(0.5));
 	assert.equal(resumed[0].outcome, "finished", JSON.stringify(resumed));
 	assert.equal(resumed[0].cost, 0.75);
@@ -204,15 +221,10 @@ try {
 	for (const id of ["ffffff", "gggggg", "hhhhhh", "jjjjjj"]) assert.equal(formatItem(after.items.get(id)!.item), items.get(id));
 
 	items.clear();
-	add("kkkkkk", "FIXTURE_SUPERVISOR", { status: "in_progress", dependsOn: ["gggggg"] });
-	add("mmmmmm", "Child", { parent: "kkkkkk" });
+	add("kkkkkk", "FIXTURE_SUPERVISOR", { status: "in_progress", dependsOn: ["gggggg"], bakery: { wait: { reason: "Need result" } } });
+	add("mmmmmm", "Child", { parent: "kkkkkk", bakery: { threads: [legacyQuestion("mmmmmm", "choice", "Choose an interface")] } });
 	await store.commit(items, []);
-	await mutateTask(store, "kkkkkk", (item, snapshot) => suspend(snapshot, item.id, "Need result"));
-	const question = await mutateTask(store, "mmmmmm", (item, snapshot) => {
-		const thread = ask(item, "Choose an interface", "question");
-		suspend(snapshot, item.id, "Need a choice");
-		return thread.id;
-	});
+	await mutateTask(store, "mmmmmm", (item, snapshot) => assert(suspend(snapshot, item.id, "Need a choice")));
 	const [supervisor] = await run(1);
 	assert.equal(supervisor.outcome, "suspended", JSON.stringify(supervisor));
 	assert.match(prompt(supervisor), /Bakery assignment kkkkkk.*FIXTURE_SUPERVISOR/s);
@@ -220,7 +232,7 @@ try {
 	const deferred = await store.load();
 	const data = deferred.items.get("kkkkkk")!.item.bakery!;
 	assert.equal(data.wait?.reason, "Need guidance");
-	assert.equal(pending(deferred).find(q => q.thread.id === question)?.recipient, "kkkkkk");
+	assert.equal(pending(deferred).find(q => q.origin === "mmmmmm")?.recipient, "kkkkkk");
 	assert.equal(realpathSync(join(claims, "kkkkkk")), slot);
 	assert.notEqual(supervisor.session, waiting.sessions[0]);
 	for (const run of [resumed[0], supervisor]) {
@@ -235,37 +247,38 @@ try {
 	await mutateTask(store, "kkkkkk", item => { delete item.dependsOn; });
 	add("pppppp", "FIXTURE_PAUSE");
 	await store.commit(items, []);
-	const [paused] = await run(1, undefined, "pppppp");
+	const [paused] = await run(1, { pauseAfterTool: "pppppp" });
 	assert.equal(paused.id, "pppppp", "a seen question does not redispatch its supervisor on restart");
 	assert.equal(paused.outcome, "paused", JSON.stringify(paused));
 	assert.ok((await store.load()).items.get(paused.id)!.item.bakery?.pausedAt);
 	assert.equal(git(first, "show", "main:bakery.txt"), "blue");
 	assert.equal(git(first, "show", "bakery-pppppp:bakery.txt"), "green");
+	await runBacklogOperations(store, [{ action: "message", id: paused.id, text: "Validate before finishing" }], interactive);
 	await new Bakery(store).setPaused(paused.id, false);
 	const [continued] = await run(1);
 	assert.equal(continued.session, paused.session);
-	assert.match(prompt(continued), /Resume task execution.*Recover/);
+	assert.match(prompt(continued), /Resume task execution.*Validate before finishing/s);
 	assert.doesNotMatch(prompt(continued), /FIXTURE_PAUSE|Children:/);
 	assert.equal(continued.outcome, "finished", JSON.stringify(continued));
 	assert.equal(git(first, "show", "main:bakery.txt"), "green");
 
-	await mutateTask(store, "kkkkkk", (_, snapshot) => respond(snapshot, "kkkkkk", data.threads![0].id, 1, "human", "answer", "Escalate"));
+	await mutateTask(store, "kkkkkk", (_, snapshot) => respond(snapshot, "kkkkkk", data.threads![0].id, 1, "human", "answer", "Use JSON"));
 	const [awake] = await run(1);
 	assert.equal(awake.session, supervisor.session);
-	assert.match(prompt(awake), /Resume task execution.*Question routed to you: .*Choose an interface/s);
+	assert.match(prompt(awake), /Resume task execution.*thread choice.*Reply required.*Choose an interface/s);
 	assert.equal(awake.outcome, "suspended", JSON.stringify(awake));
-	const escalated = await store.load();
-	assert.equal(pending(escalated).find(q => q.thread.id === question)?.recipient, "human");
-	assert.equal(escalated.items.get("kkkkkk")!.item.bakery?.wait?.reason, "Await child");
+	const relayed = await store.load();
+	assert.ok(!pending(relayed).some(q => q.origin === "mmmmmm"));
+	assert.equal(relayed.items.get("kkkkkk")!.item.bakery?.wait?.reason, "Await child");
+	await new Bakery(store).setPaused("kkkkkk", true);
 
 	// Removing an independent child leaves the supervisor and requester stuck.
 	items.clear();
 	add("rrrrrr", "FIXTURE_RECOVERY");
-	add("ssssss", "Requester", { parent: "rrrrrr" });
+	add("ssssss", "Requester", { parent: "rrrrrr", bakery: { threads: [legacyQuestion("ssssss", "interface", "Which interface?")] } });
 	add("tttttt", "Escape", { parent: "rrrrrr" });
 	await store.commit(items, []);
 	await mutateTask(store, "ssssss", (item, snapshot) => {
-		ask(item, "Which interface?", "question");
 		assert(suspend(snapshot, item.id, "Need decision"));
 	});
 	await mutateTask(store, "rrrrrr", (item, snapshot) => {
@@ -275,7 +288,24 @@ try {
 	await store.commit(new Map(), ["tttttt"]);
 	const [recovered] = await run(1);
 	assert.equal(recovered.id, "rrrrrr");
-	assert.match(prompt(recovered), /Wait deadlock: rrrrrr awaits child ssssss.*needs answer.*rrrrrr/);
+	assert.match(prompt(recovered), /Wait deadlock: rrrrrr awaits child ssssss.*rrrrrr/);
 	assert.equal(recovered.outcome, "suspended", JSON.stringify(recovered));
-	assert.equal(pending(await store.load()).find(q => q.origin === "ssssss")?.recipient, "human");
+	assert.equal(pending(await store.load()).find(q => q.origin === "rrrrrr")?.recipient, "human");
+
+	items.clear();
+	config("bakery.json", { repositories, maxWorkers: 2 });
+	add("vvvvvv", "FIXTURE_RECOVERY");
+	const children = ["wwwwww", "xxxxxx"];
+	for (const id of children) add(id, "FIXTURE_STEER", { parent: "vvvvvv" });
+	await store.commit(items, []);
+	const steered = await run(3, { steer: children });
+	assert.ok(steered.every(r => r.outcome === "suspended"), JSON.stringify(steered));
+	const supervisorPrompt = prompt(steered.find(r => r.id === "vvvvvv")!);
+	for (const id of children) {
+		assert.ok(supervisorPrompt.includes(`Message from ${id}`));
+		const child = steered.find(r => r.id === id)!;
+		assert.ok(child.activity.some(a => a.kind === "bakery" && a.text.includes(`Report progress ${id}`)));
+		const read = await runBacklogOperations(store, [{ action: "read", id }], { cwd: first });
+		assert.match(read.join("\n"), new RegExp(`Report progress ${id}.*Still working ${id}`, "s"));
+	}
 } finally { rmSync(root, { recursive: true, force: true }); }

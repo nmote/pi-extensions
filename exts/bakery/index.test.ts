@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BacklogStore, formatItem, timestamp, type BacklogItem } from "../backlog/store.ts";
 import { descriptionKey, mutateTask } from "../backlog/task.ts";
-import { ask, respond } from "../backlog/threads.ts";
+import { pending, respond, sendMessage } from "../backlog/threads.ts";
 import { pauseRun } from "../shared/bakery-groups.ts";
 import bakery from "./index.ts";
 
@@ -18,6 +18,7 @@ const session = "test-session";
 const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org",
 	"-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8" }).trim();
 const read = async () => (await store.load()).items.get(id)!.item;
+const advice = { context: "Two options", recommendation: "Use the first" };
 const input = { summary: "Result", validation: "Test passed", integration: "Review locally" };
 
 function worker() {
@@ -72,6 +73,12 @@ try {
 	git("add", "result");
 	git("commit", "-qm", "Deliver");
 	await assert.rejects(task.call("finish", { ...input, validation: " " }), /evidence/);
+	for (const kind of ["question", "guidance_change"]) await assert.rejects(task.call("ask", { ...advice, question: "Policy?", kind }), /execution roots/);
+	await task.call("message", { to: item.parent, text: "Confirm?", needsReply: true });
+	await assert.rejects(deliver(), /Outstanding/);
+	const request = (await read()).bakery!.threads![0];
+	await mutateTask(store, id, (_, snapshot) => sendMessage(snapshot, item.parent!, id, "Confirmed", request.id));
+	assert.match((await deliver()).content[0].text, /Not delivered.*Confirmed/s);
 	await store.commit(new Map([[child, formatItem({ ...item, id: child, parent: id, bakery: undefined })]]), []);
 	await assert.rejects(deliver(), /Unfinished child/);
 	await mutateTask(store, item.parent, parent => { parent.bakery = { pausedAt: timestamp() }; });
@@ -134,14 +141,14 @@ try {
 	await store.commit(new Map([[id, formatItem(item)]]), [child, "abcdef"]);
 	const next = worker();
 	const wait = () => next.call("suspend", { reason: "Decision" });
-	await next.call("ask", { question: "Which?" });
+	await next.call("ask", { ...advice, question: "Which?" });
 	await assert.rejects(next.call("finish", input), /Outstanding questions/);
 	const thread = (await read()).bakery!.threads![0].id;
 	await mutateTask(store, id, (_, snapshot) => respond(snapshot, id, thread, 1, "human", "answer", "First"));
 	const raced = await wait();
 	assert.equal(raced.terminate, false);
 	assert.match(raced.content[0].text, /First/);
-	await next.call("ask", { question: "Why?", thread });
+	await next.call("ask", { ...advice, question: "Why?", thread });
 	next.setBusy(true);
 	await assert.rejects(wait(), /background work/);
 	next.setBusy(false);
@@ -152,33 +159,35 @@ try {
 	assert.deepEqual(prior, { reason: "Decision" });
 
 	await store.commit(new Map([[child, formatItem({ ...item, id: child, parent: id, bakery: undefined })]]), []);
-	const questions = await mutateTask(store, child, item => [ask(item, "How?", "question"), ask(item, "When?", "question")]);
+	const questions = await mutateTask(store, child, (_, snapshot) => ["How?", "When?"].map(text => sendMessage(snapshot, child, id, text, undefined, true)));
 	await mutateTask(store, id, item => { delete item.bakery!.wait; item.dependsOn = [child]; });
 	const supervisor = worker();
 	const race = await supervisor.call("suspend", { reason: "Decision" }, true);
 	assert.match(race.content[0].text, /Not suspended.*How\?.*When\?/s);
 	assert.deepEqual((await supervisor.call("suspend", { reason: "Decision" })).content, race.content);
 	await assert.rejects(supervisor.call("checkpoint", input), /Depends on/);
-	await supervisor.call("escalate", { origin: child, thread: questions[0].id, version: 1 });
-	assert.deepEqual(supervisor.notices, []);
-	const answer = () => supervisor.call("answer", { origin: child, thread: questions[1].id, version: 1, text: "Today" });
+	const answer = () => supervisor.call("message", { to: child, thread: questions[1].id, text: "Today" });
 	await mutateTask(store, id, item => { delete item.assignedTo; });
 	await assert.rejects(answer(), /assignment/);
 	await mutateTask(store, id, item => { item.assignedTo = "bakery"; });
 	assert.equal((await answer()).terminate, false);
 	assert.deepEqual(supervisor.notices, []);
-	await supervisor.call("ask", { question: "Further advice?" });
-	assert.equal((await supervisor.call("suspend", { reason: "Advice" })).terminate, true);
+	await supervisor.call("ask", { ...advice, question: "Further advice?" });
+	const deferredReply = await supervisor.call("suspend", { reason: "Advice" });
+	assert.equal(deferredReply.terminate, true);
+	assert.match(deferredReply.content[0].text, /owe replies/);
+	assert(deferredReply.content[0].text.includes(questions[0].id));
+	assert(!deferredReply.content[0].text.includes(questions[1].id));
 
 	await writeFile(join(store.dir, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery: "local" } } }));
 	await store.commit(new Map([[id, formatItem(item)], [child, formatItem({ ...item, id: child, parent: id, bakery: { wait: { reason: "Reply" } } })]]), []);
-	await mutateTask(store, child, child => ask(child, "Ready?", "question"));
+	await mutateTask(store, child, (_, snapshot) => sendMessage(snapshot, child, id, "Ready?", undefined, true));
 	const deferred = worker();
 	assert.match((await deferred.call("finish", input)).content[0].text, /Not delivered.*Ready\?/s);
 	const defer = () => deferred.call("suspend", { reason: "Need child" });
 	await assert.rejects(defer(), /Wait deadlock: abc123 awaits child def456.*needs answer.*abc123/);
 	assert.equal((await read()).bakery?.wait, undefined);
-	await deferred.call("ask", { question: "Can we proceed?" });
+	await deferred.call("ask", { ...advice, question: "Can we proceed?" });
 	assert.equal((await defer()).terminate, true, "a human decision can wake the supervisor");
 
 	await store.commit(new Map([[id, formatItem({ ...item, title: "[non-code] Investigation only" })]]), [child]);
@@ -187,6 +196,15 @@ try {
 	await assert.rejects(investigation.call("finish", input), /external description/);
 	await mutateTask(store, id, item => { item.bakery!.reviewed = descriptionKey(item); });
 	await assert.rejects(investigation.call("checkpoint", input), /code task/);
+	const to = "session:operator";
+	const steering = await mutateTask(store, id, (_, snapshot) => sendMessage(snapshot, to, id, "Findings?", undefined, true));
+	assert.match((await investigation.call("finish", input)).content[0].text, /Findings\?/);
+	await assert.rejects(investigation.call("finish", input), /Outstanding/);
+	await assert.rejects(investigation.call("suspend", { reason: "Operator" }), /owe replies/);
+	const reply = { to, thread: steering.id, text: "See results" };
+	await assert.rejects(investigation.call("message", { ...reply, needsReply: true }), /cannot require/);
+	await investigation.call("message", reply);
+	assert.deepEqual(pending(await store.load()), []);
 	await investigation.call("finish", input);
 	assert.equal((await read()).bakery?.deliveries?.[0].commit, undefined);
 } finally {

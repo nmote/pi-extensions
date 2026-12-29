@@ -237,9 +237,9 @@ try {
 		check("Bakery rejects without interactive grants or escalation", denied?.block && !/requestId|request_tool_approval/.test(denied.reason) &&
 			!bakery.grants() && !bakery.tools.has("request_tool_approval") && !bakery.commands.has("auto") && !bakery.commands.has("backlog-guidance") &&
 			bakery.prompts[0]?.includes("local policy") && !bakery.prompts[0]?.includes("session override"));
-		check("only worker actions bypass evaluation, not hard denies", !await bakery.gate("", "ask") &&
+		check("only worker actions bypass evaluation, not hard denies", !await bakery.gate("", "ask") && !await bakery.gate("", "message") && (await bakery.gate("", "answer"))?.block &&
 			(await bakery.gate("", "finish"))?.reason.includes("deny list") && (await bakery.gate("", "cloud_agent"))?.block &&
-			(await child.gate("", "ask"))?.block && (await child.gate("", "backlog", { operations: [{ action: "read" }, { action: "append" }] }))?.block);
+			(await child.gate("", "ask"))?.block && (await child.gate("", "message"))?.block && (await child.gate("", "backlog", { operations: [{ action: "read" }, { action: "append" }] }))?.block);
 		child.controls.evaluate = async () => { throw new Error("offline"); };
 		const failed = await child.gate("", "bash", call);
 		check("Bakery children inherit guidance and fail closed without escalation", failed?.block && !/requestId|request_tool_approval/.test(failed.reason) &&

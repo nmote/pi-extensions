@@ -2,6 +2,7 @@ import {
 	createAssistantMessageEventStream, type AssistantMessage, type ToolCall, type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { setTimeout as delay } from "node:timers/promises";
 
 const validation = "test -s bakery.txt";
 const commit = (color: string) => `printf '${color}\\n' > bakery.txt && git add -- bakery.txt && git commit -m 'Add bakery color' -- bakery.txt`;
@@ -25,20 +26,31 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 			const fixture = JSON.stringify(messages.slice(0, i)).match(/FIXTURE_\w+/)?.[0];
 			if (fixture) prompt += ` ${fixture}`;
 		}
-		const routed = prompt.match(/Question routed to you: (\{.*\})/)?.[1];
-		if (!prompt.includes("FIXTURE_") && !routed) continue;
+		const steering = prompt.match(/Message from (session:operator) · thread (\S+).*Report progress/);
+		if (!prompt.includes("FIXTURE_") && !steering) continue;
 		const call = (name: string, args: ToolCall["arguments"]): ToolCall => ({
 			type: "toolCall", id: `bakery-${i}-${step}`, name, arguments: args,
 		});
-		if (routed) {
+		const ask = (question: string, kind = "question") => call("ask", {
+			question, kind, context: "The fixture needs a decision before proceeding.", recommendation: "Approve the proposed change.",
+		});
+		if (steering) {
+			if (!step) return call("message", { to: steering[1], thread: steering[2], text: `Still working ${process.env.BAKERY_ID}` });
+			return call("suspend", { reason: "Await supervisor" });
+		}
+		if (prompt.includes("FIXTURE_STEER")) {
+			if (!step) return call("message", { to: "vvvvvv", text: "Which interface?", needsReply: true });
+			if (step > 50) throw new Error("Missing interactive steering");
+			return call("bash", { command: "git status --short" });
+		}
+		if (prompt.includes("FIXTURE_SUPERVISOR") || prompt.includes("FIXTURE_RECOVERY")) {
 			if (step > 1) throw new Error("Expected supervisor to suspend");
-			if (prompt.includes("FIXTURE_SUPERVISOR") && !prompt.includes("answered by human: Escalate")) {
-				if (!step) return call("ask", { question: "Change the interface policy?", kind: "guidance_change" });
-				return call("suspend", { reason: "Need guidance" });
+			if (prompt.includes("answered by human: Use JSON")) {
+				if (!step) return call("message", { to: "mmmmmm", thread: "choice", text: "Use JSON" });
+				return call("suspend", { reason: "Await child" });
 			}
-			const { origin, thread } = JSON.parse(routed);
-			if (!step) return call("escalate", { origin, thread: thread.id, version: thread.messages.length });
-			return call("suspend", { reason: "Await child" });
+			if (!step) return ask("Change the interface policy?", "guidance_change");
+			return call("suspend", { reason: "Need guidance" });
 		}
 		if (prompt.includes("FIXTURE_PAUSE")) {
 			if (JSON.stringify(messages).includes("COMPACTED_GREEN")) {
@@ -50,9 +62,10 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 		}
 		if (step === 0 && prompt.includes("FIXTURE_DENY")) return call("bash", { command: "touch denied" });
 		if (prompt.includes("FIXTURE_DENY")) {
-			if (step === 1) return call("ask", { question: "Policy blocked", kind: "guidance_change" });
+			if (step === 1) return ask("Policy blocked", "guidance_change");
 			if (step === 2) return call("suspend", { reason: "Denied" });
 		} else if (prompt.includes("FIXTURE_LEAF") || prompt.includes("FIXTURE_PARENT")) {
+			if (prompt.includes("Wait for the next checkpoint")) return call("suspend", { reason: "Await checkpoint" });
 			const leaf = prompt.includes("FIXTURE_LEAF");
 			if (leaf ? prompt.includes("answered by human: finalize") : /Child \w+ done:/.test(prompt)) {
 				if (step === 0) return call("bash", { command: validation });
@@ -66,15 +79,14 @@ function nextCall({ messages }: TranscriptContext): ToolCall {
 				}
 				if (step === 1) return call("bash", { command: validation });
 				if (step === 2) return call("checkpoint", evidence);
-				if (leaf && step === 3) return call("ask", { question: "Next color?", kind: "guidance_change" });
-				if (step === (leaf ? 4 : 3)) return call("suspend", { reason: "Next color" });
+				if (step === 3) return call("suspend", { reason: "Next color" });
 			}
 		} else if (prompt.includes("FIXTURE_OK") || /\bblue\b/i.test(prompt)) {
 			if (step === 0) return call("bash", { command: commit("blue") });
 			if (step === 1) return call("bash", { command: validation });
 			if (step === 2) return call("finish", evidence);
 		} else if (prompt.includes("FIXTURE_WAIT")) {
-			if (step === 0) return call("ask", { question: "Which color?" });
+			if (step === 0) return ask("Which color?");
 			if (step === 1) return call("bash", { command: "git status --short" });
 			if (step === 2) return call("suspend", { reason: "Need color" });
 		}
@@ -114,6 +126,7 @@ export default function (pi: ExtensionAPI) {
 						return;
 					}
 					const block = nextCall(transcript);
+					if (block.name === "bash" && JSON.stringify(lastUser).includes("FIXTURE_STEER")) await delay(200);
 					await options?.onProviderStreamEvent?.(block, model);
 					options?.signal?.throwIfAborted();
 					stream.push({ type: "start", partial: message });

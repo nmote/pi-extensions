@@ -11,13 +11,14 @@ import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
 import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
 import { assertStoreAvailable } from "./availability.ts";
-import { ask, preview, respond, suspend, takeUpdates } from "../backlog/threads.ts";
+import { ask, messageOwner, pending, preview, sendMessage, suspend, takeUpdates } from "../backlog/threads.ts";
 import { runPaused, schedulerActivity } from "../shared/bakery-groups.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { repository } from "../worktrees/git.ts";
 import { guardSessions } from "../worktrees/guard.ts";
 import { deliverySchema, deliver } from "./delivery.ts";
 import { withRepoLock } from "./local.ts";
+import { supervisor } from "./start.ts";
 
 type Outcome = "suspended" | "finished";
 function notify(ctx: ExtensionContext, type: Outcome | "failure" | "ready" | "waiting", reason?: string) {
@@ -29,6 +30,7 @@ function result(text: string, terminal = false) {
 }
 
 const action = { executionMode: "sequential", exposure: "model-only" } as const;
+const nonblank = Type.String({ pattern: "\\S" });
 
 export default function bakery(pi: ExtensionAPI) {
 	const id = workerId();
@@ -62,6 +64,7 @@ export default function bakery(pi: ExtensionAPI) {
 			!sessionId || item.bakery?.sessions?.at(-1) !== sessionId) throw new Error("Bakery assignment or session changed");
 		if (!allowPaused && (runPaused() || pausedBy(snapshot, item))) throw new Error("Bakery paused; record progress and end the turn");
 		if (item.bakery.wait) throw new Error(item.bakery.wait.reason);
+		return item;
 	};
 
 	async function checkWorkspace() {
@@ -72,6 +75,14 @@ export default function bakery(pi: ExtensionAPI) {
 		}
 	}
 
+	function setTools(isRoot: boolean) {
+		const tools = workerTools(false).filter(name => isRoot || name !== "ask");
+		pi.setActiveTools(tools);
+		const active = pi.getActiveTools();
+		const missing = tools.filter(name => !active.includes(name));
+		if (missing.length) throw new Error(`Missing Bakery tools: ${missing.join(", ")}`);
+	}
+
 	pi.on("session_start", async (_, ctx) => {
 		try {
 			const manager = ctx.sessionManager;
@@ -80,12 +91,11 @@ export default function bakery(pi: ExtensionAPI) {
 				manager.getHeader()?.cwd !== ctx.cwd || realpathSync(ctx.cwd) !== physical) throw new Error("Unexpected Bakery session");
 			await withRepoLock(root, checkWorkspace);
 			assertWorkerPolicy(pi);
-			await store.withLock(async locked => check(await locked.load(), undefined, true));
-			const tools = workerTools(false);
-			pi.setActiveTools(tools);
-			const active = pi.getActiveTools();
-			const missing = tools.filter(name => !active.includes(name));
-			if (missing.length) throw new Error(`Missing Bakery tools: ${missing.join(", ")}`);
+			const parent = await store.withLock(async locked => {
+				const snapshot = await locked.load();
+				return supervisor(snapshot, check(snapshot, undefined, true));
+			});
+			setTools(!parent);
 			if (!outstanding || !pi.getCommands().some(c => c.name === "autonomous")) {
 				throw new Error("Missing background tasks or autonomy");
 			}
@@ -105,30 +115,28 @@ export default function bakery(pi: ExtensionAPI) {
 		}
 	});
 
-	function complete(ctx: ExtensionContext, outcome: Outcome) {
+	function complete(ctx: ExtensionContext, outcome: Outcome, reminder = "") {
 		stopped = true;
 		notify(ctx, outcome);
-		return result(outcome, true);
+		return result(outcome + reminder, true);
 	}
 
-	for (const name of ["answer", "escalate"] as const) {
-		pi.registerTool({
-			...action, name, label: name,
-			description: `${name === "answer" ? "Answer" : "Forward to your supervisor"} a question routed to you. Use the originating item ID, thread ID and current message count as version.`,
-			parameters: Type.Object({
-				origin: Type.String(), thread: Type.String(), version: Type.Integer({ minimum: 1 }),
-				text: name === "answer" ? Type.String() : Type.Optional(Type.String()),
-			}),
-			async execute(_, { origin, thread, version, text }, signal) {
-				await mutateTask(store, origin, (_item, snapshot) => {
-					check(snapshot, signal);
-					assertAvailable(snapshot, origin);
-					respond(snapshot, origin, thread, version, id, name, text ?? "");
-				});
-				return result("Response recorded. Continue task execution.");
-			},
-		});
-	}
+	pi.registerTool({
+		...action, name: "message", label: "Message",
+		description: "Message a direct Bakery parent or child by item ID, or reply to a session:… in its thread. Include thread to append; this satisfies all prior requests from the other side there. needsReply defaults to false and is forbidden for session replies. Messages never grant permission or settle Inbox decisions.",
+		parameters: Type.Object({
+			to: nonblank, text: nonblank,
+			thread: Type.Optional(Type.String()), needsReply: Type.Optional(Type.Boolean()),
+		}, { additionalProperties: false }),
+		async execute(_, { to, text, thread, needsReply }, signal) {
+			const sent = await mutateTask(store, snapshot => {
+				check(snapshot, signal);
+				assertAvailable(snapshot, to);
+				return messageOwner(snapshot, id, to);
+			}, (_, snapshot) => sendMessage(snapshot, id, to, text, thread, needsReply));
+			return result(`Message recorded in thread ${sent.id}. Continue independent work.`);
+		},
+	});
 
 	pi.on("message_end", async ({ message }) => {
 		if (stopped) return;
@@ -140,6 +148,10 @@ export default function bakery(pi: ExtensionAPI) {
 		await mutateTask(store, id, (item, snapshot) => {
 			assertAvailable(snapshot, id);
 			if (!assigned(item) || item.bakery?.wait || item.bakery?.sessions?.at(-1) !== sessionId) return;
+			if (message.role === "user") {
+				const isRoot = !supervisor(snapshot, item);
+				if (pi.getActiveTools().includes("ask") !== isRoot) setTools(isRoot);
+			}
 			if (message.role === "user" || message.toolName === "suspend") acknowledge(item, snapshot, text);
 			else {
 				const updates = preview(snapshot, id).join("\n");
@@ -152,15 +164,17 @@ export default function bakery(pi: ExtensionAPI) {
 	});
 	pi.registerTool({
 		...action, name: "ask", label: "Ask",
-		description: "Ask your supervisor or request a guidance_change from Nat. Use thread for follow-ups. Continue independent work; asking does not suspend or grant permission.",
+		description: "Ask Nat via Inbox. Include full context and your recommendation. Use guidance_change for policy changes and thread for follow-ups. Continue independent work; asking does not suspend or grant permission.",
 		parameters: Type.Object({
-			question: Type.String({ pattern: "\\S" }), context: Type.Optional(Type.String()), recommendation: Type.Optional(Type.String()),
+			question: nonblank, context: nonblank, recommendation: nonblank,
 			kind: Type.Optional(Type.Enum(["question", "guidance_change"])), thread: Type.Optional(Type.String()),
 		}),
 		async execute(_, { question, context, recommendation, kind, thread }, signal) {
-			const text = [question, context, recommendation && `Recommendation: ${recommendation}`].filter(Boolean).join("\n");
+			const text = `${question}\n${context}\nRecommendation: ${recommendation}`;
 			const asked = await mutateTask(store, id, (item, snapshot) => {
 				check(snapshot, signal);
+				const parent = supervisor(snapshot, item);
+				if (parent) throw new Error(`Only execution roots can ask. Message ${parent.id} with needsReply instead.`);
 				return ask(item, text, kind ?? "question", thread);
 			});
 			return result(`Question recorded in thread ${asked.id}. Continue independent work.`);
@@ -177,12 +191,15 @@ export default function bakery(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...action, name: "suspend", label: "Suspend",
-		description: "Call alone when no independent authorized work remains. Give a reason. Requires a pending request for an answer, unfinished direct child or unmet prerequisite. You may defer routed questions if another event can wake you.",
-		parameters: Type.Object({ reason: Type.String({ pattern: "\\S" }) }),
+		description: "Call alone when no independent authorized work remains. Give a reason. Requires an outstanding outbound needsReply, Inbox decision, unfinished direct child or unmet prerequisite. Informational sends and replies you owe cannot wake you.",
+		parameters: Type.Object({ reason: nonblank }, { additionalProperties: false }),
 		async execute(_, { reason }, signal, _update, ctx) {
+			let reminder = "";
 			const updates = await mutateTask(store, id, (item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
+				const owed = pending(snapshot).filter(q => q.recipient === id).map(q => `${q.origin} (thread ${q.thread.id})`);
+				if (owed.length) reminder = `\nYou still owe replies to ${owed.join(", ")}.`;
 				const unseen = briefing(item, snapshot);
 				if (unseen) return unseen;
 				suspend(snapshot, id, reason);
@@ -192,14 +209,17 @@ export default function bakery(pi: ExtensionAPI) {
 				const { deadlocks } = schedule(snapshot, new Map(failed.map(key => [key, "failed"])), running);
 				const cycle = deadlocks.find(group => group.reached.has(id));
 				if (cycle) throw new Error(cycle.reason);
+			}).catch(error => {
+				if (reminder && error instanceof Error) error.message += reminder;
+				throw error;
 			});
-			return updates ? result(`Not suspended. Continue with:\n${updates}`) : complete(ctx, "suspended");
+			return updates ? result(`Not suspended.${reminder}\nContinue with:\n${updates}`) : complete(ctx, "suspended", reminder);
 		},
 	});
 	for (const name of ["checkpoint", "finish"] as const) pi.registerTool({
 		...action, name, label: name === "finish" ? "Finish" : "Checkpoint",
 		description: name === "finish"
-			? "Call alone for final delivery, including an unchanged checkpoint or non-code findings. Requires completed dependencies, terminal children and answered questions. Local roots land locally."
+			? "Call alone for final delivery, including an unchanged checkpoint or non-code findings. Requires completed dependencies, terminal children and no pending replies in either direction. Local roots land locally."
 			: "Call alone to publish a validated, independently useful commit to your parent or land a local root. Continue working; only finish completes the task.",
 		parameters: deliverySchema,
 		async execute(_, input, signal, _update, ctx) {

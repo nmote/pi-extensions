@@ -628,7 +628,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		record("softRejections", ctx);
 		if (evaluatorFailure) record("evaluatorFailures", ctx);
 		if (worker) {
-			const next = childToken ? "Report any blocker to your parent." : "If policy must change, ask Nat for a guidance change.";
+			const next = childToken ? "Report any blocker to your parent." : "If policy must change, message your Bakery parent with needsReply, or use ask with guidance_change if you are the execution root.";
 			return { block: true, reason: `Auto-approve: ${evaluatorFailure ? "evaluation failed" : "rejected automatically"} — ${reason}\n\nPursue a safer approach. ${next}` };
 		}
 

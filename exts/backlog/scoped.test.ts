@@ -6,7 +6,7 @@ import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { type BacklogOperation, runBacklogOperations } from "./operations.ts";
 import { BacklogStore } from "./store.ts";
 import { descriptionKey, mutateTask } from "./task.ts";
-import { ask } from "./threads.ts";
+import { ask, sendMessage } from "./threads.ts";
 
 const cwd = mkdtempSync(join(tmpdir(), "backlog-scope-"));
 const store = new BacklogStore(join(cwd, "store"));
@@ -40,9 +40,10 @@ try {
 	const [read] = await run({ action: "read", id });
 	assert.ok(read.includes(threadId) && read.includes("version: 1") && read.includes("Which target?"));
 	await assert.rejects(run({ ...reply, threadId: guidance }), /human/);
-	await assert.rejects(runBacklogOperations(store, [reply], { ...ctx, interactive: false }), /interactive/);
+	const message = { action: "message", id: other, text: "Verify Linux", needsReply: true };
+	for (const op of [reply, message]) await assert.rejects(runBacklogOperations(store, [op], { ...ctx, interactive: false }), /interactive/);
 	process.env[SUBAGENT_TOKEN_ENV] = "fixture";
-	await assert.rejects(run(reply), /interactive/);
+	for (const op of [reply, message]) await assert.rejects(run(op), /interactive/);
 	delete process.env[SUBAGENT_TOKEN_ENV];
 	await Promise.all([run(reply), run({ action: "update", id, title: "New title" })]);
 	const answered = await item(id);
@@ -50,6 +51,19 @@ try {
 	assert.equal(answered.bakery?.threads?.[0].messages.at(-1)?.author, "session:interactive");
 	await mutateTask(store, id, root => ask(root, "Which arch?", "question", threadId));
 	await assert.rejects(run(reply), /stale/);
+	await assert.rejects(run({ ...message, id, threadId: guidance }));
+	const [sent] = await run(message);
+	const chat = (await item(other)).bakery!.threads![0].id;
+	assert.ok(sent.includes(chat));
+	const followUp = { ...message, threadId: chat, text: "Include ARM", needsReply: false };
+	await assert.rejects(runBacklogOperations(store, [followUp], { ...ctx, sessionId: "another" }));
+	await assert.rejects(run({ ...reply, id: other, threadId: chat }));
+	await run(followUp);
+	const [request] = await run({ action: "read", id: other });
+	assert.ok(request.includes(`awaiting ${other}`) && request.includes("session:interactive") && request.includes("Include ARM"));
+	await mutateTask(store, other, (_, snapshot) => sendMessage(snapshot, other, "session:interactive", "Verified", chat));
+	const [response] = await run({ action: "read", id: other });
+	assert.ok(response.includes(`${other} message: Verified`) && !response.includes(`awaiting ${other}`));
 
 	process.env.BAKERY_ID = id;
 	process.env.BAKERY_MODE = "task";
@@ -75,7 +89,7 @@ try {
 		{ ...update, parent: "" }, { ...update, parent: outside }, { ...update, id, parent: child },
 		{ ...update, id: outside, parent: id }, { ...update, assignedTo: "" }, { ...update, repos: [cwd] },
 		{ ...update, status: "done" }, { ...update, id, status: "dropped" }, { ...update, id: done, status: "open" },
-		{ ...update, dependsOn: [outside] }, { ...append, id: outside }, { action: "delete", id: child }, { ...reply, version: 3 },
+		{ ...update, dependsOn: [outside] }, { ...append, id: outside }, { action: "delete", id: child }, { ...reply, version: 3 }, message,
 	]) await assert.rejects(run(append, denied), /Bakery|outside/, JSON.stringify(denied));
 	assert.equal((await item(id)).body, "");
 	await mutateTask(store, id, root => { root.dependsOn = [other]; });

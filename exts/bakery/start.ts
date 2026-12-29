@@ -2,12 +2,24 @@ import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, type BacklogItem, type StoreSnapshot } from "../backlog/store.ts";
 import { checkout, pin } from "./local.ts";
 
-/** Decide under the backlog lock, before the child becomes runnable. */
-export function delegationStart(item: BacklogItem, snapshot: StoreSnapshot, defer: (pinStart: () => void) => void = run => run()): string {
-	if (!item.parent) return "default";
+function assignedParent(snapshot: StoreSnapshot, item: BacklogItem) {
+	if (!item.parent) return;
+	assertAvailable(snapshot, item.parent);
 	const parent = snapshot.items.get(item.parent)?.item;
 	if (!parent) throw new Error(`Missing Bakery parent ${item.parent}`);
-	if (parent.assignedTo !== "bakery" || !parent.bakery?.branch || parent.repos.length !== 1 ||
+	if (parent.assignedTo === "bakery") return parent;
+}
+
+/** A terminal parent cannot handle decisions. This does not confer local landing authority. */
+export function supervisor(snapshot: StoreSnapshot, item: BacklogItem) {
+	const parent = assignedParent(snapshot, item);
+	if (parent?.status === "open" || parent?.status === "in_progress") return parent;
+}
+
+/** Decide under the backlog lock, before the child becomes runnable. */
+export function delegationStart(item: BacklogItem, snapshot: StoreSnapshot, defer: (pinStart: () => void) => void = run => run()): string {
+	const parent = assignedParent(snapshot, item);
+	if (!parent?.bakery?.branch || parent.repos.length !== 1 ||
 		item.repos.length !== 1 || parent.repos[0] !== item.repos[0]) return "default";
 
 	assertAvailable(snapshot, item.id, parent.id);

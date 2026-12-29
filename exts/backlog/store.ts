@@ -7,6 +7,7 @@ import { parseItem, revisionOf, type BacklogItem, type ItemReference, type Store
 import { addCharges, change, conflicts, decide, remember, transaction } from "./persistence.ts";
 import { expandHome } from "./repo.ts";
 import { flush, synchronize } from "./startup.ts";
+import { migrateThreads } from "./threads.ts";
 export * from "./item.ts";
 
 export interface StoreSnapshot {
@@ -105,6 +106,7 @@ function snapshot(db: DatabaseSync, only?: ReadonlySet<string>): StoreSnapshot {
 		items.set(id, { item: parseItem(id, content), revision: revisionOf(content) });
 	}
 	const result: StoreSnapshot = { items, errors: new Map() };
+	if (!only) migrateThreads(result);
 	if (groups.length) {
 		result.conflicts = groups;
 		result.blocked = affected(items, groups);

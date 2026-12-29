@@ -13,8 +13,12 @@ const wakeKind = Type.Enum(["answer", "handoff", "question", "exhausted"]);
 const threadKind = Type.Enum(["question", "guidance_change"]);
 const threadSchema = Type.Object({
 	id: text, kind: threadKind,
+	inbox: Type.Optional(Type.Boolean()),
+	participants: Type.Optional(Type.Tuple([text, text])),
+	closed: Type.Optional(text), closedBy: Type.Optional(text),
 	messages: Type.Array(Type.Object({
-		author: text, text: Type.String(), at: text, action: Type.Enum(["ask", "answer", "escalate"]),
+		author: text, text: Type.String(), at: text, action: Type.Enum(["ask", "answer", "escalate", "message"]),
+		needsReply: Type.Optional(Type.Boolean()), id: Type.Optional(text),
 	}, strict), { minItems: 1 }),
 }, strict);
 const bakerySchema = Type.Object({
@@ -36,7 +40,7 @@ const bakerySchema = Type.Object({
 		reason: text, until: Type.Optional(legacyUntil), ready: Type.Optional(Type.Union([wakeKind, Type.Boolean()])),
 	}, strict)),
 	recovery: Type.Optional(Type.Object({ reason: text, seen: Type.Boolean() }, strict)),
-	seenQuestions: Type.Optional(Type.Array(Type.Object({ origin: text, thread: text, version: count }, strict))),
+	seenQuestions: Type.Optional(Type.Array(Type.Object({ origin: text, thread: text, version: count, head: Type.Optional(text) }, strict))),
 	seenAnswers: Type.Optional(Type.Array(Type.Object({ thread: text, version: count }, strict))),
 	seenChildren: Type.Optional(Type.Array(Type.Object({
 		id: text, status: Type.Enum(["done", "dropped"]), deliveries: count,
@@ -77,9 +81,18 @@ export function parseBakery(origin: string, raw: unknown): BakeryData {
 	for (const thread of data.threads ?? []) {
 		if (threads.has(thread.id)) throw invalid;
 		threads.set(thread.id, thread);
-		let outstanding = false;
-		for (const { action, author, text } of thread.messages) {
+		const pair = thread.participants;
+		if (pair && (thread.inbox || thread.kind !== "question" || pair[0] !== origin || pair[1] === origin)) throw invalid;
+		if (thread.closedBy && !pair?.includes(thread.closedBy)) throw invalid;
+		let outstanding = false, chat = false;
+		for (const { action, author, text, needsReply, id } of thread.messages) {
 			if (action !== "escalate" && !text.trim()) throw invalid;
+			if (action === "message") {
+				if (!pair?.includes(author) || !id || (needsReply && author === origin && pair[1].startsWith("session:"))) throw invalid;
+				chat = true;
+				continue;
+			}
+			if (chat || needsReply !== undefined || id) throw invalid;
 			if (action === "ask") {
 				if (outstanding || author !== origin) throw invalid;
 			} else {
@@ -106,8 +119,7 @@ function active(item: BacklogItem): boolean {
 	return item.status === "open" || item.status === "in_progress";
 }
 
-function recipient(snapshot: StoreSnapshot, origin: BacklogItem, thread: Thread): string {
-	if (thread.kind === "guidance_change") return "human";
+function legacyRecipient(snapshot: StoreSnapshot, origin: BacklogItem, thread: Thread): string {
 	// Only escalations since the latest ask apply, and only on the current path.
 	const forwarded = new Set<string>();
 	for (let i = thread.messages.length - 1; thread.messages[i]?.action === "escalate"; i--) {
@@ -123,14 +135,109 @@ function recipient(snapshot: StoreSnapshot, origin: BacklogItem, thread: Thread)
 	return "human";
 }
 
+function worker(item?: BacklogItem) {
+	return !!item && active(item) && item.assignedTo === "bakery";
+}
+
+/** Project old routes only with the complete tree. Preserve Inbox decisions, including escalated ones.
+ * Supervisors relay outstanding worker escalations afresh along direct edges. */
+export function migrateThreads(snapshot: StoreSnapshot) {
+	for (const { item } of snapshot.items.values()) {
+		for (const thread of item.bakery?.threads ?? []) {
+			if (thread.closed || thread.inbox || thread.kind === "guidance_change") continue;
+			if (!thread.participants) {
+				const last = thread.messages.at(-1)!;
+				const target = last.action === "answer" ? last.author : legacyRecipient(snapshot, item, thread);
+				if (target === "human" || target.startsWith("session:")) {
+					thread.inbox = true;
+					continue;
+				}
+				thread.participants = [item.id, last.action === "answer" ? target : item.parent!];
+				if (last.action === "answer" && item.parent !== target) {
+					thread.closed = "Historical reply outside the current parent relationship";
+					continue;
+				}
+			}
+			const peer = thread.participants[1];
+			if (item.status === "done" && !request(thread, item.id)) continue;
+			if (!worker(item)) thread.closedBy = item.id;
+			else if (!peer.startsWith("session:") && (item.parent !== peer || !worker(snapshot.items.get(peer)?.item))) thread.closedBy = peer;
+			if (thread.closedBy) thread.closed = `${thread.closedBy} is no longer an active Bakery counterpart`;
+		}
+	}
+}
+
+export function conversations(snapshot: StoreSnapshot, id: string): Thread[] {
+	const result: Thread[] = [];
+	for (const { item } of snapshot.items.values()) {
+		for (const thread of item.bakery?.threads ?? []) if (thread.participants?.includes(id)) result.push(thread);
+	}
+	return result;
+}
+
+export function closeConversations(snapshot: StoreSnapshot, id: string, reason: string, peer?: string): BacklogItem[] {
+	const changed = new Set<BacklogItem>();
+	for (const thread of conversations(snapshot, id)) {
+		if (thread.closed || (peer && !thread.participants!.includes(peer))) continue;
+		thread.closed = reason;
+		thread.closedBy = id;
+		changed.add(itemFor(snapshot, thread.participants![0]));
+	}
+	return [...changed];
+}
+
+export function messageOwner(snapshot: StoreSnapshot, from: string, to: string): string {
+	if (from === to) throw new Error("expected a different participant");
+	const sender = from.startsWith("session:") ? undefined : itemFor(snapshot, from);
+	const recipient = to.startsWith("session:") ? undefined : itemFor(snapshot, to);
+	if ((sender && !worker(sender)) || (recipient && !worker(recipient))) throw new Error("expected an active Bakery worker");
+	if (recipient && (!sender || recipient.parent === from)) return to;
+	if (sender && (!recipient || sender.parent === to)) return from;
+	throw new Error("message requires a direct Bakery parent or child");
+}
+
+export function sendMessage(snapshot: StoreSnapshot, from: string, to: string, text: string, threadId?: string, needsReply = false): Thread {
+	if (!text.trim()) throw new Error("expected a non-empty message");
+	const owner = itemFor(snapshot, messageOwner(snapshot, from, to));
+	const peer = owner.id === from ? to : from;
+	if (to.startsWith("session:") && (needsReply || !threadId)) throw new Error("workers can only reply to interactive sessions and cannot require a reply");
+	let thread: Thread;
+	if (threadId !== undefined) {
+		const existing = owner.bakery?.threads?.find(t => t.id === threadId);
+		if (!existing || existing.closed || existing.participants?.[1] !== peer) throw new Error("no matching open thread for these participants");
+		thread = existing;
+	} else {
+		thread = { id: randomUUID(), kind: "question", participants: [owner.id, peer], messages: [] };
+		((owner.bakery ??= {}).threads ??= []).push(thread);
+	}
+	thread.messages.push({ id: randomUUID(), author: from, action: "message", text, needsReply, at: new Date().toISOString() });
+	return thread;
+}
+
+function request(thread: Thread, owner: string): Pending | undefined {
+	if (thread.closed) return;
+	const pair = thread.participants;
+	const last = thread.messages.at(-1)!;
+	if (!pair) return last.action === "answer" ? undefined : { origin: owner, thread, recipient: "human" };
+	// Only the final uninterrupted run of sends can still require a reply.
+	for (let i = thread.messages.length - 1; i >= 0; i--) {
+		const message = thread.messages[i];
+		if (message.action !== "message") {
+			if (message.action !== "answer" && (last.action !== "message" || last.author === owner)) return { origin: owner, thread, recipient: pair[1] };
+			break;
+		}
+		if (message.author !== last.author) break;
+		if (message.needsReply) return { origin: last.author, thread, recipient: pair[0] === last.author ? pair[1] : pair[0] };
+	}
+}
+
 export function pending(snapshot: StoreSnapshot): Pending[] {
 	const result: Pending[] = [];
 	for (const { item } of snapshot.items.values()) {
 		if (!active(item)) continue;
 		for (const thread of item.bakery?.threads ?? []) {
-			if (thread.messages.at(-1)?.action !== "answer") {
-				result.push({ origin: item.id, thread, recipient: recipient(snapshot, item, thread) });
-			}
+			const entry = request(thread, item.id);
+			if (entry) result.push(entry);
 		}
 	}
 	return result;
@@ -141,11 +248,11 @@ export function ask(item: BacklogItem, text: string, kind: ThreadKind, threadId?
 	let thread: Thread;
 	if (threadId !== undefined) {
 		const existing = item.bakery?.threads?.find((t) => t.id === threadId);
-		if (!existing || existing.kind !== kind) throw new Error("no matching thread for follow-up");
+		if (!existing || existing.participants || existing.closed || existing.kind !== kind) throw new Error("no matching thread for follow-up");
 		if (existing.messages.at(-1)?.action !== "answer") throw new Error("question still awaiting an answer");
 		thread = existing;
 	} else {
-		thread = { id: randomUUID(), kind, messages: [] };
+		thread = { id: randomUUID(), kind, inbox: true, messages: [] };
 		((item.bakery ??= {}).threads ??= []).push(thread);
 	}
 	thread.messages.push({ author: item.id, text, at: new Date().toISOString(), action: "ask" });
@@ -154,20 +261,16 @@ export function ask(item: BacklogItem, text: string, kind: ThreadKind, threadId?
 
 export function respond(
 	snapshot: StoreSnapshot, origin: string, threadId: string, version: number,
-	author: string, action: "answer" | "escalate", text: string,
+	author: string, action: "answer", text: string,
 ): void {
 	const item = itemFor(snapshot, origin);
 	const thread = item.bakery?.threads?.find((t) => t.id === threadId);
-	if (!active(item) || !thread || thread.messages.length !== version || thread.messages.at(-1)?.action === "answer") {
+	if (!active(item) || !thread || thread.participants || thread.closed || thread.messages.length !== version || thread.messages.at(-1)?.action === "answer") {
 		throw new Error("stale or missing question; reread the thread");
 	}
 	if (thread.kind === "guidance_change" && author !== "human") throw new Error("only a human can answer guidance requests");
-	const target = recipient(snapshot, item, thread);
-	const interactive = target === "human" && /^session:.+$/.test(author);
-	if (author !== target && !interactive) throw new Error(`question is routed to ${target}, not ${author}`);
-	if (action === "escalate") {
-		if (target === "human") throw new Error("only a supervisor can escalate");
-	} else if (action !== "answer" || !text.trim()) throw new Error("expected a non-empty answer");
+	if (author !== "human" && !/^session:.+$/.test(author)) throw new Error("only a human or interactive session can answer");
+	if (action !== "answer" || !text.trim()) throw new Error("expected a non-empty answer");
 	thread.messages.push({ author, action, text, at: new Date().toISOString() });
 }
 
@@ -180,27 +283,60 @@ export function unseenCheckpoints(parent: BacklogItem, child: BacklogItem) {
 	return child.bakery?.checkpoints?.slice(seen).filter(checkpoint => checkpoint.recipient === parent.id) ?? [];
 }
 
-export function unseenQuestion(item: BacklogItem, q: Pending) {
-	return !item.bakery?.seenQuestions?.some(seen => seen.origin === q.origin && seen.thread === q.thread.id && seen.version === q.thread.messages.length);
+function cursor(item: BacklogItem, thread: Thread) {
+	const [owner, peer] = thread.participants!;
+	const origin = item.id === owner ? peer : owner;
+	if (thread.closedBy === origin) return { origin, thread: thread.id, version: thread.messages.length, head: `closed:${thread.closed}` };
+	for (let i = thread.messages.length - 1; i >= 0; i--) {
+		const message = thread.messages[i];
+		if (message.action !== "message") {
+			if (message.action === "answer" || item.id === owner) return;
+			return { origin, thread: thread.id, version: i + 1 };
+		}
+		if (message.author === origin) return { origin, thread: thread.id, version: i + 1, head: message.id };
+	}
 }
 
-export function questionText(q: Pending) {
-	return `Question routed to you: ${JSON.stringify(q)}`;
+export function unread(item: BacklogItem, thread: Thread) {
+	const latest = cursor(item, thread);
+	return !!latest && !item.bakery?.seenQuestions?.some(seen => seen.origin === latest.origin && seen.thread === latest.thread && seen.version === latest.version && seen.head === latest.head);
+}
+
+export function freshRecipients(snapshot: StoreSnapshot) {
+	const fresh = new Set<string>();
+	for (const { item } of snapshot.items.values()) {
+		for (const thread of item.bakery?.threads ?? []) {
+			for (const recipient of thread.participants ?? []) {
+				const target = snapshot.items.get(recipient)?.item;
+				if (target && unread(target, thread)) fresh.add(recipient);
+			}
+		}
+	}
+	return fresh;
+}
+
+export function messageText({ thread, origin, recipient }: Pending) {
+	const state = thread.closed ? `Closed: ${thread.closed}` : request(thread, thread.participants![0])?.recipient === recipient ? "Reply required" : "No reply required";
+	return `Message from ${origin} · thread ${thread.id} · ${state} (not permission): ${JSON.stringify(thread.messages)}`;
 }
 
 function observations(snapshot: StoreSnapshot, item: BacklogItem) {
-	const incoming = pending(snapshot).filter(q => q.recipient === item.id);
-	const questions = incoming.filter(q => unseenQuestion(item, q)).map(questionText);
-	const seenQuestions = incoming.map(({ origin, thread }) => ({ origin, thread: thread.id, version: thread.messages.length }));
+	const questions: string[] = [];
+	const seenQuestions: BakeryData["seenQuestions"] = [];
+	for (const thread of conversations(snapshot, item.id)) {
+		const latest = cursor(item, thread);
+		if (!latest) continue;
+		seenQuestions.push(latest);
+		if (unread(item, thread)) questions.push(messageText({ origin: latest.origin, thread, recipient: item.id }));
+	}
 	const answers: string[] = [];
 	const children: string[] = [];
 	const seenAnswers: BakeryData["seenAnswers"] = [];
 	const seenChildren: BakeryData["seenChildren"] = [];
 	const seenCheckpoints = new Map(item.bakery?.seenCheckpoints?.map(({ id, count }) => [id, count]));
-	let outstanding = false;
+	const outstanding = pending(snapshot).some(q => q.origin === item.id);
 	let unfinished = false;
 	for (const thread of item.bakery?.threads ?? []) {
-		if (thread.messages.at(-1)?.action !== "answer") outstanding = true;
 		const seen = item.bakery?.seenAnswers?.find((entry) => entry.thread === thread.id)?.version ?? 0;
 		let version = seen;
 		for (let i = seen; i < thread.messages.length; i++) {

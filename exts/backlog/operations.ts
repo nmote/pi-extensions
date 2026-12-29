@@ -3,7 +3,7 @@ import { delegationStart } from "../bakery/start.ts";
 import { bakeryGuard, sessionOrigin } from "./protection.ts";
 import { repoLabel } from "./repo.ts";
 import { descriptionKey, nonCode, workerId } from "./task.ts";
-import { acceptedAt, pending, respond } from "./threads.ts";
+import { acceptedAt, closeConversations, conversations, pending, respond, sendMessage } from "./threads.ts";
 import {
 	assertAvailable,
 	BACKLOG_STATUSES,
@@ -39,6 +39,7 @@ export interface BacklogOperation {
 	body?: unknown;
 	text?: unknown;
 	threadId?: unknown;
+	needsReply?: unknown;
 	version?: unknown;
 	status?: unknown;
 	assignedTo?: unknown;
@@ -69,6 +70,7 @@ const FIELDS: Record<string, readonly string[]> = {
 	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo"],
 	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo"],
 	append: ["id", "text"],
+	message: ["id", "threadId", "needsReply", "text"],
 	reply: ["id", "threadId", "version", "text"],
 	delete: ["id"],
 };
@@ -163,8 +165,13 @@ function validateOperation(operation: BacklogOperation): void {
 			);
 			assert(operation.body === undefined || operation.revision !== undefined, "replacing body requires revision from read");
 			return;
+		case "message":
 		case "reply":
 		case "append":
+			if (action === "message") {
+				assert(operation.threadId === undefined || (typeof operation.threadId === "string" && operation.threadId.trim()), "expected threadId from read");
+				assert(operation.needsReply === undefined || typeof operation.needsReply === "boolean", "needsReply must be a boolean");
+			}
 			if (action === "reply") {
 				assert(typeof operation.threadId === "string" && operation.threadId, "reply requires threadId from read");
 				assert(Number.isSafeInteger(operation.version) && Number(operation.version) > 0, "reply requires version from read");
@@ -337,13 +344,19 @@ function readItem(snapshot: StoreSnapshot, stored: StoredItem): string {
 		if (delivery.integration) lines.push(`integration: ${delivery.integration}`);
 		if (delivery.cleanup) lines.push(`cleanup: ${delivery.cleanup}`);
 	}
-	if (item.bakery?.threads?.length) {
-		const outstanding = pending(snapshot).filter(entry => entry.origin === item.id);
-		for (const thread of item.bakery.threads) {
-			const recipient = outstanding.find(entry => entry.thread.id === thread.id)?.recipient;
-			const state = recipient ? `awaiting ${recipient}` : thread.messages.at(-1)?.action === "answer" ? "answered" : "inactive";
-			lines.push(`${thread.kind} threadId: ${thread.id} · version: ${thread.messages.length} · ${state}`);
-			for (const message of thread.messages) lines.push(`  ${message.at} ${message.author} ${message.action}: ${message.text}`);
+	const chats = conversations(snapshot, item.id);
+	const inbox = item.bakery?.threads?.filter(thread => !thread.participants) ?? [];
+	if (inbox.length || chats.length) {
+		const outstanding = pending(snapshot);
+		for (const thread of [...inbox, ...chats]) {
+			const recipient = outstanding.find(entry => entry.thread === thread)?.recipient;
+			const label = thread.participants ? `message (${thread.participants.join(" ↔ ")})` : thread.kind;
+			const state = thread.closed ? `closed: ${thread.closed}` : recipient ? `awaiting ${recipient}` :
+				thread.participants ? "no reply owed" : thread.messages.at(-1)?.action === "answer" ? "answered" : "inactive";
+			lines.push(`${label} threadId: ${thread.id} · version: ${thread.messages.length} · ${state}`);
+			for (const message of thread.messages) {
+				lines.push(`  ${message.at} ${message.author} ${message.action}${message.needsReply ? " (needsReply)" : ""}: ${message.text}`);
+			}
 		}
 	}
 	return item.body ? `${lines.join("\n")}\n\n${item.body}` : lines.join("\n");
@@ -374,6 +387,13 @@ function appendLog(
 	return prefix + entry;
 }
 
+function inSubtree(snapshot: StoreSnapshot, id: string, root: string): boolean {
+	return reaches([id], root, key => {
+		const parent = snapshot.items.get(key)?.item.parent;
+		return parent ? [parent] : [];
+	});
+}
+
 function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: BacklogOperation, repo: string): void {
 	assert(process.env.BAKERY_MODE === "task" && !process.env[SUBAGENT_TOKEN_ENV], "Only active Bakery task workers can modify backlog items; assistants can only list and read");
 	assert(root.assignedTo === "bakery" && !isTerminal(root) && !root.bakery?.wait, "Inactive Bakery assignment");
@@ -381,10 +401,7 @@ function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: Backlog
 	assert(session && session === process.env.BAKERY_SESSION, "Missing or stale Bakery session");
 	assert(root.repos.length === 1 && root.repos[0] === repo, "Bakery assignment repository mismatch");
 	assert(op.action === "add" || op.action === "update" || op.action === "append", `Bakery cannot ${op.action}`);
-	const inScope = (id: string) => reaches([id], root.id, key => {
-		const parent = snapshot.items.get(key)?.item.parent;
-		return parent ? [parent] : [];
-	});
+	const inScope = (id: string) => inSubtree(snapshot, id, root.id);
 	const target = snapshot.items.get(op.id as string)?.item;
 	if (op.action !== "add") {
 		assert(target && inScope(target.id), "Item outside Bakery assignment");
@@ -507,6 +524,12 @@ export async function runBacklogOperations(
 			deletes.delete(item.id);
 			return revision;
 		};
+		const close = (id: string, reason: string, peer?: string) => {
+			for (const owner of closeConversations(snapshot, id, reason, peer)) {
+				// The item's own threads are persisted with its status or assignment change.
+				if (owner.id !== id) save({ ...owner, updated: now });
+			}
+		};
 		const setParent = (item: BacklogItem, parent: string): void => {
 			const seen = new Set<string>();
 			for (let id: string | undefined = parent; id; id = existing(id).item.parent) {
@@ -553,6 +576,15 @@ export async function runBacklogOperations(
 				case "read":
 					lines.push(readItem(snapshot, existing(operation.id as string)));
 					break;
+				case "message": {
+					assert(context.interactive && context.sessionId && !process.env[SUBAGENT_TOKEN_ENV], "Messages require an interactive Pi session");
+					const { item } = existing(operation.id as string);
+					guard?.(item);
+					const thread = sendMessage(snapshot, `session:${context.sessionId}`, item.id, operation.text as string,
+						operation.threadId as string | undefined, operation.needsReply as boolean | undefined);
+					lines.push(`messaged ${item.id} threadId: ${thread.id} (revision ${save({ ...item, updated: now })})`);
+					break;
+				}
 				case "reply": {
 					assert(context.interactive && context.sessionId && !process.env[SUBAGENT_TOKEN_ENV], "Replies require an interactive Pi session");
 					const { item } = existing(operation.id as string);
@@ -602,6 +634,23 @@ export async function runBacklogOperations(
 					if (operation.repos !== undefined) item.repos = operation.repos as string[];
 					if (operation.parent !== undefined) setParent(item, operation.parent as string);
 					if (operation.dependsOn !== undefined) setDependsOn(item, operation.dependsOn as string[]);
+					if (item.status === "done" && !isTerminal(stored.item)) {
+						assert(!pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id), "Outstanding questions or message replies");
+					}
+					if (stored.item.parent !== item.parent || (stored.item.assignedTo === "bakery") !== (item.assignedTo === "bakery")) {
+						// Persist projected legacy routes before changing the ancestry that determines them.
+						for (const { item: descendant, revision } of snapshot.items.values()) {
+							if (!descendant.parent || !descendant.bakery?.threads?.length) continue;
+							if (inSubtree(snapshot, descendant.parent, item.id) && revisionOf(formatItem(descendant)) !== revision) save(descendant);
+						}
+					}
+					if (stored.item.assignedTo === "bakery" && item.assignedTo !== "bakery") {
+						close(item.id, `${item.id} lost its Bakery assignment`);
+					} else if (!isTerminal(stored.item) && isTerminal(item)) {
+						close(item.id, `${item.id} marked ${item.status}`);
+					} else if (stored.item.parent && stored.item.parent !== item.parent) {
+						close(item.id, `${item.id} changed parent`, stored.item.parent);
+					}
 					if (!isTerminal(stored.item) && isTerminal(item)) terminalTransitions.add(item.id);
 					if (operation.status === "in_progress" || operation.status === "done") startedChildren.add(item.id);
 					lines.push(`updated ${item.id} (revision ${save(item)})`);
@@ -626,6 +675,8 @@ export async function runBacklogOperations(
 						`backlog item ${id} has dependents (${dependents.join(", ")}); delete them or remove ${id} from their dependsOn first`,
 					);
 					assert(!item.guidance, `cannot delete backlog item ${id} with local guidance`);
+					assert(!item.bakery?.threads?.some(thread => thread.participants), `cannot delete backlog item ${id} with message history; drop it instead`);
+					close(id, `${id} deleted`);
 					snapshot.items.delete(id);
 					writes.delete(id);
 					deletes.add(id);

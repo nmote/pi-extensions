@@ -75,7 +75,7 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 			assertAvailable(snapshot, child.id);
 			if (child.status !== "done" && child.status !== "dropped") throw new Error(`Unfinished child ${child.id}`);
 		}
-		if (pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id)) throw new Error("Outstanding questions");
+		if (pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id)) throw new Error("Outstanding questions or message replies");
 	}
 	if (!input.summary.trim() || !input.validation.trim() || !input.integration.trim()) throw new Error("Summary, validation evidence and integration notes required");
 	const mode = deliveryMode(snapshot, item);

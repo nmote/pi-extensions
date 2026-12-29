@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { MAX_BODY_BYTES, runBacklogOperations, statusSummary, type OperationContext } from "./operations.ts";
 import { repoLabel } from "./repo.ts";
 import { BacklogStore, formatItem, parseItem, referencedItems } from "./store.ts";
+import { mutateTask } from "./task.ts";
+import { pending } from "./threads.ts";
 
 let failures = 0;
 function check(name: string, condition: boolean): void {
@@ -351,6 +353,38 @@ async function main(): Promise<void> {
 				(await get(ancestors, blockedMiddle)).status === "open" &&
 				(await get(ancestors, blockedTop)).status === "open" &&
 				JSON.stringify([...(await ancestors.load()).items]) === ancestorFiles);
+
+		const bakery = new BacklogStore(join(root, "bakery"));
+		const supervisor = addedId((await runBacklogOperations(bakery, [{ action: "add", title: "Plan", assignedTo: "bakery" }], context))[0]);
+		const worker = addedId((await runBacklogOperations(bakery, [{ action: "add", title: "Implement", parent: supervisor }], context))[0]);
+		await mutateTask(bakery, worker, item => {
+			(item.bakery ??= {}).threads = [{ id: "legacy", kind: "question", messages: [
+				{ author: worker, action: "ask", at: item.created, text: "Which platform?" },
+			] }];
+		});
+		const reads = [supervisor, worker].map(id => ({ action: "read", id }));
+		check("worker conversations appear once on both items", (await runBacklogOperations(bakery, reads, context)).every(
+			text => text.split("Which platform?").length === 2 && text.includes(`awaiting ${supervisor}`)));
+		check("completion cannot discharge worker requests", await rejects(
+			runBacklogOperations(bakery, [{ action: "update", id: worker, status: "done" }], context), /Outstanding/));
+		await runBacklogOperations(bakery, [{ action: "update", id: supervisor, assignedTo: "" }], context);
+		check("losing the supervisor closes the child's request without rerouting to Inbox", !pending(await bakery.load()).length &&
+			(await runBacklogOperations(bakery, reads, context)).every(text => text.includes("closed:") && text.includes("Which platform?")));
+		await runBacklogOperations(bakery, [
+			{ action: "message", id: worker, text: "Use Linux", needsReply: true },
+			{ action: "update", id: worker, status: "dropped" },
+			{ action: "update", id: worker, status: "open" },
+		], { ...context, interactive: true });
+		check("reopening dropped work preserves history but not reply obligations", !pending(await bakery.load()).length &&
+			(await get(bakery, worker)).bakery?.threads?.at(-1)?.messages[0]?.text === "Use Linux");
+
+		check("deleting the thread owner cannot erase shared history", await rejects(
+			runBacklogOperations(bakery, [{ action: "delete", id: worker }], context), /message history/));
+		await mutateTask(bakery, worker, item => item.bakery!.threads!.push({ id: "inbox", kind: "question", messages: [
+			{ author: worker, action: "ask", at: item.created, text: "Approve?" },
+		] }));
+		await runBacklogOperations(bakery, [{ action: "update", id: supervisor, assignedTo: "bakery" }], context);
+		check("assigning a supervisor preserves existing human Inbox requests", pending(await bakery.load())[0]?.recipient === "human");
 
 		const deps = new BacklogStore(join(root, "deps"));
 		const design = addedId((await runBacklogOperations(deps, [{ action: "add", title: "Design" }], context))[0]);

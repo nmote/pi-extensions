@@ -1,7 +1,7 @@
 import type { StoreSnapshot } from "../exts/backlog/store.ts";
 import type { Pending } from "../exts/backlog/threads.ts";
 
-interface Edge { id: string; via: string }
+interface Edge { id: string; via: string; message?: boolean }
 interface Rule { all: Edge[]; any: Edge[] }
 
 // Only eligible, idle tasks participate. Other sources (humans, pauses,
@@ -14,7 +14,9 @@ export function stalled(snapshot: StoreSnapshot, requests: Pending[], idle: Map<
 			.map(id => ({ id, via: "requires" }));
 		const any: Edge[] = [];
 		if (waiting) {
-			for (const q of requests) if (q.origin === id) any.push({ id: q.recipient, via: `needs answer to ${q.thread.id} from` });
+			for (const q of requests) if (q.origin === id) {
+				any.push({ id: q.recipient, via: `needs answer to ${q.thread.id} from`, message: q.recipient !== "human" });
+			}
 			for (const { item: child } of snapshot.items.values()) {
 				if (child.parent === id && child.status !== "done" && child.status !== "dropped") any.push({ id: child.id, via: "awaits child" });
 			}
@@ -26,7 +28,8 @@ export function stalled(snapshot: StoreSnapshot, requests: Pending[], idle: Map<
 	do {
 		changed = false;
 		for (const [id, { all, any }] of rules) {
-			if (all.every(live) && (!any.length || any.some(live))) {
+			// A worker reply can wake the requester for independent work even while blocked.
+			if (all.every(live) ? !any.length || any.some(live) : any.some(edge => edge.message && live(edge))) {
 				rules.delete(id);
 				changed = true;
 			}
@@ -36,7 +39,7 @@ export function stalled(snapshot: StoreSnapshot, requests: Pending[], idle: Map<
 	const blocked = new Map<string, Edge[]>();
 	for (const [id, { all, any }] of rules) {
 		const edges = all.filter(e => !live(e));
-		if (!any.some(live)) edges.push(...any);
+		edges.push(...(any.some(live) ? any.filter(edge => edge.message) : any));
 		blocked.set(id, edges);
 	}
 	return blocked;
