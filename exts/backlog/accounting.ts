@@ -1,10 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { USAGE_RECORDED, USAGE_START, type UsageOwner } from "../shared/background-usage.ts";
 import { associatedItem, associationId, ASSOCIATION_ENTRY } from "./association.ts";
-import { recordCosts, type Charge } from "./costs.ts";
+import { recordCosts, type Charge, type CostStore } from "./costs.ts";
 
 // Pi's getSessionStats counts raw entries across all branches, not the projected context.
-function track(session: ExtensionContext["sessionManager"], dir: string) {
+function track(session: ExtensionContext["sessionManager"], store: CostStore) {
 	const id = session.getSessionId();
 	let cursor = session.getEntries().length;
 	let item = associatedItem(session);
@@ -15,8 +15,29 @@ function track(session: ExtensionContext["sessionManager"], dir: string) {
 	let warming: string | null | undefined;
 	const tools = new Map<string, string | null>();
 	const pending: Charge[] = [];
+	let writing: Promise<void> | undefined;
+	let stopping: Promise<void> | undefined;
 
-	function flush(background?: string | null) {
+	function drain(): Promise<void> {
+		if (writing) return writing;
+		if (!pending.length) return Promise.resolve();
+		writing = (async () => {
+			while (pending.length) {
+				const batch = pending.slice();
+				try {
+					await recordCosts(store, id, batch);
+					pending.splice(0, batch.length);
+				} catch (error) {
+					// Accounting must not interrupt a session; the next flush retries pending charges.
+					console.error(`Backlog cost flush failed for session ${id}: ${error instanceof Error ? error.message : String(error)}`);
+					break;
+				}
+			}
+		})().finally(() => { writing = undefined; });
+		return writing;
+	}
+
+	function flush(background?: string | null): Promise<void> {
 		const entries = session.getEntries();
 		for (; cursor < entries.length; cursor++) {
 			const entry = entries[cursor];
@@ -49,40 +70,37 @@ function track(session: ExtensionContext["sessionManager"], dir: string) {
 			if (owner === undefined) owner = item;
 			if (owner && cost !== undefined && Number.isFinite(cost)) pending.push({ entry: entry.id, item: owner, cost });
 		}
-		try {
-			recordCosts(dir, id, pending);
-			pending.length = 0;
-		} catch {
-			// Retry on the next flush. Accounting must not interrupt a session.
-		}
+		return drain();
 	}
 
 	return {
 		flush,
 		current(): UsageOwner | undefined {
-			flush();
+			void flush();
 			return item ? { id: item, sessionId: id } : undefined;
 		},
 		recorded(owner?: UsageOwner) {
-			flush(associationId(owner, id) ?? null);
+			void flush(associationId(owner, id) ?? null);
 		},
-		turn() { flush(); turn = item ?? null; tools.clear(); },
-		tool(call: string) { flush(); tools.set(call, item ?? null); },
-		compact() { flush(); compaction = item ?? null; },
-		compacted() { flush(); compaction = undefined; },
-		tree() { flush(); tree = item ?? null; },
-		warm() { flush(); warming = item ?? null; },
+		turn() { void flush(); turn = item ?? null; tools.clear(); },
+		tool(call: string) { void flush(); tools.set(call, item ?? null); },
+		compact() { void flush(); compaction = item ?? null; },
+		compacted() { void flush(); compaction = undefined; },
+		tree() { void flush(); tree = item ?? null; },
+		warm() { void flush(); warming = item ?? null; },
 		stop() {
-			flush();
-			if (pending.length) flush();
+			return stopping ??= (async () => {
+				await flush();
+				if (pending.length) await flush();
+			})();
 		},
 	};
 }
 
-export function trackCosts(pi: ExtensionAPI, dir: string) {
+export function trackCosts(pi: ExtensionAPI, store: CostStore) {
 	let tracker: ReturnType<typeof track> | undefined;
 	let timer: NodeJS.Timeout | undefined;
-	const flush = () => tracker?.flush();
+	const flush = () => { void tracker?.flush(); };
 	pi.on("turn_start", () => tracker?.turn());
 	pi.on("tool_execution_start", event => tracker?.tool(event.toolCallId));
 	pi.on("turn_end", flush);
@@ -100,13 +118,17 @@ export function trackCosts(pi: ExtensionAPI, dir: string) {
 	return {
 		start(session: ExtensionContext["sessionManager"]) {
 			clearInterval(timer);
-			tracker = track(session, dir);
+			tracker = track(session, store);
 			// Pi has no extension hook for arbitrary usage appends (e.g. cache warming).
 			timer = setInterval(flush, 1000).unref();
 		},
-		stop() {
+		flush() {
+			return tracker?.flush() ?? Promise.resolve();
+		},
+		async stop() {
 			clearInterval(timer);
-			tracker?.stop();
+			timer = undefined;
+			await tracker?.stop();
 		},
 	};
 }

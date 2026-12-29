@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import backlog, { parseGraphArgs } from "./index.ts";
+import { BacklogStore } from "./store.ts";
 
 for (const args of ["aa0001", "  aa0001\n"]) {
 	assert.deepEqual(parseGraphArgs(args), { id: "aa0001", format: "html" });
@@ -44,7 +46,7 @@ try {
 	const entries: unknown[] = [];
 	backlog({
 		events: { emit() {}, on() {} },
-		appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
+		appendEntry: (customType: string, data: unknown) => entries.push({ id: `entry-${entries.length}`, type: "custom", customType, data }),
 		on: (name: string, handler: any) => handlers.set(name, handler),
 		registerTool: (value: any) => { tool = value; },
 		registerCommand: (name: string, command: any) => {
@@ -55,15 +57,21 @@ try {
 	const ctx = {
 		cwd: temp,
 		hasUI: true,
+		mode: "tui",
 		sessionManager: { getSessionId: () => "test", getEntries: () => entries },
 		ui: {
 			theme: { fg: (color: string, text: string) => ({ color, text }) },
 			setStatus: (_key: string, value: any) => statuses.push(value),
 			notify: (message: string, level: string) => notifications.push({ message, level }),
+			select: async () => undefined,
 		},
 	};
+	assert.ok(handlers.has("backlog-sync"));
+	assert.ok(handlers.has("backlog-conflicts"));
 	await handlers.get("session_start")!({}, ctx);
 	assert.equal(statuses.at(-1), undefined);
+	await handlers.get("backlog-sync")!("", ctx);
+	assert.match(notifications.at(-1)!.message, /Backlog sync: 0 warnings, 0 conflicts/);
 	await tool.execute("add", { operations: [{ action: "add", title: "Test" }] }, undefined, undefined, ctx);
 	assert.deepEqual(statuses.at(-1), { color: "dim", text: "[1 · 0]" });
 	const graph = completions.get("backlog-graph")!;
@@ -72,6 +80,7 @@ try {
 	const command = handlers.get("backlog")!;
 	await command(item.value, ctx);
 	assert.match(notifications.at(-1)!.message, /\[open\] Test/);
+	assert.ok(!notifications.at(-1)!.message.includes("file:"));
 	await handlers.get("session_start")!({ reason: "resume" }, ctx);
 	assert.equal(statuses.at(-1)?.text, `[#${item.value}  1 · 0]`);
 	await command("", ctx);
@@ -82,6 +91,35 @@ try {
 	assert.equal(statuses.at(-1)?.text, "[1 · 0]");
 	assert.deepEqual((await graph(`${item.value} --svg --only --`))?.map(choice => choice.value), [`${item.value} --svg --only --depth`]);
 	assert.equal(await graph(`${item.value} --depth `), null);
+
+	await command(item.value, ctx);
+	entries.push({ id: "usage-1", type: "usage", kind: "test", usage: { cost: { total: 0.25 } } });
+	const syncCommand = handlers.get("backlog-sync")!;
+	await syncCommand("", ctx);
+	const readCosts = () => new BacklogStore(process.env.PI_BACKLOG_DIR!).readCosts();
+	assert.equal((await readCosts()).get(item.value), 0.25, "manual sync flushes captured usage before reconciling");
+	const sync = join(process.env.PI_BACKLOG_DIR!, "sync");
+	renameSync(sync, `${sync}.offline`);
+	writeFileSync(sync, "unavailable");
+	await syncCommand("", ctx);
+	assert.match(notifications.at(-1)!.message, /Backlog sync failed/);
+	rmSync(sync, { force: true });
+	renameSync(`${sync}.offline`, sync);
+	entries.push({ id: "usage-2", type: "usage", kind: "test", usage: { cost: { total: 0.5 } } });
+	await delay(1200);
+	assert.equal((await readCosts()).get(item.value), 0.75, "a manual sync error leaves cost tracking active");
+
+	await handlers.get("session_shutdown")!({}, ctx);
+	renameSync(sync, `${sync}.offline`);
+	writeFileSync(sync, "unavailable");
+	await handlers.get("session_start")!({ reason: "startup" }, ctx);
+	assert.match(notifications.at(-1)!.message, /Backlog sync failed/);
+	entries.push({ id: "usage-3", type: "usage", kind: "test", usage: { cost: { total: 0.25 } } });
+	rmSync(sync, { force: true });
+	renameSync(`${sync}.offline`, sync);
+	await delay(1200);
+	assert.equal((await readCosts()).get(item.value), 1, "failed startup capture retains usage appended before repair");
+	await handlers.get("session_shutdown")!({}, ctx);
 	rmSync(process.env.PI_BACKLOG_DIR, { recursive: true });
 	writeFileSync(process.env.PI_BACKLOG_DIR, "not a directory");
 	assert.equal(await graph(""), null);

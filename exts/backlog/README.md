@@ -8,6 +8,8 @@ The footer shows `open · in progress` counts, including blocked items.
 
 - `/backlog [repository path|all]` — List active items. `▶` marks the session’s item.
 - `/backlog ID` — Associate and display an item. `/backlog clear` removes the association. Use `/pause` first if autonomy is armed or active.
+- `/backlog-sync` — Retry exports and reconcile logs already on disk. Does not run Unison.
+- `/backlog-conflicts` — Review conflicting batches and choose a version or defer.
 - `/backlog-guidance ID` — Review inherited sources and edit local evaluator guidance, optionally starting from a preset. Clear the editor to remove local guidance. Requires auto-approve.
 - `/backlog-graph <item ID> [--only] [--depth n] [--html|--svg|--png]` — Save and open the item's connected graph (HTML wrapper with themed background by default, or raw SVG/PNG with `--svg`/`--png`; flags may precede the ID). Requires Graphviz `dot` and macOS `open` or Linux `xdg-open`; the notification reports the saved path even if opening fails.
 
@@ -49,9 +51,23 @@ The backlog tool checks each operation, including inherited assignments, ancesto
 
 Items live under `<agent-dir>/backlog` by default; `PI_BACKLOG_DIR` overrides it. `<agent-dir>` defaults to `~/.pi/agent`, or `PI_CODING_AGENT_DIR`.
 
-Interactive and Bakery sessions record new Pi usage in `costs.sqlite` here, keyed by session and entry. Turns, tools, summaries, subagents and background calls use the association at dispatch when available; other usage uses the association at append. Clearing the association stops charging new work. Reloads and resumes skip history, so a crash can lose unflushed usage. Only Bakery displays item costs; writes leave item revisions and notifications untouched.
+### Cutover and recovery
 
-Only the human editor can set `guidance`. Reparenting changes inherited guidance. Reopening a done item clears its local guidance and records it in the log. Items with local guidance cannot be deleted through the tool. Keep the store private and outside agent-writable paths. Enable the [sandbox](../sandbox/README.md) for shell isolation; unsandboxed processes run with your file permissions. If `.lock` is overdue, remove it only after confirming all writers have stopped.
+Stop all Pi and Bakery processes. Back up both machines' backlog directories and reconcile legacy Markdown and `costs.sqlite` **before upgrading**. A file sync cannot merge divergent cost databases. Start upgraded Pi on one machine only. With no synced history, startup imports legacy items and costs, verifies the exported baseline and archives originals in `local/legacy/`. Fix any reported invalid input and retry. Do not run old writers against this directory.
+
+Run `/backlog-sync` and check for pending exports and errors. Sync **only `sync/`** to the second machine before its first upgraded startup. Complete history takes precedence over local legacy files, which are archived without merging. Never copy `local/` (SQLite and installation identity), `.bakery/` or runtime locks between machines. Protect logs like the database: they contain historical guidance and rejected changes.
+
+For a rebuild, stop writers after confirming all local commits were exported, back up the whole directory, and preserve `local/identity` and complete logs. Move `local/backlog.sqlite` and its `-wal` and `-shm` sidecars aside together. Restart to replay. A local check cannot detect an entirely missing writer or an unseen latest tail. **Unexported changes cannot be recovered from logs.** To roll back, stop writers, preserve the upgraded store separately and restore the pre-upgrade files with matching old code. The backup excludes later work.
+
+### Offline use
+
+Each installation appends to its own `sync/<id>/000001.jsonl`. Startup and `/backlog-sync` import complete transactions. After a transfer, run the command in an open session. If history is missing or partial, finish the transfer and retry. For invalid or incompatible records, preserve all copies and restore intact logs or upgrade before retrying. Do not edit logs. A pending export means the change committed locally: fix the reported storage problem and retry sync, not the mutation.
+
+Conflicting work is blocked. Review the entire batch in `/backlog-conflicts`: **Keep local** or **Accept incoming** records a decision for all replicas. **Defer** preserves both alternatives. Sync again to share the decision. Unrelated work can continue.
+
+Interactive and Bakery sessions record new Pi usage in the local database, keyed by session and entry. Turns, tools, summaries, subagents and background calls use the association at dispatch when available; other usage uses the association at append. Clearing the association stops charging new work. Reloads and resumes skip history, so a crash can lose unflushed usage. Only Bakery displays item costs; writes leave item revisions and notifications untouched.
+
+Only the human editor can set `guidance`. Reparenting changes inherited guidance. Reopening a done item clears its local guidance and records it in the log. Items with local guidance cannot be deleted through the tool. Keep the store private and outside agent-writable paths. Enable the [sandbox](../sandbox/README.md) for shell isolation; unsandboxed processes run with your file permissions.
 
 `--only` selects the item and its descendants, excluding ancestors and external dependencies. `--depth n` displays the first n hierarchy levels (a positive integer), starting at the connected component's top-level parents, or at the given item with `--only`. Depth 1 shows only those roots. Dependencies on hidden descendants attach to their nearest displayed ancestors; duplicate arrows and self-loops are omitted, but cycles between distinct items are retained. The 200-item limit applies after filtering.
 

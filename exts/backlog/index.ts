@@ -1,6 +1,8 @@
 import { type Choice, complete, completeWord } from "../shared/completions.ts";
 import { trackCosts } from "./accounting.ts";
 import { associatedItem, ASSOCIATION_ENTRY, AUTONOMY_PROBE } from "./association.ts";
+import { conflictKey, formatConflictWarning, formatSyncSummary, registerConflictCommand } from "./conflict-ui.ts";
+import type { Conflict, SyncReport } from "./history.ts";
 import { backlogItems, itemChoices } from "./completions.ts";
 import { BACKLOG_STATUS_KEY } from "../shared/footer-status.ts";
 import {
@@ -146,8 +148,25 @@ export default function backlog(pi: ExtensionAPI): void {
 
 	let origin = "";
 	let selection = 0;
-	const costs = trackCosts(pi, store.dir);
-	pi.on("session_shutdown", () => { selection++; costs.stop(); });
+	let activeContext: ExtensionContext | undefined;
+	let synchronizing = false;
+	let warningSession: string | undefined;
+	let tracking = false;
+	const dismissed = new Set<string>();
+	const costs = trackCosts(pi, store);
+
+	store.onWarning = warning => {
+		console.error(warning);
+		if (!synchronizing && activeContext?.hasUI) activeContext.ui.notify(`Backlog: ${warning}`, "warning");
+	};
+	pi.on("session_shutdown", async () => {
+		selection++;
+		activeContext = undefined;
+		dismissed.clear();
+		warningSession = undefined;
+		tracking = false;
+		await costs.stop();
+	});
 
 	function associate(ctx: ExtensionContext, id: string | null) {
 		if (associatedItem(ctx.sessionManager) === (id ?? undefined)) return;
@@ -157,24 +176,117 @@ export default function backlog(pi: ExtensionAPI): void {
 		pi.appendEntry(ASSOCIATION_ENTRY, { id, sessionId: ctx.sessionManager.getSessionId() });
 	}
 
+	function errorMessage(error: unknown): string {
+		return error instanceof Error ? error.message : String(error);
+	}
+
+	function syncError(ctx: ExtensionContext, error: unknown): void {
+		const text = `Backlog sync failed: ${errorMessage(error)}. Repair the reported history and run /backlog-sync.`;
+		console.error(text);
+		if (ctx.hasUI) {
+			ctx.ui.notify(text, "error");
+			ctx.ui.setStatus(BACKLOG_STATUS_KEY, ctx.ui.theme.fg("warning", "[backlog: sync required]"));
+		}
+	}
+
+	function visibleConflicts(conflicts: readonly Conflict[]): Conflict[] {
+		return conflicts.filter(conflict => !dismissed.has(conflictKey(conflict)));
+	}
+
+	function showWarnings(report: SyncReport, ctx: ExtensionContext): boolean {
+		for (const warning of report.warnings) {
+			const text = `Backlog sync: ${warning}`;
+			console.error(text);
+			if (ctx.hasUI) ctx.ui.notify(text, "warning");
+		}
+		const conflicts = visibleConflicts(report.conflicts);
+		if (conflicts.length) {
+			const text = formatConflictWarning(conflicts);
+			console.error(text);
+			if (ctx.hasUI) ctx.ui.notify(text, "warning");
+		}
+		return conflicts.length > 0;
+	}
+
+	async function reconcile(ctx: ExtensionContext, announce = false): Promise<SyncReport> {
+		activeContext = ctx;
+		synchronizing = true;
+		try {
+			const report = await store.sync();
+			const conflictWarning = showWarnings(report, ctx);
+			if (announce) {
+				const text = formatSyncSummary(report);
+				if (ctx.hasUI) ctx.ui.notify(text, report.warnings.length || conflictWarning ? "warning" : "info");
+				else console.error(text);
+			}
+			return report;
+		} finally {
+			synchronizing = false;
+		}
+	}
+
 	async function refreshStatus(ctx: ExtensionContext): Promise<void> {
+		activeContext = ctx;
 		if (!ctx.hasUI) return;
 		try {
-			const summary = statusSummary(await store.load(), currentRepo(operationContext(ctx)));
+			const snapshot = await store.load();
+			const summary = statusSummary(snapshot, currentRepo(operationContext(ctx)));
+			const conflicts = snapshot.conflicts?.length ?? 0;
+			const conflictLabel = conflicts ? `${conflicts} conflict${conflicts === 1 ? "" : "s"}` : undefined;
 			const id = associatedItem(ctx.sessionManager);
-			const label = [id && `#${id}`, summary].filter(Boolean).join("  ");
+			const label = [id && `#${id}`, summary, conflictLabel].filter(Boolean).join("  ");
 			ctx.ui.setStatus(BACKLOG_STATUS_KEY, label ? ctx.ui.theme.fg("dim", `[${label}]`) : undefined);
 		} catch {
 			ctx.ui.setStatus(BACKLOG_STATUS_KEY, ctx.ui.theme.fg("warning", "[backlog: unreadable]"));
 		}
 	}
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", async (_event, ctx) => {
+		activeContext = ctx;
+		const session = ctx.sessionManager.getSessionId();
+		if (warningSession !== session) {
+			dismissed.clear();
+			warningSession = session;
+		}
 		origin = sessionOrigin(ctx.cwd);
-		costs.start(ctx.sessionManager);
+		try {
+			await reconcile(ctx);
+		} catch (error) {
+			syncError(ctx, error);
+			return;
+		} finally {
+			if (!tracking) {
+				costs.start(ctx.sessionManager);
+				tracking = true;
+			}
+		}
 		return refreshStatus(ctx);
 	});
 	pi.on("agent_end", (_event, ctx) => refreshStatus(ctx));
+
+	registerConflictCommand(pi, store, {
+		onDefer: async (conflict, ctx) => {
+			dismissed.add(conflictKey(conflict));
+			await refreshStatus(ctx);
+		},
+		onReport: async (report, ctx) => {
+			showWarnings(report, ctx);
+			await refreshStatus(ctx);
+		},
+	});
+
+	pi.registerCommand("backlog-sync", {
+		description: "Reconcile local backlog history and retry pending exports (does not run Unison)",
+		handler: async (_args, ctx) => {
+			try {
+				await costs.flush();
+				await reconcile(ctx, true);
+				await refreshStatus(ctx);
+			} catch (error) {
+				syncError(ctx, error);
+			}
+		},
+	});
 
 	pi.registerTool(
 		defineTool({
@@ -270,7 +382,7 @@ export default function backlog(pi: ExtensionAPI): void {
 					const lines = await runBacklogOperations(store, [{ action: "read", id: argument }], operationContext(ctx));
 					if (request !== selection) return;
 					associate(ctx, argument);
-					ctx.ui.notify(output([...lines, `file: ${abbreviateHome(store.itemPath(argument))}`]), "info");
+					ctx.ui.notify(output(lines), "info");
 				} else {
 					const [list] = await runBacklogOperations(store, [{ action: "list", repo: argument || undefined }], operationContext(ctx));
 					const id = associatedItem(ctx.sessionManager);
