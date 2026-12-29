@@ -52,8 +52,8 @@ function relative(updated: string) {
 	return `${Math.floor(seconds / 86400)}d ago`;
 }
 
-// Title, status, error, blocker, progress, children, repo, branch, commit, updated, cost.
-export const taskDetailHeight = 11;
+// Title, status, two rows each for error and blocker, progress, children, repo, branch, commit, updated, cost.
+export const taskDetailHeight = 13;
 
 function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], running: Set<string>, total?: number, below?: number): Detail[] {
 	const { id, bakery } = item;

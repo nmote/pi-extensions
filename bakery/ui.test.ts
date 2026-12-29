@@ -146,7 +146,7 @@ try {
 		view.active = [];
 		Object.assign(view, schedule(view.snapshot, errors));
 		assert.match(frame(), /Status +Waiting\nBlocked +Depends on #bbbbbb Toast \]52;unsafe \(open\)/);
-		assert.match(frame(31), /Blocked +Depends on #bbbbbb\.\.\.\nProgress/);
+		assert.match(frame(31), /Blocked   Depends on #bbbbbb\n {10}Toast \]52;unsafe \(\.\.\.\nProgress/);
 		assert.doesNotMatch(frame(), /plan|Allow this\?/);
 		errors.set(root.id, "rebase failed");
 		Object.assign(view, schedule(view.snapshot, errors));
@@ -165,7 +165,7 @@ try {
 		Object.assign(view, schedule(snapshot, errors));
 	}
 	{
-		height = 23;
+		height = 25;
 		const items = new Map([[root.id, { item: { ...root, title: "🍞".repeat(100) }, revision: "" }]]);
 		for (let i = 1; i <= 20; i++) {
 			const id = `leaf${String(i).padStart(2, "0")}`;
@@ -191,6 +191,21 @@ try {
 		await select("\x15", "leaf15");
 		await select("\x1b[5~", "leaf06");
 		await select("\x1b[5~", root.id);
+		for (const width of [12, 22]) {
+			const indent = width === 12 ? "" : " ".repeat(10);
+			for (const expected of [[], ["try later"], ["try again", "next week"]]) {
+				const reason = expected.join(" ");
+				if (reason) state.blockers.set(root.id, reason);
+				else state.blockers.delete(root.id);
+				const rows = tree.render(width).map(line => stripTerminalSequences(line));
+				assert.equal(rows.length, height);
+				assert.equal(rows.indexOf("─".repeat(width)), 10);
+				const values = rows.slice(13).map(line => line.slice(indent.length));
+				assert.deepEqual(values.slice(0, expected.length), expected);
+				if (expected.length === 2) assert.equal(rows[14], indent + "next week");
+				assert.match(values[expected.length], /^░/);
+			}
+		}
 		height = 9;
 		state.errors.set(root.id, "failure\n" + "x".repeat(100));
 		state.blockers.set(root.id, "blocked by policy");

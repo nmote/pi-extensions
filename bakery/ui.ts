@@ -31,13 +31,20 @@ const taskBadges = {
 	dropped: muted("× DROP"),
 };
 
-function renderDetail(entry: Detail, width: number): string[] {
+function renderDetail(entry: Detail, width: number, wrapExplanation = false): string[] {
 	const wrap = (text: string, indent = 0) => text.split("\n").flatMap(line => wrapTextWithAnsi(plain(line), width - indent));
 	if (typeof entry === "string") return wrap(entry);
 	if (entry.kind === "field") {
 		const style = entry.tone ? { accent, warning, failure, success }[entry.tone] : (s: string) => s;
-		const label = width < 18 ? "" : muted(entry.label.padEnd(10));
-		return [label + style(plain(entry.text))];
+		const indent = width < 18 ? 0 : 10;
+		const label = indent ? muted(entry.label.padEnd(indent)) : "";
+		const value = plain(entry.text);
+		if (wrapExplanation && (entry.label === "Error" || entry.label === "Blocked")) {
+			const [first, second] = wrapTextWithAnsi(value, width - indent);
+			// Leave the remainder intact for frame's width-aware ellipsis.
+			if (second !== undefined) return [label + style(first), " ".repeat(indent) + style(value.slice(first.length).trimStart())];
+		}
+		return [label + style(value)];
 	}
 	if (entry.kind !== "tool") {
 		const lines = wrap(entry.text);
@@ -375,12 +382,16 @@ export class Dashboard implements Component, Focusable {
 				while (lines.length < 1 + size) lines.push("");
 				lines.push(muted("─".repeat(width)));
 				const room = Math.max(0, available - size);
-				// Status, errors and blockers follow the title in priority order.
-				const overflow = detail[room];
-				if (overflow && typeof overflow !== "string" && overflow.kind === "field" &&
-					["Status", "Error", "Blocked"].includes(overflow.label)) detail.shift();
-				for (const entry of detail.slice(0, room)) {
-					lines.push(typeof entry === "string" ? plain(entry) : renderDetail(entry, width)[0]);
+				// Preserve at least one row per status field before spending space on continuations.
+				const priority = detail.filter(entry => typeof entry !== "string" && entry.kind === "field" &&
+					["Status", "Error", "Blocked"].includes(entry.label)).length;
+				if (priority >= room) detail.shift();
+				let extra = room - priority - 1; // Reserve the title when it fits.
+				for (const entry of detail) {
+					if (lines.length + footer.length >= height) break;
+					const rows = typeof entry === "string" ? [plain(entry)] : renderDetail(entry, width, extra > 0);
+					lines.push(...rows);
+					extra -= rows.length - 1;
 				}
 				while (lines.length + footer.length < height) lines.push("");
 				return frame([...lines, ...footer].slice(-height));
