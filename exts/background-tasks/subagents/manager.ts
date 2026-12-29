@@ -797,6 +797,7 @@ class SubagentRun {
 	private async handleEvent(event: Record<string, any>): Promise<void> {
 		if (this.promptInFlight) {
 			const usage = event.type === "compaction_end" ? event.result?.usage
+				: event.type === "entry_appended" && event.entry?.type === "usage" ? event.entry.usage
 				: event.type === "message_end" && ["assistant", "toolResult"].includes(event.message?.role)
 					? event.message.usage : undefined;
 			addUsage(this.usage, usage);

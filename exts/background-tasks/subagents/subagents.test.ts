@@ -624,7 +624,7 @@ try {
 	const compacted = await reusable.continue(firstTask.id, "compact", () => "manual", context(), ([update]) => {
 		if (update.phase === "finishing compaction" && update.contextUsage?.tokens === null && update.contextUsage.percent === null) contextCleared = true;
 	});
-	check("task usage includes context compaction", compacted.usage.totalTokens === 36 && compacted.activity.some((entry) => entry.message === "compacting context"));
+	check("task usage includes discarded and successful compaction calls", compacted.usage.totalTokens === 54 && compacted.activity.some((entry) => entry.message === "compacting context"));
 	check("compaction clears the context estimate until a fresh response", contextCleared && compacted.contextUsage?.tokens === 20_000 && compacted.contextUsage.percent === 10);
 	const unavailableContext = await reusable.continue(firstTask.id, "no context stats", () => "manual", context());
 	check("unavailable context stats do not fail the task", unavailableContext.status === "idle" && unavailableContext.contextUsage === undefined);

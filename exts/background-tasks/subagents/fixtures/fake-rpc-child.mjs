@@ -163,6 +163,7 @@ function processLine(line) {
 		if (command.message.startsWith("Task: compact")) {
 			send({ type: "compaction_start", reason: "threshold" });
 			contextStatsSequence = [contextTokens, null, 20_000];
+			send({ type: "entry_appended", entry: { type: "usage", kind: "compaction", usage: assistant("").usage } });
 			send({ type: "compaction_end", result: { usage: assistant("").usage }, aborted: false });
 			finish("compacted");
 			return;
