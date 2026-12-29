@@ -100,6 +100,11 @@ rerun `npm ci --ignore-scripts` and restart. Local dependency installation and
 updates are the checkout owner's responsibility. Limit tests/checks with
 `./scripts/test exts/auto-approve` or `./scripts/check exts/background-tasks`.
 
+Use `/skill:thorough` for an independently reviewed Markdown spec. Approval
+dispatches to [Bakery](bakery/README.md) with `rigor: thorough` by default;
+ask to stay interactive instead. Both paths use the bundled
+[implementation reviewer](skills/implementation-reviewer/SKILL.md).
+
 The repo-local [auto-approve curation skill](.agents/skills/auto-approve-curation/SKILL.md)
 curates benchmark cases from private logs. Use `/skill:auto-approve-curation`
 from this checkout; it is not included in installed package resources.

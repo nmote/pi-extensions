@@ -20,6 +20,7 @@
     "benchmark:auto-approve:matrix": "tsx benchmark/auto-approve/matrix.ts"
   },
   "pi": {
+    "skills": ["./skills"],
     "extensions": [
       "./exts/agent-config/index.ts",
       "./exts/auto-approve/index.ts",

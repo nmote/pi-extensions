@@ -3,6 +3,7 @@ import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getAgentDir, SessionManager, type ContextUsage, type ExtensionContext, type RpcExtensionUIRequest } from "@earendil-works/pi-coding-agent";
 import {
@@ -727,6 +728,8 @@ class SubagentRun {
 			if (!Array.isArray(paths) || !paths.length || !paths.every(path => typeof path === "string" && isAbsolute(path))) {
 				throw new Error("Missing trusted Bakery extensions");
 			}
+			// Bakery can run directly from a checkout without Pi package registration.
+			args.push("--skill", fileURLToPath(new URL("../../../skills/implementation-reviewer", import.meta.url)));
 			args.push("--no-approve", "--no-mcp", "-ne", ...paths.flatMap(path => ["-e", path]), "--tools", childTools.join(","));
 		} else {
 			if (this.task.tools?.length) args.push("--tools", this.task.tools.join(","));
