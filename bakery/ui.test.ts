@@ -27,7 +27,7 @@ try {
 	const snapshot = await store.load();
 	const errors = new Map<string, string>();
 	const view: View = { snapshot, costs: new Map(), errors, ...schedule(snapshot, errors), recent: [], stopping: false, globalPaused: false, survivors: new Map(),
-		active: [{ id: root.id, session: "first", mode: "task", model: "test-model", started: Date.now() - 60000, tokens: 42,
+		active: [{ id: root.id, session: "first", model: "test-model", started: Date.now() - 60000, tokens: 42,
 			activity: [] }] };
 	{
 		const items = new Map(snapshot.items);
@@ -208,7 +208,7 @@ try {
 	run.suspended = true;
 	view.recent = endSession(view.recent, run, run.started + 5000);
 	assert.equal(run.backgroundTasks, undefined);
-	const other: Run = { id: "cccccc", session: "second", mode: "answer", started: Date.now(), tokens: 0, activity: [], backgroundTasks: [job("other")] };
+	const other: Run = { id: "cccccc", session: "second", started: Date.now(), tokens: 0, activity: [], backgroundTasks: [job("other")] };
 	view.snapshot.items.set(other.id, { item: { ...root, id: other.id, repos: [join(dir, "界-api")] }, revision: "" });
 	view.active.push(other);
 	other.model = "界";
@@ -227,7 +227,7 @@ try {
 	delete other.ended;
 	delete other.outcome;
 	await press("k");
-	run = { id: root.id, mode: "task", started: run.started + 60000, tokens: 0, activity: [] };
+	run = { id: root.id, started: run.started + 60000, tokens: 0, activity: [] };
 	startSession(view.recent, run, "first");
 	view.active.unshift(run);
 	activity(run, { type: "message_end", message: { role: "assistant", model: "test-model", usage: { totalTokens: 8 } } });
@@ -262,7 +262,7 @@ try {
 	await press("n", "y", "x", "\x1b", "y", "x");
 	assert.deepEqual(actions, []);
 	view.active = [other, { ...run, started: run.started + 1 }];
-	assert.match(frame(), /#cccccc  answer .*running.*\n.*› #aaaaaa  task .*running/);
+	assert.match(frame(), /#cccccc · .*running.*\n.*› #aaaaaa · .*running/);
 	assert.match(await press("y"), /Cannot interrupt #aaaaaa: selected run is not active/);
 	await press("j", "x", "y");
 	assert.deepEqual(actions, ["interrupt aaaaaa"]);

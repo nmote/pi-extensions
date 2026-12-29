@@ -13,9 +13,8 @@ const backlog = (cwd: string) => new BacklogStore(join(cwd, "backlog"));
 
 const warnings: string[] = [];
 function run(cwd: string, session: string, onStart?: (worker: Worker) => void) {
-	const answer = session === "dialog" || session === "pause-answer";
 	const worker: Worker = launch({
-		store: backlog(cwd), id: answer ? "bbbbbb" : "abcdef", mode: answer ? "answer" : "task", repo: cwd, cwd, session, prompt: "/pause",
+		store: backlog(cwd), id: session === "dialog" ? "bbbbbb" : "abcdef", repo: cwd, cwd, session, prompt: "/pause",
 		delivery: "branch", target: "main", physical: cwd, managed: { token: "fixture" },
 		onEvent(event) {
 			if (event.type === "pause_compaction_failed") warnings.push(event.error);
@@ -61,15 +60,15 @@ if (process.argv[2] === "bash-crash") {
 		await assert.rejects(run(dir, "wrong-file"), /Unexpected Pi session/);
 		assert.equal(await run(dir, "startup"), "paused");
 		assert.doesNotMatch(await log(), /autonomous|Bakery #/);
-		assert.equal(await run(dir, "dialog"), "answered");
-		assert.doesNotMatch(await log(), /autonomous/);
+		assert.equal(await run(dir, "dialog"), "finished");
+		assert.match(await log(), /\/autonomous\nBakery #bbbbbb:/);
 		assert.equal(await run(dir, "block", worker => void worker.pause()), "paused");
 		assert.match(await log(), /\/autonomous\nBakery #abcdef:\n\/pause\n\/pause\nA dependency/);
 		assert.doesNotMatch(await log(), /compact/);
 		assert.equal(await run(dir, "pause-task", worker => void worker.pause(true)), "paused");
 		assert.match(await log(), /\/pause\nBakery pause requested.*Validate and commit.*pending checks and next steps/);
-		assert.equal(await run(dir, "pause-answer", worker => void worker.pause(true)), "paused");
-		assert.match(await log(), /\/bakery-pause\nget_session_stats\nBakery pause requested.*Leave remaining questions pending/);
+		assert.equal(await run(dir, "pause-idle", worker => void worker.pause(true)), "paused");
+		assert.match(await log(), /\/pause\nget_session_stats\nBakery pause requested/);
 		assert.deepEqual(warnings, ["Error: No compaction model"]);
 		assert.doesNotMatch(await log(), /autonomous[\s\S]*abort/);
 		assert.equal(await run(dir, "cancel", worker => void worker.interrupt()), "interrupted");
@@ -83,7 +82,7 @@ if (process.argv[2] === "bash-crash") {
 		const shell = Number(await readFile(join(dir, "shell.pid"), "utf8"));
 		try {
 			await assert.rejects(assertTaskStopped(store, "abcdef"), new RegExp(`bash-${shell}`));
-			assert.equal(await run(dir, "dialog"), "answered");
+			assert.equal(await run(dir, "dialog"), "finished");
 			await release();
 			await assert.rejects(acquireScheduler(store), /Bash group still running/);
 		} finally {

@@ -13,7 +13,6 @@ export { acquireScheduler, assertTaskStopped } from "../exts/shared/bakery-group
 export interface LaunchOptions {
 	store: BacklogStore;
 	id: string;
-	mode: "task" | "answer";
 	cwd: string;
 	physical: string;
 	managed: { token: string };
@@ -26,7 +25,7 @@ export interface LaunchOptions {
 	onEvent(event: Record<string, any>): void;
 }
 
-type Outcome = "suspended" | "finished" | "answered" | "paused" | "interrupted";
+type Outcome = "suspended" | "finished" | "paused" | "interrupted";
 export interface Worker {
 	done: Promise<Outcome>;
 	interrupt(): Promise<void>;
@@ -50,7 +49,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 	const trusted = extensions.map(entry);
 	if (fixture.extension) trusted.unshift(resolve(fixture.extension));
 	const env: NodeJS.ProcessEnv = {
-		...process.env, BAKERY_ID: opts.id, BAKERY_MODE: opts.mode, BAKERY_SESSION: opts.session,
+		...process.env, BAKERY_ID: opts.id, BAKERY_MODE: "task", BAKERY_SESSION: opts.session,
 		BAKERY_DELIVERY: opts.delivery, BAKERY_TARGET: opts.target,
 		BAKERY_ROOT: opts.repo, BAKERY_EXTENSIONS: JSON.stringify(trusted), BAKERY_WORKTREE_TOKEN: opts.managed.token,
 		PI_CODING_AGENT_DIR: resolve(getAgentDir()), PI_BACKLOG_DIR: resolve(opts.store.dir), PWD: opts.cwd,
@@ -128,7 +127,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		if (pausing === "explicit" && e.type === "message_end" && e.message?.role === "user") {
 			const { content } = e.message;
 			const text = typeof content === "string" ? content : content.map((part: any) => part.text).join("\n");
-			if (text === windDown(opts.mode)) windDownReceived = true;
+			if (text === windDown()) windDownReceived = true;
 		}
 		if (e.type === "extension_ui_request") {
 			if (e.method === "setStatus" && e.statusKey === "autonomous") armed = !!e.statusText;
@@ -139,10 +138,8 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 				case "ready": ready = true; break;
 				case "failure": throw new Error(notice.reason);
 				case "waiting": waiting = true; break;
-				case "finished": case "suspended": case "answered":
-					if (!prompted || (notice.type === "answered") !== (opts.mode === "answer")) {
-						throw new Error(`Unexpected worker outcome: ${notice.type}`);
-					}
+				case "finished": case "suspended":
+					if (!prompted) throw new Error(`Unexpected worker outcome: ${notice.type}`);
 					terminal = notice.type;
 			}
 		}
@@ -197,10 +194,8 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		if (!state.model) throw new Error("Pi has no model configured");
 		await refreshCost();
 		if (closed) return;
-		if (opts.mode === "task") {
-			await command("/autonomous");
-			if (!armed) throw new Error("Pi failed to enable autonomy");
-		}
+		await command("/autonomous");
+		if (!armed) throw new Error("Pi failed to enable autonomy");
 		if (closed) return;
 		prompted = true;
 		const response = await send("prompt", envelope(opts.id, opts.prompt));
@@ -233,14 +228,14 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 				if (explicit) pauseRun(runDir!);
 				await started;
 				if (closed || terminal || pausing !== reason) return;
-				await command(opts.mode === "task" ? "/pause" : "/bakery-pause");
+				await command("/pause");
 				if (armed) throw new Error("Pi failed to pause autonomy");
 				if (closed || terminal || pausing !== reason) return;
 				if (!explicit) {
 					await send("steer", "A dependency is blocking this task. Stop work, record progress and end the turn.");
 					return;
 				}
-				const response = await rpc.send({ type: "prompt", message: windDown(opts.mode), streamingBehavior: "steer" }, timeout);
+				const response = await rpc.send({ type: "prompt", message: windDown(), streamingBehavior: "steer" }, timeout);
 				if (!["queued", "started"].includes(response.data?.disposition)) throw new Error("Pi did not accept the pause prompt");
 			} catch (error) { fail(error); }
 		},

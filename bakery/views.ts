@@ -27,7 +27,7 @@ function taskContext(view: View, item: BacklogItem, paused: boolean): string {
 	const error = view.errors.get(id);
 	const owner = assignedTo === "bakery" ? undefined : assignedTo ?? "unassigned";
 	const queued = !paused && !owner && !active && !blocker && !error && (status === "open" || status === "in_progress");
-	return [owner, active && `running ${active.mode}`, queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
+	return [owner, active && "running", queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
 }
 
 function dollars(cost?: number) {
@@ -176,18 +176,17 @@ export function workers(view: View): Row[] {
 		return { run, elapsed, cost, status, repo, model: plain(run.model ?? "…") };
 	});
 	const idWidth = Math.max(0, ...runs.map(r => r.id.length), ...Array.from(view.errors.keys(), id => id.length));
-	const modeWidth = Math.max(0, ...runs.map(r => r.mode.length));
 	const timeWidth = Math.max("hh:mm:ss".length, ...entries.map(e => e.elapsed.length));
 	const statusWidth = "interrupted".length;
 	const repoWidth = Math.max(0, ...entries.map(e => visibleWidth(e.repo)));
 	const modelWidth = Math.max(0, ...entries.map(e => visibleWidth(e.model)));
 	for (const { run, elapsed, cost, status, repo, model } of entries) {
-		const { id, mode, started } = run;
-		const summary = `#${id}  ${mode} · ${elapsed} · ${status} · ${model} · ${cost}`;
+		const { id, started } = run;
+		const summary = `#${id} · ${elapsed} · ${status} · ${model} · ${cost}`;
 		// Outcomes can be arbitrary errors. Keep the full text in the detail pane.
 		const state = stripTerminalSequences(truncateToWidth(plain(status), statusWidth, "…"));
 		const label = [
-			`#${id.padEnd(idWidth)}  ${mode.padEnd(modeWidth)}`, elapsed.padStart(timeWidth),
+			`#${id.padEnd(idWidth)}`, elapsed.padStart(timeWidth),
 			padCell(state, statusWidth), padCell(repo, repoWidth), padCell(model, modelWidth), cost,
 		].join(" · ");
 		rows.push({ key: run.session ?? `${id}:${started}`, id, label, run,

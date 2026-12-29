@@ -20,11 +20,11 @@ for await (const line of createInterface({ input: process.stdin })) {
 		reply({ sessionId, model: { id: "test" }, sessionFile: sessionId === "wrong-file" ? join(arg("--session-dir"), "other.jsonl") : sessionFile });
 	} else if (type === "prompt" && message.startsWith("/")) {
 		ui({ method: "setStatus", statusKey: "autonomous", statusText: message === "/autonomous" ? "armed" : undefined });
-		if (message === "/bakery-pause") output({ type: "agent_settled" });
+		if (message === "/pause" && sessionId === "pause-idle") output({ type: "agent_settled" });
 		reply({ disposition: "handled" });
 	} else if (type === "prompt" && streamingBehavior === "steer") {
 		if (!existsSync(join(process.env.BAKERY_RUN_DIR!, "paused"))) throw new Error("Missing run pause");
-		reply({ disposition: sessionId === "pause-answer" ? "started" : "queued" });
+		reply({ disposition: sessionId === "pause-idle" ? "started" : "queued" });
 		output({ type: "message_end", message: { role: "user", content: message } });
 		appendFileSync("commands", "settling\n");
 		output({ type: "agent_settled" });
@@ -45,10 +45,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 		if (sessionId === "exit") process.exit(0);
 	} else if (type === "extension_ui_response") {
 		if (!cancelled || id !== "unexpected") process.exit(1);
-		notify("answered");
+		notify("finished");
 		output({ type: "agent_settled" });
 	} else if (type === "compact") {
-		if (sessionId === "pause-answer") output({ type: "response", id, success: false, error: "No compaction model" });
+		if (sessionId === "pause-idle") output({ type: "response", id, success: false, error: "No compaction model" });
 		else reply({ summary: "Work in progress" });
 	} else if (type === "steer") {
 		reply({ disposition: "queued" });
