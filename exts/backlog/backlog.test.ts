@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_BODY_BYTES, runBacklogOperations, statusSummary, type OperationContext } from "./operations.ts";
 import { repoLabel } from "./repo.ts";
-import { BacklogStore, parseItem, referencedItems } from "./store.ts";
+import { BacklogStore, formatItem, parseItem, referencedItems } from "./store.ts";
 
 let failures = 0;
 function check(name: string, condition: boolean): void {
@@ -57,10 +57,10 @@ async function main(): Promise<void> {
 			context,
 		);
 		const id = addedId(added[0]);
-		const file = readFileSync(store.itemPath(id), "utf8");
-		const parsed = parseItem(id, file);
+		const get = async (store: BacklogStore, id: string) => (await store.load()).items.get(id)!.item;
+		const parsed = await get(store, id);
 		check(
-			"added items round-trip through Markdown frontmatter",
+			"added items round-trip through storage",
 			parsed.title === "Refactor parser" &&
 				parsed.status === "open" &&
 				parsed.repos.join() === "~/repos/project" &&
@@ -87,7 +87,7 @@ async function main(): Promise<void> {
 			runBacklogOperations(store, [{ action: "append", id, text: "lost" }, { action: "delete", id: "zzzzzz" }], context),
 			/not found/,
 		);
-		check("failed batches write nothing", failed && readFileSync(store.itemPath(id), "utf8") === file);
+		check("failed batches write nothing", failed && formatItem(await get(store, id)) === formatItem(parsed));
 
 		const [read] = await runBacklogOperations(store, [{ action: "read", id }], context);
 		const revision = /^revision: (\S+)$/m.exec(read ?? "")?.[1];
@@ -102,20 +102,11 @@ async function main(): Promise<void> {
 				runBacklogOperations(new BacklogStore(store.dir), [{ action: "append", id, text: `entry ${index}` }], context),
 			),
 		);
-		const body = parseItem(id, readFileSync(store.itemPath(id), "utf8")).body;
+		const body = (await get(store, id)).body;
 		check(
 			"concurrent batches serialize without losing appends",
 			Array.from({ length: 8 }, (_, index) => body.includes(`entry ${index}`)).every(Boolean) &&
-				body.match(/^## Log$/gm)?.length === 1 &&
-				!readdirSync(store.dir).some((name) => name.startsWith(".")),
-		);
-
-		mkdirSync(join(store.dir, ".lock"));
-		const old = new Date(Date.now() - 60_000);
-		utimesSync(join(store.dir, ".lock"), old, old);
-		check(
-			"an overdue lock cannot be stolen from a suspended writer",
-			await rejects(runBacklogOperations(store, [{ action: "update", id, status: "in_progress" }], context), /lock overdue/),
+				body.match(/^## Log$/gm)?.length === 1,
 		);
 
 		const assignments = new BacklogStore(join(root, "assignments"));
@@ -157,7 +148,7 @@ async function main(): Promise<void> {
 		);
 		check(
 			"parents round-trip, filter list, and appear in read output",
-			parseItem(step1, readFileSync(tree.itemPath(step1), "utf8")).parent === planId &&
+			(await get(tree, step1)).parent === planId &&
 				children ===
 					`backlog items for ~/repos/project (2):\n${step2} [in_progress] Step 2\n${step1} [open] Step 1` &&
 				readPlan?.includes(`children (2):\n  ${step2} [in_progress] Step 2\n  ${step1} [open] Step 1`) === true &&
@@ -193,7 +184,7 @@ async function main(): Promise<void> {
 					],
 					context,
 				)).at(-1) === `deleted ${planId}` &&
-				parseItem(step1, readFileSync(tree.itemPath(step1), "utf8")).parent === undefined,
+				(await get(tree, step1)).parent === undefined,
 		);
 
 		const advice = new BacklogStore(join(root, "advice"));
@@ -225,8 +216,8 @@ async function main(): Promise<void> {
 		check(
 			"a done child starts its open parent and records the trigger",
 			firstCompletion.length === 2 && firstCompletion[1].startsWith(`Marked parent ${advicePlan} in_progress`) &&
-				parseItem(advicePlan, readFileSync(advice.itemPath(advicePlan), "utf8")).status === "in_progress" &&
-				parseItem(advicePlan, readFileSync(advice.itemPath(advicePlan), "utf8")).body.includes(`descendant ${adviceBuild} is done`),
+				(await get(advice, advicePlan)).status === "in_progress" &&
+				(await get(advice, advicePlan)).body.includes(`descendant ${adviceBuild} is done`),
 		);
 		await runBacklogOperations(advice, [{ action: "update", id: advicePlan, status: "done" }], context);
 		check(
@@ -247,7 +238,7 @@ async function main(): Promise<void> {
 		check(
 			"done and in_progress children start their open parent only once per batch",
 			startedResults.filter((line) => line.startsWith(`Marked parent ${advicePlan} in_progress`)).length === 1 &&
-				parseItem(advicePlan, readFileSync(advice.itemPath(advicePlan), "utf8")).status === "in_progress",
+				(await get(advice, advicePlan)).status === "in_progress",
 		);
 		for (const status of ["in_progress", "done", "dropped"] as const) {
 			const results = await runBacklogOperations(
@@ -259,7 +250,7 @@ async function main(): Promise<void> {
 				context,
 			);
 			check(`a parent set to ${status} in the same batch is not automatically changed`,
-				results.length === 2 && parseItem(advicePlan, readFileSync(advice.itemPath(advicePlan), "utf8")).status === status);
+				results.length === 2 && (await get(advice, advicePlan)).status === status);
 		}
 		const reversedStart = await runBacklogOperations(
 			advice,
@@ -271,7 +262,7 @@ async function main(): Promise<void> {
 			context,
 		);
 		check("a child reverted to open in the same batch does not start its parent", reversedStart.length === 3 &&
-			parseItem(advicePlan, readFileSync(advice.itemPath(advicePlan), "utf8")).status === "open");
+			(await get(advice, advicePlan)).status === "open");
 
 		const completedPlan = addedId((await runBacklogOperations(advice, [{ action: "add", title: "Completed plan" }], context))[0]);
 		const completedChild = await runBacklogOperations(
@@ -291,7 +282,7 @@ async function main(): Promise<void> {
 			[{ action: "add", title: "Working task", parent: progressPlan, status: "in_progress" }],
 			context,
 		);
-		const progressParent = parseItem(progressPlan, readFileSync(advice.itemPath(progressPlan), "utf8"));
+		const progressParent = (await get(advice, progressPlan));
 		check(
 			"an in_progress child starts its parent and logs the trigger",
 			progressResults.length === 2 && progressParent.status === "in_progress" &&
@@ -312,14 +303,14 @@ async function main(): Promise<void> {
 
 		const fullPlan = addedId((await runBacklogOperations(advice,
 			[{ action: "add", title: "Full log", body: "x".repeat(MAX_BODY_BYTES) }], context))[0]);
-		const beforeFailure = readdirSync(advice.dir).sort().join();
+		const beforeFailure = JSON.stringify([...(await advice.load()).items]);
 		check(
 			"an automatic parent log failure identifies the full parent and rolls back the entire batch",
 			await rejects(runBacklogOperations(advice,
 				[{ action: "add", title: "Working task", parent: fullPlan, status: "in_progress" }], context),
 				new RegExp(`Backlog item ${fullPlan} would exceed 50,000 bytes\\. Nothing was saved\\. Read the item`)) &&
-				readdirSync(advice.dir).sort().join() === beforeFailure &&
-				parseItem(fullPlan, readFileSync(advice.itemPath(fullPlan), "utf8")).status === "open",
+				JSON.stringify([...(await advice.load()).items]) === beforeFailure &&
+				(await get(advice, fullPlan)).status === "open",
 		);
 
 		const depth = new BacklogStore(join(root, "depth"));
@@ -342,8 +333,8 @@ async function main(): Promise<void> {
 			const results = await runBacklogOperations(ancestors,
 				[{ action: "add", title: "Leaf", parent: middle, status: "in_progress" }], context);
 			const leaf = addedId(results[0]);
-			const topItem = parseItem(top, readFileSync(ancestors.itemPath(top), "utf8"));
-			const middleItem = parseItem(middle, readFileSync(ancestors.itemPath(middle), "utf8"));
+			const topItem = (await get(ancestors, top));
+			const middleItem = (await get(ancestors, middle));
 			check(`progress propagates through an ancestor with status ${middleStatus} without changing non-open statuses`,
 				topItem.status === "in_progress" && topItem.body.includes(`descendant ${leaf} is in_progress`) &&
 					middleItem.status === (middleStatus === "open" ? "in_progress" : middleStatus) &&
@@ -353,13 +344,13 @@ async function main(): Promise<void> {
 			[{ action: "add", title: "Full ancestor", body: "x".repeat(MAX_BODY_BYTES) }], context))[0]);
 		const blockedMiddle = addedId((await runBacklogOperations(ancestors,
 			[{ action: "add", title: "Middle", parent: blockedTop }], context))[0]);
-		const ancestorFiles = readdirSync(ancestors.dir).sort().join();
+		const ancestorFiles = JSON.stringify([...(await ancestors.load()).items]);
 		check("an ancestor log failure rolls back child creation and all ancestor changes",
 			await rejects(runBacklogOperations(ancestors,
 				[{ action: "add", title: "Leaf", parent: blockedMiddle, status: "in_progress" }], context), /would exceed 50,000 bytes/) &&
-				parseItem(blockedMiddle, readFileSync(ancestors.itemPath(blockedMiddle), "utf8")).status === "open" &&
-				parseItem(blockedTop, readFileSync(ancestors.itemPath(blockedTop), "utf8")).status === "open" &&
-				readdirSync(ancestors.dir).sort().join() === ancestorFiles);
+				(await get(ancestors, blockedMiddle)).status === "open" &&
+				(await get(ancestors, blockedTop)).status === "open" &&
+				JSON.stringify([...(await ancestors.load()).items]) === ancestorFiles);
 
 		const deps = new BacklogStore(join(root, "deps"));
 		const design = addedId((await runBacklogOperations(deps, [{ action: "add", title: "Design" }], context))[0]);
@@ -379,7 +370,7 @@ async function main(): Promise<void> {
 		);
 		check(
 			"dependencies round-trip, block until done, and appear in list and read output",
-			parseItem(ship, readFileSync(deps.itemPath(ship), "utf8")).dependsOn?.join() === build &&
+			(await get(deps, ship)).dependsOn?.join() === build &&
 				blockedList?.includes(`${build} [open, blocked by ${design}] Build`) === true &&
 				blockedList.includes(`${ship} [open, blocked by ${build}] Ship`) &&
 				!blockedList.includes(`${design} [`) &&
@@ -395,7 +386,7 @@ async function main(): Promise<void> {
 				(await rejects(runBacklogOperations(deps, [{ action: "delete", id: build }], context), /has dependents/)),
 		);
 
-		const legacy = readFileSync(deps.itemPath(ship), "utf8").replace("status: open", "status: approved");
+		const legacy = formatItem(await get(deps, ship)).replace("status: open", "status: approved");
 		const legacyItem = parseItem(ship, `${legacy}\nMarked approved.\n`);
 		check("legacy approval is history, not a writable status", legacyItem.status === "open" && legacyItem.body.endsWith("Marked approved.") &&
 			await rejects(runBacklogOperations(deps, [{ action: "update", id: ship, status: "approved" }], context), /status must be/));

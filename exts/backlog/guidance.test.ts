@@ -67,8 +67,7 @@ try {
 	await assert.rejects(loadGuidance(store, "../outside"), /invalid/);
 	const malformed = item(root, undefined, "bad").replace('guidance: "bad"', "guidance: false");
 	for (const content of [item(root, leaf), item(root, "zzzzzz"), malformed]) {
-		await store.commit(new Map([[root, content]]), []);
-		await assert.rejects(loadGuidance(store, leaf));
+		await assert.rejects(store.commit(new Map([[root, content]]), []));
 	}
 } finally {
 	await rm(dir, { recursive: true, force: true });

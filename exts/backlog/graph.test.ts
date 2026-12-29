@@ -275,7 +275,7 @@ const dir = mkdtempSync(join(tmpdir(), "backlog-graph-test-"));
 try {
 	const store = new BacklogStore(dir);
 	const original = formatItem(item("aa0001"));
-	writeFileSync(store.itemPath("aa0001"), original);
+	await store.commit(new Map([["aa0001", original]]), []);
 	let rendered = "";
 	const result = await openBacklogGraph(
 		store,
@@ -296,9 +296,9 @@ try {
 			result.count === 1 &&
 			result.openError === "no graphical viewer" &&
 			rendered.includes("aa0001") &&
-			readFileSync(store.itemPath("aa0001"), "utf8") === original,
+			formatItem((await store.load()).items.get("aa0001")!.item) === original,
 	);
-	writeFileSync(store.itemPath("bb0002"), formatItem(item("bb0002", { parent: "aa0001" })));
+	await store.commit(new Map([["bb0002", formatItem(item("bb0002", { parent: "aa0001" }))]]), []);
 	const png = await openBacklogGraph(store, "aa0001", "png", "light", { only: true, depth: 1 }, async (dot, format) => {
 		assert.equal(format, "png");
 		assert.ok(!dot.includes("bb0002"));
@@ -399,7 +399,7 @@ check("openBacklogGraph defaults to html", await (async () => {
 	const d = mkdtempSync(join(tmpdir(), "backlog-html-default-"));
 	try {
 		const s = new BacklogStore(d);
-		writeFileSync(s.itemPath("aa0001"), formatItem(item("aa0001")));
+		await s.commit(new Map([["aa0001", formatItem(item("aa0001"))]]), []);
 		const r = await openBacklogGraph(s, "aa0001", undefined as unknown as GraphFormat, "light", {}, async (_dot, fmt) => { assert.equal(fmt, "html"); return "/tmp/fake.html"; }, async () => {});
 		return r.path === "/tmp/fake.html";
 	} finally { rmSync(d, { recursive: true, force: true }); }

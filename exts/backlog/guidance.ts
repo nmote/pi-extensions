@@ -1,16 +1,18 @@
-import { readFile } from "node:fs/promises";
-import { type BacklogItem, type BacklogStore, formatItem, isItemId, parseItem, timestamp } from "./store.ts";
+import { assertAvailable, type BacklogItem, type BacklogStore, formatItem, isItemId, timestamp } from "./store.ts";
 
 export type GuidanceSource = { id: string; text: string };
 
 async function ancestry(store: BacklogStore, id: string): Promise<BacklogItem[]> {
+	const snapshot = await store.load();
 	const items: BacklogItem[] = [];
 	const seen = new Set<string>();
 	for (;;) {
 		if (!isItemId(id)) throw new Error("invalid backlog item ID");
 		if (seen.has(id)) throw new Error(`parent cycle involving backlog item ${id}`);
 		seen.add(id);
-		const item = parseItem(id, await readFile(store.itemPath(id), "utf8"));
+		assertAvailable(snapshot, id);
+		const item = snapshot.items.get(id)?.item;
+		if (!item) throw new Error(`No backlog item ${id}`);
 		items.push(item);
 		if (!item.parent) return items.reverse();
 		id = item.parent;
@@ -18,7 +20,7 @@ async function ancestry(store: BacklogStore, id: string): Promise<BacklogItem[]>
 }
 
 export async function loadGuidance(store: BacklogStore, id: string): Promise<GuidanceSource[]> {
-	const items = await store.withLock(() => ancestry(store, id));
+	const items = await ancestry(store, id);
 	return items.map(item => ({ id: item.id, text: item.guidance ?? "" }));
 }
 
@@ -26,7 +28,7 @@ export async function saveGuidance(store: BacklogStore, expected: GuidanceSource
 	signal.throwIfAborted();
 	const target = expected.at(-1);
 	if (!target) throw new Error("missing guidance target");
-	await store.withLock(async () => {
+	await store.withLock(async store => {
 		const items = await ancestry(store, target.id);
 		signal.throwIfAborted();
 		if (items.length !== expected.length || items.some((item, i) =>

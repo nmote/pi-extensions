@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,7 +15,7 @@ import { Type } from "typebox";
 import autonomous from "../../autonomous/index.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../../backlog/association.ts";
 import backlog from "../../backlog/index.ts";
-import { formatItem } from "../../backlog/store.ts";
+import { BacklogStore, formatItem } from "../../backlog/store.ts";
 import { registerSubagents } from "../index.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-rpc-child.mjs", import.meta.url));
@@ -154,9 +154,10 @@ const subagentUsage = (session: AgentSession) => session.sessionManager.getEntri
 	entry.type === "usage" && entry.kind === "subagent" ? [entry.usage.totalTokens] : []);
 
 try {
-	const objective = (status: "open" | "done") => writeFile(join(root, "abc123.md"), formatItem({
+	const store = new BacklogStore(root);
+	const objective = (status: "open" | "done") => store.commit(new Map([["abc123", formatItem({
 		id: "abc123", title: "Test", status, repos: [root], created: "today", updated: "today", body: "",
-	}));
+	})]]), []);
 	await objective("open");
 	await inSession("rpc", () => text("Unexpected turn"), async (session) => {
 		const notifications: string[] = [];

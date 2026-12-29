@@ -5,7 +5,9 @@ import { repoLabel } from "./repo.ts";
 import { descriptionKey, nonCode, workerId } from "./task.ts";
 import { acceptedAt, pending, respond } from "./threads.ts";
 import {
+	assertAvailable,
 	BACKLOG_STATUSES,
+	MAX_DEPTH,
 	type BacklogItem,
 	type BacklogStatus,
 	type BacklogStore,
@@ -25,7 +27,7 @@ export const MAX_TITLE_BYTES = 240;
 export const MAX_BODY_BYTES = 50_000;
 export const MAX_REPOS = 10;
 export const MAX_DEPENDENCIES = 20;
-export const MAX_DEPTH = 5;
+export { MAX_DEPTH };
 export const ALL_REPOS = "all";
 export const ACTIVE_STATUSES: readonly BacklogStatus[] = ["open", "in_progress"];
 const TERMINAL_STATUSES: readonly BacklogStatus[] = ["done", "dropped"];
@@ -456,7 +458,7 @@ export async function runBacklogOperations(
 	const current = currentRepo(context);
 	const mutating = operations.some((operation) => operation.action !== "list" && operation.action !== "read");
 
-	const run = async (): Promise<string[]> => {
+	const run = async (store: BacklogStore): Promise<string[]> => {
 		const guard = mutating && !context.scheduler ? bakeryGuard(context.origin ?? sessionOrigin(context.cwd), context.home) : undefined;
 		const pins: (() => void)[] = [];
 		const snapshot = await store.load();
@@ -477,6 +479,7 @@ export async function runBacklogOperations(
 			return stored;
 		};
 		const save = (item: BacklogItem): string => {
+			assertAvailable(snapshot, item.id, ...(item.parent ? [item.parent] : []), ...item.dependsOn ?? []);
 			const previous = snapshot.items.get(item.id)?.item;
 			if (guard) {
 				if (previous) guard(previous);
@@ -540,6 +543,7 @@ export async function runBacklogOperations(
 
 		for (const operation of resolved) {
 			if (worker && operation.action !== "list" && operation.action !== "read") {
+				assertAvailable(snapshot, worker);
 				authorizeWorker(snapshot, existing(worker).item, operation, current);
 			}
 			switch (operation.action) {
@@ -671,10 +675,11 @@ export async function runBacklogOperations(
 		}
 
 		// Pin Git objects only after every operation and implicit write is authorized.
-		for (const pin of pins) pin();
+		assertAvailable(snapshot, ...writes.keys(), ...deletes);
 		if (mutating) await store.commit(writes, deletes);
+		for (const pin of pins) pin();
 		return lines;
 	};
 
-	return mutating ? store.withLock(run) : run();
+	return mutating ? store.withLock(run) : run(store);
 }

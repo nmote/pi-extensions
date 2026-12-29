@@ -150,10 +150,8 @@ try {
 	assert.deepEqual(takeUpdates(finished, root), []);
 
 	const malformed = formatItem(first).replace(/^bakery: .*$/m, `bakery: ${JSON.stringify('{"sessions":["../elsewhere"]}')}`);
-	await store.commit(new Map([[parent, malformed]]), []);
-	const loaded = await store.load();
-	assert.match(loaded.errors.get(parent)!, /bakery/);
-	assert(loaded.items.has(root));
+	await assert.rejects(store.commit(new Map([[parent, malformed]]), []), /bakery/);
+	assert((await store.load()).items.has(root));
 } finally {
 	await rm(store.dir, { recursive: true, force: true });
 }

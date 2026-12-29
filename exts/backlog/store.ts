@@ -1,240 +1,186 @@
-import { createHash, randomBytes, randomInt } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import type { DatabaseSync } from "node:sqlite";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { meta, open, schema, write } from "./db.ts";
+import type { Alternative, Conflict, CostEntry, SyncReport } from "./history.ts";
+import { parseItem, revisionOf, type BacklogItem, type ItemReference, type StoredItem } from "./item.ts";
+import { addCharges, change, conflicts, decide, remember, transaction } from "./persistence.ts";
 import { expandHome } from "./repo.ts";
-import { parseBakery, type BakeryData } from "./threads.ts";
-
-export const BACKLOG_STATUSES = ["open", "in_progress", "done", "dropped"] as const;
-export type BacklogStatus = (typeof BACKLOG_STATUSES)[number];
-
-export interface BacklogItem {
-	id: string;
-	title: string;
-	status: BacklogStatus;
-	repos: string[];
-	created: string;
-	updated: string;
-	createdInSession?: string;
-	assignedTo?: string;
-	parent?: string;
-	dependsOn?: string[];
-	guidance?: string;
-	bakery?: BakeryData;
-	body: string;
-}
-
-export interface ItemReference {
-	id: string;
-	title: string;
-}
-
-export interface StoredItem {
-	item: BacklogItem;
-	revision: string;
-}
+import { flush, synchronize } from "./startup.ts";
+export * from "./item.ts";
 
 export interface StoreSnapshot {
 	items: Map<string, StoredItem>;
-	/** Unparseable item files by ID. */
 	errors: Map<string, string>;
+	blocked?: Map<string, string>;
+	conflicts?: Conflict[];
 }
 
-const ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
-const ID_LENGTH = 6;
-const ITEM_FILE = /^([0-9a-hjkmnp-tv-z]{6})\.md$/;
 const ID_MENTION = /(?<![\p{L}\p{N}_])[0-9a-hjkmnp-tv-z]{6}(?![\p{L}\p{N}_])/gu;
-const LOCK_DIR = ".lock";
-const STALE_LOCK_MS = 10_000;
-const LOCK_TIMEOUT_MS = 15_000;
 
 export function backlogDir(env: NodeJS.ProcessEnv = process.env): string {
 	return env.PI_BACKLOG_DIR ? resolve(expandHome(env.PI_BACKLOG_DIR)) : join(getAgentDir(), "backlog");
 }
 
-export function isBacklogStatus(value: unknown): value is BacklogStatus {
-	return typeof value === "string" && (BACKLOG_STATUSES as readonly string[]).includes(value);
-}
-
-export function isAssignee(value: unknown): value is string {
-	return typeof value === "string" && !!value && value === value.trim() && !/[\x00-\x1f\x7f]/.test(value);
-}
-
-export function isItemId(value: unknown): value is string {
-	return typeof value === "string" && ITEM_FILE.test(`${value}.md`);
-}
-
 /** Existing items whose IDs appear in `texts`, in first-mention order. */
-export async function referencedItems(
-	texts: readonly string[],
-	store = new BacklogStore(backlogDir()),
-): Promise<ItemReference[]> {
-	const ids = new Set(texts.flatMap((text) => text.match(ID_MENTION) ?? []));
+export async function referencedItems(texts: readonly string[], store = new BacklogStore(backlogDir())): Promise<ItemReference[]> {
+	const ids = new Set(texts.flatMap(text => text.match(ID_MENTION) ?? []));
 	if (ids.size === 0) return [];
 	const { items } = await store.load(ids);
-	return [...ids].flatMap((id) => {
+	return Array.from(ids).flatMap(id => {
 		const stored = items.get(id);
 		return stored ? [{ id, title: stored.item.title }] : [];
 	});
 }
 
-export function newItemId(taken: (id: string) => boolean): string {
-	for (;;) {
-		const id = Array.from({ length: ID_LENGTH }, () => ID_ALPHABET[randomInt(ID_ALPHABET.length)]).join("");
-		if (!taken(id)) return id;
+export function assertAvailable(snapshot: StoreSnapshot, ...ids: string[]) {
+	for (const id of ids) {
+		const reason = snapshot.blocked?.get(id);
+		if (reason) throw new Error(`${id}: ${reason}`);
 	}
 }
 
-export function timestamp(date = new Date()): string {
-	return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+function affected(items: Map<string, StoredItem>, groups: Conflict[]) {
+	const blocked = new Map<string, string>();
+	const variants: BacklogItem[] = Array.from(items.values(), stored => stored.item);
+	for (const group of groups) {
+		for (const id of group.ids) {
+			blocked.set(id, `Backlog conflict on ${group.ids.join(", ")}; review /backlog-conflicts`);
+			for (const option of group.options) {
+				const content = option.values[id]?.content;
+				if (content) variants.push(parseItem(id, content));
+			}
+		}
+	}
+	// Descendants inherit guidance; dependents rely on prerequisite status.
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const item of variants) {
+			if (blocked.has(item.id)) continue;
+			const source = [item.parent, ...item.dependsOn ?? []].find(id => id && blocked.has(id));
+			if (source) {
+				blocked.set(item.id, blocked.get(source)!);
+				changed = true;
+			}
+		}
+	}
+	// Guard the targets of disputed edges on either branch, including items absent from the provisional graph.
+	for (const group of groups) for (const id of group.ids) {
+		const edges = group.options.map(option => {
+			const content = option.values[id]?.content;
+			const item = content && parseItem(id, content);
+			return new Set(item ? [item.parent, ...item.dependsOn ?? []] : []);
+		});
+		for (const target of new Set(edges.flatMap(edge => [...edge]))) {
+			if (target && !edges.every(edge => edge.has(target))) blocked.set(target, blocked.get(id)!);
+		}
+	}
+	// Supervisors can consume child deliveries and questions, but siblings don't inherit a child's guidance.
+	for (const item of variants) {
+		const reason = blocked.get(item.id);
+		if (!reason) continue;
+		let parent = item.parent;
+		const seen = new Set<string>();
+		while (parent && !seen.has(parent) && items.get(parent)?.item.assignedTo === "bakery") {
+			seen.add(parent);
+			blocked.set(parent, reason);
+			parent = items.get(parent)?.item.parent;
+		}
+		for (const point of item.bakery?.checkpoints ?? []) if (point.recipient !== "local") blocked.set(point.recipient, reason);
+	}
+	return blocked;
 }
 
-export function revisionOf(content: string): string {
-	return createHash("sha256").update(content).digest("hex").slice(0, 12);
-}
-
-/** Frontmatter strings are JSON-quoted, which YAML parses verbatim. */
-export function formatItem(item: BacklogItem): string {
-	const lines = [
-		"---",
-		`title: ${JSON.stringify(item.title)}`,
-		`status: ${item.status}`,
-		"repos:",
-		...item.repos.map((repo) => `  - ${JSON.stringify(repo)}`),
-		`created: ${JSON.stringify(item.created)}`,
-		`updated: ${JSON.stringify(item.updated)}`,
-	];
-	if (item.createdInSession) lines.push(`createdInSession: ${JSON.stringify(item.createdInSession)}`);
-	if (item.assignedTo) lines.push(`assignedTo: ${JSON.stringify(item.assignedTo)}`);
-	if (item.parent) lines.push(`parent: ${JSON.stringify(item.parent)}`);
-	if (item.dependsOn?.length) lines.push("dependsOn:", ...item.dependsOn.map((id) => `  - ${JSON.stringify(id)}`));
-	if (item.guidance) lines.push(`guidance: ${JSON.stringify(item.guidance)}`);
-	if (item.bakery) lines.push(`bakery: ${JSON.stringify(JSON.stringify(item.bakery))}`);
-	lines.push("---", "");
-	const frontmatter = lines.join("\n");
-	return item.body ? `${frontmatter}\n${item.body}\n` : frontmatter;
-}
-
-export function parseItem(id: string, content: string): BacklogItem {
-	const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(content);
-	const { title, repos, created, updated, createdInSession, assignedTo, parent, dependsOn, guidance } = frontmatter;
-	const status = frontmatter.status === "approved" ? "open" : frontmatter.status;
-	if (typeof title !== "string" || !title.trim()) throw new Error("title must be a non-empty string");
-	if (!isBacklogStatus(status)) throw new Error(`status must be one of ${BACKLOG_STATUSES.join(", ")}`);
-	if (!Array.isArray(repos) || repos.length === 0 || !repos.every((repo) => typeof repo === "string" && repo)) {
-		throw new Error("repos must be a non-empty list of strings");
+function snapshot(db: DatabaseSync, only?: ReadonlySet<string>): StoreSnapshot {
+	const groups = conflicts(db);
+	const items = new Map<string, StoredItem>();
+	const query = "SELECT id,content FROM items WHERE content IS NOT NULL";
+	const rows = only && !groups.length
+		? db.prepare(`${query} AND id IN (SELECT value FROM json_each(?)) ORDER BY id`).all(JSON.stringify([...only]))
+		: db.prepare(`${query} ORDER BY id`).all();
+	for (const row of rows) {
+		const id = String(row.id);
+		const content = String(row.content);
+		items.set(id, { item: parseItem(id, content), revision: revisionOf(content) });
 	}
-	if (typeof created !== "string" || typeof updated !== "string") throw new Error("created and updated must be strings");
-	if (createdInSession !== undefined && typeof createdInSession !== "string") {
-		throw new Error("createdInSession must be a string");
+	const result: StoreSnapshot = { items, errors: new Map() };
+	if (groups.length) {
+		result.conflicts = groups;
+		result.blocked = affected(items, groups);
+		if (only) for (const id of items.keys()) if (!only.has(id)) items.delete(id);
 	}
-	if (assignedTo !== undefined && !isAssignee(assignedTo)) throw new Error("assignedTo must be a non-empty single line");
-	if (guidance !== undefined && typeof guidance !== "string") throw new Error("guidance must be a string");
-	if (parent !== undefined && !isItemId(parent)) throw new Error("parent must be a backlog item ID");
-	if (dependsOn !== undefined && !(Array.isArray(dependsOn) && dependsOn.every(isItemId))) {
-		throw new Error("dependsOn must be a list of backlog item IDs");
-	}
-	return {
-		id,
-		title,
-		status,
-		repos,
-		created,
-		updated,
-		...(createdInSession ? { createdInSession } : {}),
-		...(assignedTo ? { assignedTo } : {}),
-		...(parent ? { parent } : {}),
-		...(dependsOn?.length ? { dependsOn } : {}),
-		...(guidance ? { guidance } : {}),
-		...(frontmatter.bakery !== undefined ? { bakery: parseBakery(id, frontmatter.bakery) } : {}),
-		body,
-	};
+	return result;
 }
 
 export class BacklogStore {
-	constructor(readonly dir: string) {}
+	onWarning?: (message: string) => void;
+	constructor(readonly dir: string, private readonly db?: DatabaseSync) {}
 
-	itemPath(id: string): string {
-		return join(this.dir, `${id}.md`);
+	private async connected<T>(fn: (db: DatabaseSync) => Promise<T>, sync = false) {
+		const db = open(this.dir);
+		try {
+			await schema(this.dir, db);
+			if (!sync && meta(db, "phase") !== "ready") await synchronize(this.dir, db);
+			return await fn(db);
+		} finally { db.close(); }
 	}
 
-	/** Loads every item, or only the IDs in `only`. */
+	async sync(): Promise<SyncReport> {
+		return this.connected(async db => ({ warnings: await synchronize(this.dir, db), conflicts: conflicts(db) }), true);
+	}
+
 	async load(only?: ReadonlySet<string>): Promise<StoreSnapshot> {
-		const items = new Map<string, StoredItem>();
-		const errors = new Map<string, string>();
-		let names: string[];
-		try {
-			names = await readdir(this.dir);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") return { items, errors };
-			throw error;
-		}
-		for (const name of names.sort()) {
-			const id = ITEM_FILE.exec(name)?.[1];
-			if (!id || (only && !only.has(id))) continue;
-			let content: string;
-			try {
-				content = await readFile(this.itemPath(id), "utf8");
-			} catch (error) {
-				// Deleted by another process after readdir.
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-				throw error;
-			}
-			try {
-				items.set(id, { item: parseItem(id, content), revision: revisionOf(content) });
-			} catch (error) {
-				errors.set(id, error instanceof Error ? error.message : String(error));
-			}
-		}
-		return { items, errors };
+		if (this.db) return snapshot(this.db, only);
+		return this.connected(async db => {
+			db.exec("BEGIN");
+			try { return snapshot(db, only); }
+			finally { db.exec("ROLLBACK"); }
+		});
 	}
 
-	/** Replaces each item file atomically, then removes deleted items. */
 	async commit(writes: ReadonlyMap<string, string>, deletes: Iterable<string>, signal?: AbortSignal): Promise<void> {
-		await mkdir(this.dir, { recursive: true });
-		for (const [id, content] of writes) {
-			const temporary = join(this.dir, `.${id}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-			try {
-				await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
-				signal?.throwIfAborted();
-				await rename(temporary, this.itemPath(id));
-			} catch (error) {
-				await rm(temporary, { force: true });
-				throw error;
-			}
-		}
-		for (const id of deletes) await unlink(this.itemPath(id)).catch(ignoreMissing);
+		if (!this.db) return this.withLock(store => store.commit(writes, deletes, signal), signal);
+		signal?.throwIfAborted();
+		const values: Record<string, string | null> = Object.fromEntries(writes);
+		for (const id of deletes) values[id] = null;
+		if (conflicts(this.db).length) assertAvailable(snapshot(this.db), ...Object.keys(values));
+		change(this.db, values);
 	}
 
-	/** Serializes mutations across processes with a directory lock. */
-	async withLock<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-		await mkdir(this.dir, { recursive: true });
-		const lock = join(this.dir, LOCK_DIR);
-		const deadline = Date.now() + LOCK_TIMEOUT_MS;
-		for (;;) {
-			signal?.throwIfAborted();
-			try {
-				await mkdir(lock);
-				break;
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			}
-			const stats = await stat(lock).catch(() => undefined);
-			// A suspended writer could overwrite a guidance edit if we stole its lock.
-			if (stats && Date.now() - stats.mtimeMs > STALE_LOCK_MS) {
-				throw new Error(`Backlog lock overdue: ${lock}. Check for a suspended writer before removing it.`);
-			}
-			if (Date.now() > deadline) throw new Error(`backlog store is locked: ${lock}`);
-			await new Promise((resolve) => setTimeout(resolve, 20 + randomInt(30)));
-		}
-		try {
-			return await fn();
-		} finally {
-			await rmdir(lock);
-		}
+	async resolve(conflict: Conflict, option: Alternative): Promise<SyncReport> {
+		return this.withLock(async locked => {
+			decide(locked.db!, conflict, option);
+			return { warnings: [], conflicts: conflicts(locked.db!) };
+		});
 	}
-}
 
-function ignoreMissing(error: NodeJS.ErrnoException): void {
-	if (error.code !== "ENOENT") throw error;
+	async recordCharges(charges: CostEntry[]) {
+		if (!charges.length) return;
+		await this.withLock(async locked => {
+			const db = locked.db!;
+			const added = addCharges(db, charges);
+			if (added.length) remember(db, { ...transaction(db), charges: added }, true);
+		});
+	}
+
+	async readCosts(): Promise<Map<string, number>> {
+		return this.connected(async db => new Map(db.prepare("SELECT item,sum(cost) AS total FROM charges GROUP BY item").all()
+			.map(row => [String(row.item), Number(row.total)])));
+	}
+
+	async withLock<T>(fn: (locked: BacklogStore) => Promise<T>, signal?: AbortSignal): Promise<T> {
+		if (this.db) return fn(this);
+		return this.connected(async db => {
+			const result = await write(db, () => fn(new BacklogStore(this.dir, db)), signal);
+			try {
+				if (db.prepare("SELECT 1 FROM history WHERE pending=1 LIMIT 1").get()) await flush(this.dir, db);
+			} catch (error) {
+				const warning = `Backlog saved locally; export pending: ${error}. Retry /backlog-sync.`;
+				if (this.onWarning) this.onWarning(warning);
+				else console.error(warning);
+			}
+			return result;
+		});
+	}
 }
