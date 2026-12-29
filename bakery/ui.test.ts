@@ -95,8 +95,9 @@ try {
 			else delete item.bakery.pausedAt;
 		},
 	};
+	let height = 24;
 	const tui = new TuiAltScreen(new class extends ProcessTerminal {
-		get rows() { return 24; }
+		get rows() { return height; }
 	}());
 	tui.requestRender = () => {};
 	const screen = new Dashboard(app, tui, () => void app.quit());
@@ -145,7 +146,7 @@ try {
 		view.active = [];
 		Object.assign(view, schedule(view.snapshot, errors));
 		assert.match(frame(), /Status +Waiting\nBlocked +Depends on #bbbbbb Toast \]52;unsafe \(open\)/);
-		assert.match(frame(26), /#bbbbbb/);
+		assert.match(frame(31), /Blocked +Depends on #bbbbbb\.\.\.\nProgress/);
 		assert.doesNotMatch(frame(), /plan|Allow this\?/);
 		errors.set(root.id, "rebase failed");
 		Object.assign(view, schedule(view.snapshot, errors));
@@ -162,6 +163,42 @@ try {
 		view.snapshot = snapshot;
 		view.active = [run];
 		Object.assign(view, schedule(snapshot, errors));
+	}
+	{
+		height = 23;
+		const items = new Map([[root.id, { item: { ...root, title: "🍞".repeat(100) }, revision: "" }]]);
+		for (let i = 1; i <= 20; i++) {
+			const id = `leaf${String(i).padStart(2, "0")}`;
+			items.set(id, { item: { ...child, id }, revision: "" });
+		}
+		const state = { ...view, snapshot: { ...snapshot, items }, errors: new Map<string, string>(), blockers: new Map<string, string>() };
+		const tree = new Dashboard({ ...app, view: () => state }, tui, () => {});
+		async function select(key: string, id: string) {
+			await tree.handleInput(key);
+			const lines = tree.render(48).map(line => stripTerminalSequences(line));
+			assert.equal(lines.length, height);
+			assert.equal(lines.indexOf("─".repeat(48)), 10);
+			assert(lines.slice(1, 10).find(line => line.startsWith("›"))?.includes(`#${id}`));
+			assert(lines[11].startsWith(`#${id} `));
+			return lines;
+		}
+		tree.render(48);
+		assert.match((await select("\x1b[6~", root.id))[11], /\.\.\.$/);
+		await select("l", root.id);
+		await select("\x04", "leaf05");
+		await select("\x1b[6~", "leaf14");
+		await select("\x1b[6~", "leaf20");
+		await select("\x15", "leaf15");
+		await select("\x1b[5~", "leaf06");
+		await select("\x1b[5~", root.id);
+		height = 9;
+		state.errors.set(root.id, "failure\n" + "x".repeat(100));
+		state.blockers.set(root.id, "blocked by policy");
+		const short = tree.render(32).map(line => stripTerminalSequences(line));
+		assert.equal(short.length, height);
+		assert.match(short[1], /^› .*#aaaaaa/);
+		assert.match(short.slice(5, 8).join("\n"), /^Status +Error\nError +failure x+\.\.\.\nBlocked +blocked by policy$/);
+		height = 24;
 	}
 	{
 		const items = new Map(snapshot.items);

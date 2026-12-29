@@ -8,7 +8,7 @@ import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
 import { type Activity, type App, assigned, isExecutionRoot, type Run, warningBanner } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
-import { type Detail, failedRun, inbox, plain, type Row, tasks, workers } from "./views.ts";
+import { type Detail, failedRun, inbox, plain, type Row, taskDetailHeight, tasks, workers } from "./views.ts";
 
 const tabs = ["Tasks", "Inbox", "Workers"] as const;
 const accent = (s: string) => `\x1b[1;36m${s}\x1b[0m`;
@@ -36,9 +36,8 @@ function renderDetail(entry: Detail, width: number): string[] {
 	if (typeof entry === "string") return wrap(entry);
 	if (entry.kind === "field") {
 		const style = entry.tone ? { accent, warning, failure, success }[entry.tone] : (s: string) => s;
-		const label = muted(entry.label.padEnd(10));
-		if (width < 22) return [muted(entry.label), ...wrap(entry.text).map(style)];
-		return wrap(entry.text, 10).map((line, i) => (i ? "          " : label) + style(line));
+		const label = width < 18 ? "" : muted(entry.label.padEnd(10));
+		return [label + style(plain(entry.text))];
 	}
 	if (entry.kind !== "tool") {
 		const lines = wrap(entry.text);
@@ -139,6 +138,11 @@ export class Dashboard implements Component, Focusable {
 	}
 
 	private scroll(lines: number) {
+		if (tabs[this.tab] === "Tasks") {
+			const index = Math.max(0, Math.min(this.rows.length - 1, this.index + lines));
+			this.selections[this.tab] = this.rows[index]?.key;
+			return;
+		}
 		this.offset = Math.max(0, this.offset + lines);
 		const history = this.rows[this.index]?.run?.activity;
 		if (history) this.positions.set(history, { offset: this.offset });
@@ -330,22 +334,18 @@ export class Dashboard implements Component, Focusable {
 				...draft.editor.render(width));
 		} else {
 			this.rows = tab === "Tasks" ? tasks(view, this.expanded) : tab === "Inbox" ? inbox(view) : workers(view);
-			const index = this.index;
-			const row = this.rows[index];
+			const row = this.rows[this.index];
 			this.selections[this.tab] = row?.key;
-			const size = Math.min(this.rows.length, Math.max(1, Math.floor(height / 3)));
-			const start = Math.max(0, Math.min(index - Math.floor(size / 2), this.rows.length - size));
-			for (const r of this.rows.slice(start, start + size)) {
-				const badge = r.taskStatus ? `${taskBadges[r.taskStatus]}  ` : "";
-				const label = plain(r.label);
-				lines.push(r === row ? accent("› ") + badge + accent(label) : `  ${badge}${label}`);
-			}
 			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
 			run = row?.run;
-			const actions = tab === "Tasks"
-				? `Space ${row?.explicitPause ? "resume" : "pause"}   h/l fold   ${view.missingPolicies.size ? "p policy" : "r retry"}`
-				: tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
-			hints = `Tab views  P ${view.globalPaused ? "resume" : "pause"} all  q quit  j/k move  ${actions}  ^U/D details`;
+			const pause = view.globalPaused ? "resume" : "pause";
+			if (tab === "Tasks") {
+				const action = view.missingPolicies.size ? "p policy" : "r retry";
+				hints = `Tab views  j/k  ^U/D half  PgUp/Dn page  h/l fold  Space ${row?.explicitPause ? "resume" : "pause"}  ${action}  P ${pause} all  q quit`;
+			} else {
+				const actions = tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
+				hints = `Tab views  P ${pause} all  q quit  j/k move  ${actions}  ^U/D details`;
+			}
 		}
 		if (notice && this.dismissedWarning !== notice.key && !draft) hints = `d dismiss · ${hints}`;
 		const prompt = this.confirm;
@@ -357,6 +357,35 @@ export class Dashboard implements Component, Focusable {
 			const question = prompt.action === "Quit" ? "Quit and stop workers" : `${prompt.action} #${prompt.row.id}`;
 			footer.push(warning(`${plain(question)}?  y yes · n/Esc cancel`));
 		} else footer.push(muted(hints));
+		if (!draft) {
+			const available = height - lines.length - footer.length - 1; // Divider.
+			let size = Math.max(1, Math.floor(height / 3));
+			if (tab === "Tasks") {
+				const minimum = Math.max(1, Math.min(3, Math.floor(available / 2)));
+				size = this.page = Math.max(minimum, available - taskDetailHeight);
+			}
+			const index = this.index;
+			const start = Math.max(0, Math.min(index - Math.floor(size / 2), this.rows.length - size));
+			for (const r of this.rows.slice(start, start + size)) {
+				const badge = r.taskStatus ? `${taskBadges[r.taskStatus]}  ` : "";
+				const label = plain(r.label);
+				lines.push(r === this.rows[index] ? accent("› ") + badge + accent(label) : `  ${badge}${label}`);
+			}
+			if (tab === "Tasks") {
+				while (lines.length < 1 + size) lines.push("");
+				lines.push(muted("─".repeat(width)));
+				const room = Math.max(0, available - size);
+				// Status, errors and blockers follow the title in priority order.
+				const overflow = detail[room];
+				if (overflow && typeof overflow !== "string" && overflow.kind === "field" &&
+					["Status", "Error", "Blocked"].includes(overflow.label)) detail.shift();
+				for (const entry of detail.slice(0, room)) {
+					lines.push(typeof entry === "string" ? plain(entry) : renderDetail(entry, width)[0]);
+				}
+				while (lines.length + footer.length < height) lines.push("");
+				return frame([...lines, ...footer].slice(-height));
+			}
+		}
 		const { activity: history, discarded, backgroundTasks: background } = run ?? {};
 		if (background?.length) {
 			const available = height - lines.length - footer.length - 2; // Divider and one activity row.
