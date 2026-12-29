@@ -34,6 +34,7 @@ for (const args of [
 const temp = mkdtempSync(join(tmpdir(), "pi-backlog-footer-"));
 const previous = process.env.PI_BACKLOG_DIR;
 try {
+	process.env.PI_CODING_AGENT_DIR = temp;
 	process.env.PI_BACKLOG_DIR = join(temp, "backlog");
 	const handlers = new Map<string, (event: unknown, ctx: any) => Promise<void>>();
 	const completions = new Map<string, (prefix: string) => Promise<{ value: string; description?: string }[] | null>>();

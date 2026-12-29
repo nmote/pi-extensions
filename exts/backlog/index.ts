@@ -27,6 +27,7 @@ import {
 	runBacklogOperations,
 	statusSummary,
 } from "./operations.ts";
+import { sessionOrigin } from "./protection.ts";
 import { loadBacklogConfig } from "./config.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { workerId } from "./task.ts";
@@ -143,6 +144,7 @@ export default function backlog(pi: ExtensionAPI): void {
 	if (!readOnly) actions.push("add", "update", "append");
 	if (!worker) actions.push("delete", "reply");
 
+	let origin = "";
 	let selection = 0;
 	const costs = trackCosts(pi, store.dir);
 	pi.on("session_shutdown", () => { selection++; costs.stop(); });
@@ -168,6 +170,7 @@ export default function backlog(pi: ExtensionAPI): void {
 	}
 
 	pi.on("session_start", (_event, ctx) => {
+		origin = sessionOrigin(ctx.cwd);
 		costs.start(ctx.sessionManager);
 		return refreshStatus(ctx);
 	});
@@ -200,7 +203,7 @@ export default function backlog(pi: ExtensionAPI): void {
 			parameters: parameters(actions),
 			executionMode: "sequential",
 			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-				const lines = await runBacklogOperations(store, params.operations as BacklogOperation[], operationContext(ctx));
+				const lines = await runBacklogOperations(store, params.operations as BacklogOperation[], { ...operationContext(ctx), origin });
 				await refreshStatus(ctx);
 				return { content: [{ type: "text", text: output(lines) }], details: {} };
 			},

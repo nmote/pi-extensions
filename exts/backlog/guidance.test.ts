@@ -7,6 +7,7 @@ import { type BacklogOperation, runBacklogOperations } from "./operations.ts";
 import { BacklogStore, formatItem } from "./store.ts";
 
 const dir = await mkdtemp(join(tmpdir(), "pi-guidance-"));
+process.env.PI_CODING_AGENT_DIR = dir;
 const store = new BacklogStore(dir);
 const run = (...operations: BacklogOperation[]) => runBacklogOperations(store, operations, { cwd: dir });
 const signal = new AbortController().signal;

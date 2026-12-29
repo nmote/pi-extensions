@@ -31,6 +31,20 @@ Setting a child to `in_progress` or `done` automatically moves every `open` ance
 
 Worktrees share their main repository's label. Local filesystem remotes (paths or `file://` URLs) are followed recursively; network and invalid targets are ignored. All local remotes must converge on one repository. A cycle, conflicting destinations, or the 100-repository traversal limit falls back to the original shared worktree root. Existing item labels are not migrated.
 
+## Protect Bakery work
+
+In `<agent-dir>/extensions/backlog.json`, list primary checkouts or directories containing them:
+
+```json
+{ "protectedRoots": ["~/repos/private", "/work/client"] }
+```
+
+Omitting the file or field means `[]`. Use absolute or home-relative paths. Invalid or unreadable configuration blocks all agent mutations, not reads.
+
+Only sessions started inside a protected root (including its linked Git worktrees) can assign or modify Bakery items there. The most specific root wins. Subagents inherit the originating session, not their requested directory. Local clone remotes can determine the target label but never grant authority. An item spanning distinct protected roots requires human intervention.
+
+The backlog tool checks each operation, including inherited assignments, ancestor progress and changes to a direct Bakery child’s delivery mode. A denial cancels the batch. Unassigned work and dependency links remain available unless they write protected Bakery items. This applies to interactive and noninteractive agents, including Bakery workers, not direct human UI actions. It is not filesystem isolation: protect the config, store and Git metadata from untrusted writes.
+
 ## Storage and graphs
 
 Items live under `<agent-dir>/backlog` by default; `PI_BACKLOG_DIR` overrides it. `<agent-dir>` defaults to `~/.pi/agent`, or `PI_CODING_AGENT_DIR`.

@@ -3,7 +3,7 @@ import type { BacklogItem, StoreSnapshot } from "../backlog/store.ts";
 import { checkout, pin } from "./local.ts";
 
 /** Decide under the backlog lock, before the child becomes runnable. */
-export function delegationStart(item: BacklogItem, snapshot: StoreSnapshot): string {
+export function delegationStart(item: BacklogItem, snapshot: StoreSnapshot, defer: (pinStart: () => void) => void = run => run()): string {
 	if (!item.parent) return "default";
 	const parent = snapshot.items.get(item.parent)?.item;
 	if (!parent) throw new Error(`Missing Bakery parent ${item.parent}`);
@@ -16,6 +16,6 @@ export function delegationStart(item: BacklogItem, snapshot: StoreSnapshot): str
 	if (parent.bakery.branch !== branch) throw new Error(`Expected parent branch ${branch}`);
 	const commit = git("show-ref", "--verify", "--hash", `refs/heads/${branch}`);
 	if (git("cat-file", "-t", commit) !== "commit") throw new Error(`Invalid parent commit on ${branch}`);
-	pin(repo, "starts", commit);
+	defer(() => pin(repo, "starts", commit));
 	return commit;
 }

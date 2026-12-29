@@ -36,6 +36,7 @@ import {
 	SUBAGENT_RUN_ID_ENV,
 	SUBAGENT_TOKEN_ENV,
 } from "../shared/subagent-protocol.ts";
+import { sessionOrigin } from "../backlog/protection.ts";
 import { requestApprovalDialog, requestGuidance } from "../shared/approval-guidance.ts";
 import { VIBE_MODELS_CHANNEL } from "../shared/vibe-models.ts";
 import { probeVibeAliases, type VibeInvocation } from "./subagents/vibe.ts";
@@ -314,6 +315,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 
 	function openHistory(ctx: ExtensionContext): SubagentHistory {
 		const manager: SubagentManager = new SubagentManager({
+			origin: sessionOrigin(ctx.cwd),
 			invocation, sandbox,
 			getFastMode: () => getFastMode(pi),
 			onAutoApproveStat: (stat) => pi.events.emit(AUTO_APPROVE_STAT_CHANNEL, { stat }),

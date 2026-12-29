@@ -1,5 +1,6 @@
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { delegationStart } from "../bakery/start.ts";
+import { bakeryGuard, sessionOrigin } from "./protection.ts";
 import { repoLabel } from "./repo.ts";
 import { descriptionKey, nonCode, workerId } from "./task.ts";
 import { acceptedAt, pending, respond } from "./threads.ts";
@@ -53,6 +54,8 @@ export interface OperationContext {
 	cwd: string;
 	sessionId?: string;
 	interactive?: boolean;
+	origin?: string;
+	scheduler?: boolean;
 	beforeWrite?: (snapshot: StoreSnapshot) => void;
 	now?: Date;
 	home?: string;
@@ -445,6 +448,8 @@ export async function runBacklogOperations(
 	const mutating = operations.some((operation) => operation.action !== "list" && operation.action !== "read");
 
 	const run = async (): Promise<string[]> => {
+		const guard = mutating && !context.scheduler ? bakeryGuard(context.origin ?? sessionOrigin(context.cwd), context.home) : undefined;
+		const pins: (() => void)[] = [];
 		const snapshot = await store.load();
 		if (mutating) context.beforeWrite?.(snapshot);
 		const worker = workerId();
@@ -464,10 +469,17 @@ export async function runBacklogOperations(
 		};
 		const save = (item: BacklogItem): string => {
 			const previous = snapshot.items.get(item.id)?.item;
+			if (guard) {
+				if (previous) guard(previous);
+				guard(item);
+				if (previous && (previous.assignedTo === "bakery") !== (item.assignedTo === "bakery")) {
+					for (const child of childrenOf(snapshot, item.id)) guard(child);
+				}
+			}
 			const delegated = !previous || previous.assignedTo !== item.assignedTo || previous.parent !== item.parent ||
 				previous.repos.length !== item.repos.length || previous.repos.some((repo, i) => repo !== item.repos[i]);
 			if (delegated && !item.bakery?.branch) {
-				if (item.assignedTo === "bakery" && item.parent) (item.bakery ??= {}).start = delegationStart(item, snapshot);
+				if (item.assignedTo === "bakery" && item.parent) (item.bakery ??= {}).start = delegationStart(item, snapshot, pin => pins.push(pin));
 				else if (item.bakery) delete item.bakery.start;
 			}
 			if (previous && (item.title !== previous.title || item.body !== previous.body)) {
@@ -531,6 +543,7 @@ export async function runBacklogOperations(
 				case "reply": {
 					assert(context.interactive && context.sessionId && !process.env[SUBAGENT_TOKEN_ENV], "Replies require an interactive Pi session");
 					const { item } = existing(operation.id as string);
+					guard?.(item);
 					respond(snapshot, item.id, operation.threadId as string, operation.version as number, `session:${context.sessionId}`, "answer", operation.text as string);
 					lines.push(`replied to ${item.id} thread ${operation.threadId} (revision ${save({ ...item, updated: now })})`);
 					break;
@@ -591,6 +604,7 @@ export async function runBacklogOperations(
 				case "delete": {
 					const id = operation.id as string;
 					const { item } = existing(id);
+					guard?.(item);
 					const children = childrenOf(snapshot, id).map((child) => child.id);
 					assert(!children.length, `backlog item ${id} has children (${children.join(", ")}); delete them or clear their parent first`);
 					const dependents = dependentsOf(snapshot, id).map((dependent) => dependent.id);
@@ -647,6 +661,8 @@ export async function runBacklogOperations(
 			lines.push(`Parent ${parent.id} [${parent.status}] ${parent.title}: all children are done or dropped.${advice}`);
 		}
 
+		// Pin Git objects only after every operation and implicit write is authorized.
+		for (const pin of pins) pin();
 		if (mutating) await store.commit(writes, deletes);
 		return lines;
 	};

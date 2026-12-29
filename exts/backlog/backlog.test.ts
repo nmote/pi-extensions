@@ -29,6 +29,7 @@ function addedId(line: string | undefined): string {
 
 async function main(): Promise<void> {
 	const root = mkdtempSync(join(tmpdir(), "backlog-test-"));
+	process.env.PI_CODING_AGENT_DIR = root;
 	try {
 		const home = join(root, "home");
 		const repo = join(home, "repos", "project");

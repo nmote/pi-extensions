@@ -11,6 +11,7 @@ import { ask } from "./threads.ts";
 const cwd = mkdtempSync(join(tmpdir(), "backlog-scope-"));
 const store = new BacklogStore(join(cwd, "store"));
 const env = { ...process.env };
+process.env.PI_CODING_AGENT_DIR = cwd;
 const ctx = { cwd, interactive: true, sessionId: "interactive" };
 const run = (...ops: BacklogOperation[]) => runBacklogOperations(store, ops, ctx);
 const item = async (id: string) => (await store.load()).items.get(id)!.item;

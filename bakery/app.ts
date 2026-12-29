@@ -246,7 +246,7 @@ export class Bakery implements App {
 			const changed = new Error("Assignment changed during startup");
 			if (mode === "task" && stored.item.status === "open") {
 				await runBacklogOperations(this.store, [{ action: "update", id, status: "in_progress" }], {
-					cwd: ws.physical, beforeWrite: snapshot => {
+					cwd: ws.physical, scheduler: true, beforeWrite: snapshot => {
 						if (snapshot.items.get(id)?.item.status !== "open" || !eligible(snapshot)) throw changed;
 					},
 				}).catch(error => { if (error !== changed) throw error; });

@@ -13,6 +13,7 @@ import {
 	SUBAGENT_FAST_COMMAND,
 	fastModeAck,
 	SUBAGENT_HANDSHAKE_COMMAND,
+	SUBAGENT_ORIGIN_ENV,
 	SUBAGENT_PROTOCOL_ENV,
 	SUBAGENT_PROTOCOL_VERSION,
 	protocolAck,
@@ -169,12 +170,13 @@ function assistantText(message: Record<string, any>): string {
 		.join("\n");
 }
 
-export function createChildEnvironment(runId: string, token: string, cwd: string): NodeJS.ProcessEnv {
+export function createChildEnvironment(runId: string, token: string, cwd: string, origin = ""): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(process.env)) {
 		if (!SESSION_ENV_VARS.has(key) && !key.startsWith("PI_SESSION_") && value !== undefined) env[key] = value;
 	}
 	env.PWD = cwd;
+	env[SUBAGENT_ORIGIN_ENV] = origin;
 	env[SUBAGENT_RUN_ID_ENV] = runId;
 	env[SUBAGENT_TOKEN_ENV] = token;
 	env[SUBAGENT_PROTOCOL_ENV] = String(SUBAGENT_PROTOCOL_VERSION);
@@ -286,6 +288,7 @@ class SubagentRun {
 		id: string,
 		private readonly task: ResolvedSubagentTask,
 		private readonly parentCwd: string,
+		private readonly origin: string | undefined,
 		private readonly invocation: PiInvocation,
 		private readonly routeUi: (run: SubagentRun, request: RpcExtensionUIRequest) => Promise<void>,
 		private readonly onStatusChange: () => void,
@@ -541,7 +544,7 @@ class SubagentRun {
 
 	private createRpc(): RpcProcess {
 		const rpc: RpcProcess = new RpcProcess(
-			this.invocation, this.task.cwd, createChildEnvironment(this.id, this.token, this.task.cwd),
+			this.invocation, this.task.cwd, createChildEnvironment(this.id, this.token, this.task.cwd, this.origin),
 			(event) => this.rpc === rpc ? this.handleEvent(event) : Promise.resolve(),
 			(error) => { if (this.rpc === rpc) this.handleExit(rpc, error); },
 			(event) => this.isGuidanceEvent(event),
@@ -983,6 +986,7 @@ class SubagentRun {
 type ManagedRun = SubagentRun | VibeRun;
 
 export interface SubagentManagerOptions {
+	origin?: string;
 	sandbox?: Supervisor;
 	invocation?: PiInvocation;
 	resolveVibeCommand?: () => VibeInvocation;
@@ -1063,7 +1067,7 @@ export class SubagentManager {
 			onLiveCountChange: () => this.publishLiveCount(),
 			onStateChange: () => this.publishState(),
 		}, state);
-		return new SubagentRun(id, task, parentCwd, this.invocation,
+		return new SubagentRun(id, task, parentCwd, this.options.origin, this.invocation,
 			(current, request) => this.enqueueUserUi(current, request),
 			() => this.publishLiveCount(), () => this.publishState(), this.getFastMode, state);
 	}

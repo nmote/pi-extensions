@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { expandHome } from "./repo.ts";
 
 export type GraphTheme = "light" | "dark";
 
@@ -12,18 +13,32 @@ export function backlogConfigPath(agentDir = getAgentDir()): string {
 	return join(agentDir, "extensions", "backlog.json");
 }
 
-export function loadBacklogConfig(path = backlogConfigPath()): { graphTheme: GraphTheme } {
-	if (!existsSync(path)) return { graphTheme: "light" };
+interface BacklogConfig {
+	graphTheme: GraphTheme;
+	protectedRoots: string[];
+}
+
+export function loadBacklogConfig(path = backlogConfigPath(), strict = false): BacklogConfig {
+	const defaults: BacklogConfig = { graphTheme: "light", protectedRoots: [] };
 	try {
-		const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-		const candidate = raw.graphTheme ?? raw.theme;
-		if (isGraphTheme(candidate)) return { graphTheme: candidate };
-		if (candidate !== undefined) {
-			console.error(`backlog: invalid graphTheme in ${path}, expected "light" or "dark"`);
+		try { lstatSync(path); }
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaults;
+			throw error;
 		}
-		return { graphTheme: "light" };
+		const raw = JSON.parse(readFileSync(path, "utf8"));
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("expected an object");
+		const { graphTheme = raw.theme === undefined ? "light" : raw.theme, protectedRoots = [] } = raw;
+		if (!isGraphTheme(graphTheme)) throw new Error('expected graphTheme "light" or "dark"');
+		if (!Array.isArray(protectedRoots) || !protectedRoots.every(root => typeof root === "string" &&
+			root === root.trim() && !root.includes("\0") && isAbsolute(expandHome(root)))) {
+			throw new Error("expected protectedRoots to be an array of absolute paths");
+		}
+		return { graphTheme, protectedRoots };
 	} catch (error) {
-		console.error(`backlog: could not read ${path}: ${error instanceof Error ? error.message : String(error)}`);
-		return { graphTheme: "light" };
+		const message = `backlog: invalid config ${path}: ${error instanceof Error ? error.message : String(error)}`;
+		if (strict) throw new Error(message);
+		console.error(message);
+		return defaults;
 	}
 }
