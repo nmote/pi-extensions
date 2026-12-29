@@ -22,6 +22,8 @@ export function briefing(item: BacklogItem, snapshot: StoreSnapshot): string {
 	if (item.bakery?.reviewed !== descriptionKey(item)) {
 		messages.unshift(`Current description of ${item.id}; reconcile any external edits:\n${item.title}\n${item.body}`.trimEnd());
 	}
+	const recovery = item.bakery?.recovery;
+	if (recovery && !recovery.seen) messages.unshift(recovery.reason);
 	return messages.join("\n");
 }
 
@@ -30,6 +32,7 @@ export function acknowledge(item: BacklogItem, snapshot: StoreSnapshot, text: st
 	const expected = briefing(item, snapshot);
 	if (!expected || !text.trimEnd().endsWith(expected.trimEnd())) return;
 	(item.bakery ??= {}).reviewed = descriptionKey(item);
+	if (item.bakery.recovery) item.bakery.recovery.seen = true;
 	takeUpdates(snapshot, item.id);
 }
 

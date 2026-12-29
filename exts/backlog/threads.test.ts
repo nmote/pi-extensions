@@ -94,6 +94,24 @@ try {
 	assert.match(takeUpdates(persisted, root).join(), /abc/);
 	assert.deepEqual(takeUpdates(persisted, root), []);
 	assert.throws(() => suspend(persisted, root, "none"), /no outstanding/);
+	const blocked = task(root);
+	blocked.dependsOn = [other];
+	assert(suspend(await reset(blocked, task(other)), root, "Answered; prerequisite still pending"));
+
+	const routing = await reset(task(root), task(parent, root), task(other, root));
+	assert(suspend(routing, root, "Await a child"));
+	const routed = ask(routing.items.get(parent)!.item, "Release?", "question");
+	assert.equal(wakeReason(routing, root), "question");
+	delete routing.items.get(root)!.item.bakery!.wait;
+	assert.equal(suspend(routing, root, "Await sibling"), false);
+	assert.match(takeUpdates(routing, root).join(), /Release\?/);
+	assert(suspend(routing, root, "Await sibling"));
+	const restart = await reset(...Array.from(routing.items.values(), entry => entry.item));
+	assert.equal(wakeReason(restart, root), undefined);
+	respond(restart, parent, routed.id, 1, root, "answer", "Yes");
+	ask(restart.items.get(parent)!.item, "When?", "question", routed.id);
+	assert.equal(wakeReason(restart, root), "question");
+	assert.match(takeUpdates(restart, root).join(), /When\?/);
 
 	const legacy = task(root);
 	legacy.bakery = { wait: { reason: "Decision", until: "question_answered" } };

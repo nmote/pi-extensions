@@ -9,7 +9,7 @@ const session = Type.String({ pattern: "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" });
 const ref = Type.String({ pattern: "^[^-\\s][^\\s\\x00-\\x1f]*$" });
 const count = Type.Integer({ minimum: 0 });
 const legacyUntil = Type.Enum(["question_answered", "child_completed"]);
-const wakeKind = Type.Enum(["answer", "handoff", "exhausted"]);
+const wakeKind = Type.Enum(["answer", "handoff", "question", "exhausted"]);
 const threadKind = Type.Enum(["question", "guidance_change"]);
 const threadSchema = Type.Object({
 	id: text, kind: threadKind,
@@ -35,6 +35,8 @@ const bakerySchema = Type.Object({
 	wait: Type.Optional(Type.Object({
 		reason: text, until: Type.Optional(legacyUntil), ready: Type.Optional(Type.Union([wakeKind, Type.Boolean()])),
 	}, strict)),
+	recovery: Type.Optional(Type.Object({ reason: text, seen: Type.Boolean() }, strict)),
+	seenQuestions: Type.Optional(Type.Array(Type.Object({ origin: text, thread: text, version: count }, strict))),
 	seenAnswers: Type.Optional(Type.Array(Type.Object({ thread: text, version: count }, strict))),
 	seenChildren: Type.Optional(Type.Array(Type.Object({
 		id: text, status: Type.Enum(["done", "dropped"]), deliveries: count,
@@ -178,7 +180,18 @@ export function unseenCheckpoints(parent: BacklogItem, child: BacklogItem) {
 	return child.bakery?.checkpoints?.slice(seen).filter(checkpoint => checkpoint.recipient === parent.id) ?? [];
 }
 
+export function unseenQuestion(item: BacklogItem, q: Pending) {
+	return !item.bakery?.seenQuestions?.some(seen => seen.origin === q.origin && seen.thread === q.thread.id && seen.version === q.thread.messages.length);
+}
+
+export function questionText(q: Pending) {
+	return `Question routed to you: ${JSON.stringify(q)}`;
+}
+
 function observations(snapshot: StoreSnapshot, item: BacklogItem) {
+	const incoming = pending(snapshot).filter(q => q.recipient === item.id);
+	const questions = incoming.filter(q => unseenQuestion(item, q)).map(questionText);
+	const seenQuestions = incoming.map(({ origin, thread }) => ({ origin, thread: thread.id, version: thread.messages.length }));
 	const answers: string[] = [];
 	const children: string[] = [];
 	const seenAnswers: BakeryData["seenAnswers"] = [];
@@ -218,15 +231,16 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 		const result = status === "done" && child.bakery?.deliveries?.at(-1);
 		children.push(`Child ${id} ${status}: ${child.title}${result ? `\n${JSON.stringify(result)}` : ""}`);
 	}
-	return { answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
+	return { questions, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
 }
 
 export function suspend(snapshot: StoreSnapshot, id: string, reason: string): boolean {
 	if (!Value.Check(text, reason)) throw new Error("expected a nonblank reason");
 	const item = itemFor(snapshot, id);
 	const changes = observations(snapshot, item);
-	if (changes.answers.length || changes.children.length) return false;
-	if (!changes.outstanding && !changes.unfinished) throw new Error("no outstanding questions or unfinished children");
+	if (changes.questions.length || changes.answers.length || changes.children.length) return false;
+	const blocked = item.dependsOn?.some(key => snapshot.items.get(key)?.item.status !== "done");
+	if (!changes.outstanding && !changes.unfinished && !blocked) throw new Error("no outstanding questions, unfinished children or prerequisites");
 	const data = item.bakery ??= {};
 	// A reopened child may complete again with the same terminal status.
 	data.seenChildren = changes.seenChildren;
@@ -235,6 +249,7 @@ export function suspend(snapshot: StoreSnapshot, id: string, reason: string): bo
 }
 
 function ready(wait: NonNullable<BakeryData["wait"]>, changes: ReturnType<typeof observations>): WakeKind | undefined {
+	if (changes.questions.length) return "question";
 	// A child handoff takes priority even if an answer arrived first.
 	if (changes.children.length) return "handoff";
 	if (wait.ready === true) return wait.until === "child_completed" ? "handoff" : "answer";
@@ -249,8 +264,8 @@ export function wakeReason(snapshot: StoreSnapshot, id: string): WakeKind | unde
 }
 
 export function preview(snapshot: StoreSnapshot, id: string): string[] {
-	const { answers, children } = observations(snapshot, itemFor(snapshot, id));
-	return [...answers, ...children];
+	const { questions, answers, children } = observations(snapshot, itemFor(snapshot, id));
+	return [...questions, ...answers, ...children];
 }
 
 export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {
@@ -259,8 +274,9 @@ export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {
 	const changes = observations(snapshot, item);
 	// Reading updates must not consume a wake while a worker is shutting down.
 	if (data.wait) data.wait.ready = ready(data.wait, changes);
+	data.seenQuestions = changes.seenQuestions;
 	data.seenAnswers = changes.seenAnswers;
 	data.seenChildren = changes.seenChildren;
 	if (changes.seenCheckpoints.size) data.seenCheckpoints = Array.from(changes.seenCheckpoints, ([id, count]) => ({ id, count }));
-	return [...changes.answers, ...changes.children];
+	return [...changes.questions, ...changes.answers, ...changes.children];
 }
