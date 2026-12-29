@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { appendUsage, usageOwner, type UsageOwner } from "../shared/background-usage.ts";
 import {
 	truncateHead,
 	type AgentBeforeSettleEvent,
@@ -40,6 +41,7 @@ export const SUBAGENT_NOTIFICATION_TYPE = "subagents-outcome";
 export const VIBE_RECOVERY_WARNING = "Check for side effects: loading a Vibe session may resume unfinished work.";
 
 interface Task extends BackgroundDispatch {
+	owner?: UsageOwner;
 	childId: string;
 	taskNumber: number;
 	ended?: boolean;
@@ -270,7 +272,7 @@ export class SubagentCoordinator {
 
 	onTaskStart(snapshot: SubagentSnapshot, toolCallId: string): void {
 		if (this.fenced) return;
-		this.tasks.set(snapshot.id, { ...this.newDispatch(toolCallId), childId: snapshot.id, taskNumber: snapshot.taskNumber });
+		this.tasks.set(snapshot.id, { ...this.newDispatch(toolCallId), owner: usageOwner(this.pi), childId: snapshot.id, taskNumber: snapshot.taskNumber });
 		this.changed();
 	}
 
@@ -281,7 +283,7 @@ export class SubagentCoordinator {
 		task.ended = true;
 		const { cost, ...tokens } = delta;
 		if (Object.values(tokens).some((value) => value > 0) || Object.values(cost).some((value) => typeof value === "number" && value > 0)) {
-			this.usage.set(task.taskId, { taskId: task.taskId, model: snapshot.model || "unknown", delta: structuredClone(delta) });
+			this.usage.set(task.taskId, { owner: task.owner, taskId: task.taskId, model: snapshot.model || "unknown", delta: structuredClone(delta) });
 			this.flushUsage();
 		}
 		if (!task.lost && task.dispatchEntryId && !isInterrupted(snapshot.status, snapshot.failureKind)
@@ -589,7 +591,7 @@ export class SubagentCoordinator {
 				continue;
 			}
 			try {
-				this.pi.appendUsage({ kind: usageKind, provider: "subagent", model: record.model, usage: record.delta, note });
+				appendUsage(this.pi, { kind: usageKind, provider: "subagent", model: record.model, usage: record.delta, note }, record.owner);
 				this.usage.delete(id);
 			} catch (error) {
 				this.report("record subagent usage", error);

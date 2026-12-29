@@ -42,7 +42,7 @@ try {
 	const notifications: Array<{ message: string; level: string }> = [];
 	const entries: unknown[] = [];
 	backlog({
-		events: { emit() {} },
+		events: { emit() {}, on() {} },
 		appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
 		on: (name: string, handler: any) => handlers.set(name, handler),
 		registerTool: (value: any) => { tool = value; },

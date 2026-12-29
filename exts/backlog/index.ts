@@ -1,4 +1,5 @@
 import { type Choice, complete, completeWord } from "../shared/completions.ts";
+import { trackCosts } from "./accounting.ts";
 import { associatedItem, ASSOCIATION_ENTRY, AUTONOMY_PROBE } from "./association.ts";
 import { backlogItems, itemChoices } from "./completions.ts";
 import { BACKLOG_STATUS_KEY } from "../shared/footer-status.ts";
@@ -143,7 +144,8 @@ export default function backlog(pi: ExtensionAPI): void {
 	if (!worker) actions.push("delete", "reply");
 
 	let selection = 0;
-	pi.on("session_shutdown", () => { selection++; });
+	const costs = trackCosts(pi, store.dir);
+	pi.on("session_shutdown", () => { selection++; costs.stop(); });
 
 	function associate(ctx: ExtensionContext, id: string | null) {
 		if (associatedItem(ctx.sessionManager) === (id ?? undefined)) return;
@@ -165,7 +167,10 @@ export default function backlog(pi: ExtensionAPI): void {
 		}
 	}
 
-	pi.on("session_start", (_event, ctx) => refreshStatus(ctx));
+	pi.on("session_start", (_event, ctx) => {
+		costs.start(ctx.sessionManager);
+		return refreshStatus(ctx);
+	});
 	pi.on("agent_end", (_event, ctx) => refreshStatus(ctx));
 
 	pi.registerTool(

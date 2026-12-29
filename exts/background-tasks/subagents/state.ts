@@ -1,5 +1,6 @@
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
+import { UsageOwner } from "../../shared/background-usage.ts";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type ResolvedSubagentTask, upgradeSubagentTask } from "./agents.ts";
 import type { SubagentSnapshot, UsageTotals } from "./manager.ts";
@@ -25,6 +26,7 @@ export interface PendingSubagentOutcome {
 }
 
 export interface PendingSubagentUsage {
+	owner?: UsageOwner;
 	taskId: string;
 	model: string;
 	delta: UsageTotals;
@@ -99,6 +101,7 @@ export function readOutcomeDetails(details: unknown): SubagentNotificationDetail
 }
 
 const pendingUsageSchema = Type.Object({
+	owner: Type.Optional(UsageOwner),
 	version: Type.Literal(1),
 	taskId: Type.String({ minLength: 1 }),
 	model: Type.String({ minLength: 1 }),
@@ -184,6 +187,6 @@ export function pendingSubagentUsage(record: PendingSubagentUsage) {
 
 export function restoreSubagentUsage(data: unknown): PendingSubagentUsage {
 	if (!Value.Check(pendingUsageSchema, data)) throw new Error("Invalid or unsupported saved subagent usage");
-	const { taskId, model, delta } = structuredClone(data);
-	return { taskId, model, delta };
+	const { taskId, model, delta, owner } = structuredClone(data);
+	return { taskId, model, delta, ...(owner && { owner }) };
 }

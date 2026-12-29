@@ -1,11 +1,13 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { UsageOwner } from "../shared/background-usage.ts";
 
 export const SESSION_TOPIC_USAGE_ENTRY = "session-topic-pending-usage";
 export const SESSION_TOPIC_USAGE_KIND = "session-topic";
 
 export interface PendingSessionTopicUsage {
+	owner?: UsageOwner;
 	id: string;
 	provider: string;
 	model: string;
@@ -32,6 +34,7 @@ const usage = Type.Object({
 	}),
 });
 const journalEntry = Type.Object({
+	owner: Type.Optional(UsageOwner),
 	version: Type.Literal(1),
 	id: Type.String({ minLength: 1 }),
 	provider: Type.String({ minLength: 1 }),
@@ -45,8 +48,8 @@ export function pendingSessionTopicUsage(record: PendingSessionTopicUsage) {
 
 export function restoreSessionTopicUsage(data: unknown): PendingSessionTopicUsage {
 	if (!Value.Check(journalEntry, data)) throw new Error("Invalid or unsupported saved session-topic usage");
-	const { id, provider, model, usage: restored } = structuredClone(data);
-	return { id, provider, model, usage: restored };
+	const { id, provider, model, usage: restored, owner } = structuredClone(data);
+	return { id, provider, model, usage: restored, ...(owner && { owner }) };
 }
 
 export function sessionTopicUsageNote(id: string): string {

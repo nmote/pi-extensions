@@ -1,6 +1,26 @@
 import type { ExtensionAPI, ExtensionContext, UsageRecord } from "@earendil-works/pi-coding-agent";
+import { Type, type Static } from "typebox";
+
+export const UsageOwner = Type.Object({ id: Type.String(), sessionId: Type.String() });
+export type UsageOwner = Static<typeof UsageOwner>;
 
 export type UsageReporter = (record: UsageRecord) => void;
+
+export const USAGE_START = "background-usage:start";
+export const USAGE_RECORDED = "background-usage:recorded";
+
+/** Snapshot the association without requiring the backlog extension. */
+export function usageOwner(pi: ExtensionAPI): UsageOwner | undefined {
+	let owner: UsageOwner | undefined;
+	pi.events?.emit(USAGE_START, (value: UsageOwner) => { owner = value; });
+	return owner;
+}
+
+export function appendUsage(pi: ExtensionAPI, record: UsageRecord, owner: UsageOwner | undefined) {
+	// Both calls are synchronous: the listener can identify the just-appended usage entry.
+	pi.appendUsage(record);
+	pi.events?.emit(USAGE_RECORDED, owner);
+}
 
 /** Isolates verdict handling from reporter failures; the production reporter surfaces append errors itself. */
 export function reportUsageSafely(reporter: UsageReporter | undefined, record: UsageRecord): void {
@@ -62,10 +82,11 @@ export function createBestEffortUsageReporter(
 	lifecycle: UsageLifecycle,
 ): UsageReporter {
 	const stamp = lifecycle.capture();
+	const owner = usageOwner(pi);
 	return (record) => {
 		if (!lifecycle.allows(stamp)) return;
 		try {
-			pi.appendUsage(record);
+			appendUsage(pi, record, owner);
 		} catch (error) {
 			try {
 				ctx.ui.notify(

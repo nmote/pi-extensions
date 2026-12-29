@@ -8,6 +8,10 @@ export const AUTONOMY_PROBE = "backlog:autonomy-probe";
 export function associatedItem(session: ExtensionContext["sessionManager"]): string | undefined {
 	const entry = session.getEntries().filter(e => e.type === "custom" && e.customType === ASSOCIATION_ENTRY).at(-1);
 	if (entry?.type !== "custom") return;
-	const data = entry.data as { id?: unknown; sessionId?: unknown } | undefined;
-	if (data?.sessionId === session.getSessionId() && isItemId(data.id)) return data.id;
+	return associationId(entry.data, session.getSessionId());
+}
+
+export function associationId(value: unknown, sessionId: string): string | undefined {
+	const data = value as { id?: unknown; sessionId?: unknown } | undefined;
+	if (data?.sessionId === sessionId && isItemId(data.id)) return data.id;
 }

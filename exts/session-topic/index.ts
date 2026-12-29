@@ -1,7 +1,7 @@
 import { complete } from "../shared/completions.ts";
 import { randomUUID } from "node:crypto";
 import type { Model } from "@earendil-works/pi-ai";
-import { UsageLifecycle } from "../shared/background-usage.ts";
+import { appendUsage, usageOwner, UsageLifecycle, type UsageOwner } from "../shared/background-usage.ts";
 import { SESSION_TOPIC_STATUS_KEY } from "../shared/footer-status.ts";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
@@ -440,13 +440,13 @@ export function registerSessionTopic(
 			}
 			if (!journaledOnly && !usageLifecycle.allows(usageLifecycle.capture())) continue;
 			try {
-				pi.appendUsage({
+				appendUsage(pi, {
 					kind: SESSION_TOPIC_USAGE_KIND,
 					provider: record.provider,
 					model: record.model,
 					usage: structuredClone(record.usage),
 					note,
-				});
+				}, record.owner);
 				pendingUsageWrites.delete(id);
 				scan.native.add(note);
 			} catch (error) {
@@ -486,6 +486,7 @@ export function registerSessionTopic(
 		result: TopicResult | PromptSummaryResult,
 		selectedModel: Model<any>,
 		stamp: number,
+		owner: UsageOwner | undefined,
 	): void {
 		if (!usageLifecycle.allows(stamp) || !result.usage || result.usageReported === false) return;
 		try {
@@ -495,7 +496,7 @@ export function registerSessionTopic(
 				model: result.model ?? selectedModel.id,
 				usage: result.usage,
 			}));
-			pendingUsageWrites.set(record.id, record);
+			pendingUsageWrites.set(record.id, { ...record, owner });
 			requestUsageFlush(ctx);
 		} catch (error) {
 			warnUsage(ctx, "prepare model usage", error);
@@ -564,13 +565,14 @@ export function registerSessionTopic(
 		request.ctx.ui.setStatus(SESSION_TOPIC_STATUS_KEY, request.ctx.ui.theme.fg("dim", "[summarizing…]"));
 		try {
 			const stamp = usageLifecycle.capture();
+			const owner = usageOwner(pi);
 			const result = await dependencies.generateTopic(
 				model,
 				request.ctx,
 				{ ...input, backlogItems: references },
 				request.signal,
 			);
-			recordUsage(request.ctx, result, model, stamp);
+			recordUsage(request.ctx, result, model, stamp, owner);
 			return result;
 		} catch (error) {
 			if (!request.signal.aborted) {
@@ -597,13 +599,14 @@ export function registerSessionTopic(
 			const references = await backlogItems([prompt]);
 			if (signal.aborted) return undefined;
 			const stamp = usageLifecycle.capture();
+			const owner = usageOwner(pi);
 			const result = await dependencies.generatePromptSummary(
 				model,
 				ctx,
 				{ latestPrompt: prompt, backlogItems: references },
 				signal,
 			);
-			recordUsage(ctx, result, model, stamp);
+			recordUsage(ctx, result, model, stamp, owner);
 			if (result.failure && !signal.aborted) {
 				warn(ctx, metadataFailureMessage("request summary", result.failure), result.failure);
 			}
