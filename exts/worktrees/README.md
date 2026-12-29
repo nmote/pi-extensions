@@ -29,4 +29,6 @@ Space toggles, Enter reviews the selection, Esc cancels. Release detaches HEAD a
 
 Stop other processes before cleanup. Pi checks active sessions and same-user working directories, not open files, other users or commands running elsewhere. Checks cannot exclude concurrent changes. Use `git worktree lock .worktrees/pool/N` from the repository root to prevent release, reuse or removal.
 
-Cleanup requires a clean checkout with no worktree-specific refs and a local branch containing the current HEAD, even when detached. Commits reachable only through reflogs may be lost. The current checkout, Pi process directory, locked worktrees and checkouts containing other worktrees or active Pi storage are protected. Branches, sessions and backlog items are kept.
+Release, reuse and removal require a clean checkout with no worktree-specific refs. HEAD must be reachable from a local branch or a direct `refs/bakery/handoffs/<full commit ID>` ref pointing to that exact commit. Replacement objects, start pins, tags and remote branches do not count. Commits reachable only through reflogs may be lost. The current checkout, Pi process directory, locked worktrees and checkouts containing other worktrees or active Pi storage are protected. Branches, sessions and backlog items are kept.
+
+Existing released slots are checked automatically. If HEAD lacks protection, inspect `git -C .worktrees/pool/N log -1` from the repository root. Preserve wanted work with `git -C .worktrees/pool/N branch rescue-N HEAD` before retrying. Do not reset the checkout or fabricate a handoff.

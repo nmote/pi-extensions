@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
@@ -92,12 +92,27 @@ try {
 	await next.release?.();
 
 	const child = await task("pppppp", false, "aaaaaa");
+	writeFileSync(join(repo, ".git/info/exclude"), "build\n", { flag: "a" });
+	writeFileSync(join(child.ws.cwd, "build"), "warm");
+	const stamp = () => statSync(join(child.ws.physical, "aaaaaa"), { bigint: true }).mtimeNs;
+	const before = stamp();
 	const tip = child.git("rev-parse", "HEAD");
 	pin(repo, "handoffs", tip);
 	assert.equal(await (await child.deliver("branch"))(), "released worktree and child branch");
 	assert.equal(root("branch", "--list", child.ws.branch), "");
-	assert.equal(root("rev-parse", `refs/bakery/handoffs/${tip}`), tip);
+	const parent = checkout(next.cwd);
+	parent("commit", "--allow-empty", "-m", "diverge");
+	parent("cherry-pick", tip);
+	assert.equal(root("rev-list", "-1", tip, "--not", "--branches"), tip);
+	const pending = await task("vvvvvv", false, "aaaaaa");
+	assert.equal(pending.ws.physical, child.ws.physical);
+	pin(repo, "handoffs", pending.git("rev-parse", "HEAD"));
+	assert.equal(await (await pending.deliver("branch"))(), "released worktree and child branch");
 	const research = await task("qqqqqq", true, "aaaaaa");
+	assert.equal(research.ws.physical, child.ws.physical);
+	assert.equal(readFileSync(join(research.ws.cwd, "build"), "utf8"), "warm");
+	assert.equal(stamp(), before);
+	assert.equal(root("show", `refs/bakery/handoffs/${tip}:pppppp`), "pppppp");
 	assert.equal(await (await research.deliver("findings"))(), "released worktree and child branch");
 	assert.equal(root("branch", "--list", research.ws.branch), "");
 	checkout(next.cwd)("commit", "--allow-empty", "-m", "parent advance");

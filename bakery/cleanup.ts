@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { BacklogItem, BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
-import { checkout, withRepoLock } from "../exts/bakery/local.ts";
+import { checkout, handoffCommit, handoffFormat, withRepoLock } from "../exts/bakery/local.ts";
 import { provisioningSignal, releaseLocked, removeLocked } from "../exts/worktrees/git.ts";
 import type { deliveryMode } from "./model.ts";
 import type { workspace } from "./workspace.ts";
@@ -28,7 +28,7 @@ function deleteBranch(ws: Workspace, commit: string, mode: ReturnType<typeof del
 		verify = `verify ${target} ${tip}\n`;
 	} else if (mode === "branch") {
 		const pin = `refs/bakery/handoffs/${commit}`;
-		if (git("for-each-ref", "--format=%(refname) %(objectname)%(symref)", pin) !== `${pin} ${commit}`) {
+		if (handoffCommit(git("--no-replace-objects", "for-each-ref", handoffFormat, pin)) !== commit) {
 			throw new Error("missing or invalid handoff ref");
 		}
 		verify = `verify ${pin} ${commit}\n`;

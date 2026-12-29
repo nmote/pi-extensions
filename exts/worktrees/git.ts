@@ -6,7 +6,7 @@ import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rmdi
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { checkAdditions, withRepoLock } from "../bakery/local.ts";
+import { checkAdditions, handoffCommit, handoffFormat, withRepoLock } from "../bakery/local.ts";
 import { inUse } from "./use.ts";
 import { releaseEligibility } from "./eligibility.ts";
 import { realPathOf } from "../auto-approve/realpath.ts";
@@ -302,12 +302,15 @@ export async function safety(repo: Repository, tree: Worktree, protectedPaths: s
 			return { blocked: "contains an ignored repository" };
 		}
 		const base = await baseBranch(repo.root).catch(() => undefined);
-		const merged = base && !await git(path, "rev-list", "-1", `${base}..HEAD`);
+		const merged = base && !await git(path, "--no-replace-objects", "rev-list", "-1", `${base}..HEAD`);
 		if (await git(path, "for-each-ref", "--format=%(refname)", "refs/worktree/", "refs/rewritten/", "refs/bisect/")) {
 			return { blocked: "worktree-specific refs" };
 		}
 		const orphan = await git(path, "--no-replace-objects", "rev-list", "-1", "HEAD", "--not", "--branches");
-		if (orphan) return { blocked: `no local branch contains commit ${orphan.slice(0, 8)}` };
+		if (orphan) {
+			const pins = await git(path, "--no-replace-objects", "for-each-ref", "--contains=HEAD", handoffFormat, "refs/bakery/handoffs/");
+			if (!pins.split("\n").some(handoffCommit)) return { blocked: `no local branch or verified handoff contains commit ${orphan.slice(0, 8)}` };
+		}
 		return { status: merged ? "merged" : tree.branch ? "branch preserved" : "detached, HEAD preserved" };
 	} catch { return { blocked: "cannot verify safety" }; }
 }

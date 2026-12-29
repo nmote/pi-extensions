@@ -38,6 +38,13 @@ export function checkout(cwd: string) {
 	}).replace(/\n$/, "");
 }
 
+export const handoffFormat = "--format=%(objecttype) %(objectname) %(symref) %(refname)";
+
+export function handoffCommit(record: string) {
+	const [type, oid, symref, ref] = record.split(" ");
+	if (type === "commit" && symref === "" && ref === `refs/bakery/handoffs/${oid}`) return oid;
+}
+
 export function pin(cwd: string, kind: "handoffs" | "starts", commit: string) {
 	const git = checkout(cwd);
 	const ref = `refs/bakery/${kind}/${commit}`;

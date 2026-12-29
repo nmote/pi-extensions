@@ -81,10 +81,14 @@ try {
 	await releaseLocked(root, await tree(cold.physical), []);
 	const exact = await provision(repo, "#abc444", claimed.head);
 	assert.equal(exact.physical, warm.physical);
-	await releaseLocked(root, await tree(exact.physical), []);
+	git("-C", exact.cwd, "commit", "--allow-empty", "-m", "detached ancestor");
+	const ancestor = await tree(exact.physical);
+	const tip = git("-C", exact.cwd, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "delivery");
+	git("-C", root, "update-ref", `refs/bakery/handoffs/${tip}`, tip);
+	await releaseLocked(root, ancestor, []);
 	const untracked = join(warm.physical, "notes");
 	writeFileSync(untracked, "keep");
-	assert.equal((await provision(repo, "#abc444", claimed.head)).physical, cold.physical);
+	assert.equal((await provision(repo, "#abc444", ancestor.head)).physical, cold.physical);
 	assert.equal(readFileSync(untracked, "utf8"), "keep");
 	unlinkSync(untracked);
 	await removeLocked(root, await tree(warm.physical), []);
