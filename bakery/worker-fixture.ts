@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const arg = (name: string) => process.argv[process.argv.indexOf(name) + 1];
-const sessionId = arg("--session-id");
+const sessionFile = arg("--session");
+const { id: sessionId } = JSON.parse(readFileSync(sessionFile, "utf8"));
 const output = (event: object) => console.log(JSON.stringify(event));
 const ui = (fields: object) => output({ type: "extension_ui_request", ...fields });
 const notify = (type: string) => ui({ method: "notify", message: `bakery:${JSON.stringify({ type })}` });
@@ -16,7 +17,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 	if (type === "get_state") {
 		if (active && sessionId === "unresponsive") continue;
 		if (!active && sessionId !== "missing") notify("ready");
-		reply({ sessionId, model: { id: "test" }, sessionFile: join(arg("--session-dir"), "test.jsonl") });
+		reply({ sessionId, model: { id: "test" }, sessionFile: sessionId === "wrong-file" ? join(arg("--session-dir"), "other.jsonl") : sessionFile });
 	} else if (type === "prompt" && message.startsWith("/")) {
 		ui({ method: "setStatus", statusKey: "autonomous", statusText: message === "/autonomous" ? "armed" : undefined });
 		if (message === "/bakery-pause") output({ type: "agent_settled" });

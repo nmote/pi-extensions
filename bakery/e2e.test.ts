@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readCosts } from "../exts/backlog/costs.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { descriptionKey, mutateTask } from "../exts/backlog/task.ts";
@@ -124,6 +125,8 @@ try {
 	assert.equal(waiting.wait?.until, "question_answered");
 	assert.equal(waiting.sessions?.length, 1);
 	assert.equal(byId("aaaaaa").session, waiting.sessions[0]);
+	const claims = join(first, ".worktrees/backlog");
+	const slot = realpathSync(join(claims, "aaaaaa"));
 	assert.match(prompt(byId("dddddd")), /Bakery assignment dddddd.*Children: bbbbbb.*FIXTURE_PARENT/s);
 	const decision = await mutateTask(store, "bbbbbb", item => ask(item, "Confirm color?", "question"));
 	const [dispatch] = await run(1);
@@ -188,7 +191,7 @@ try {
 		assert.equal(item.status, "done");
 		const result = item.bakery!.deliveries![0];
 		assert.equal(result.commit, git(item.repos[0], "rev-parse", "main"));
-		assert.match(result.cleanup!, /^removed worktree/);
+		assert.match(result.cleanup!, /^released worktree/);
 		assert.ok(!existsSync(join(item.repos[0], ".worktrees/backlog", id)));
 		assert.equal(git(item.repos[0], "branch", "--list", `bakery-${id}`), item.parent ? `bakery-${id}` : "");
 		assert.equal(result.branch, item.parent ? `bakery-${id}` : "main");
@@ -223,6 +226,14 @@ try {
 	});
 	const [firstTask] = await run(1);
 	assert.equal(firstTask.session, supervisor.session);
+	assert.equal(realpathSync(join(claims, "kkkkkk")), slot);
+	assert.notEqual(firstTask.session, waiting.sessions[0]);
+	for (const run of [resumed[0], firstTask]) {
+		const cwd = join(claims, run.id);
+		const file = SessionManager.findById(cwd, run.session!, join(home, "bakery/sessions"));
+		assert.ok(file);
+		assert.equal(SessionManager.open(file).getHeader()?.cwd, cwd);
+	}
 	assert.match(prompt(firstTask), /Bakery assignment kkkkkk.*Children: mmmmmm.*FIXTURE_WAIT/s);
 	add("pppppp", "FIXTURE_PAUSE");
 	await store.commit(items, []);

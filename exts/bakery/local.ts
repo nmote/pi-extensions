@@ -64,7 +64,7 @@ function cleanPrimary(root: string, target: string, commit: string, intent: Land
 }
 
 // Both rebase and read-tree can silently overwrite ignored files.
-function checkAdditions(cwd: string, before: string, after: string) {
+export function checkAdditions(cwd: string, before: string, after: string) {
 	const added = checkout(cwd)("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", before, after);
 	for (const path of added.split("\0")) {
 		if (!path) continue;

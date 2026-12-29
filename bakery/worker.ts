@@ -1,8 +1,10 @@
-import { dirname, resolve } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { lstatSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { BacklogStore } from "../exts/backlog/store.ts";
 import { RpcProcess } from "../exts/background-tasks/subagents/rpc.ts";
 import { assertTaskStopped, beginRun, finishRun, pauseRun, recordGroup } from "../exts/shared/bakery-groups.ts";
+import { writeSession } from "../exts/worktrees/sessions.ts";
 import type { deliveryMode } from "./model.ts";
 import { envelope, windDown } from "./prompt.ts";
 
@@ -13,6 +15,9 @@ export interface LaunchOptions {
 	id: string;
 	mode: "task" | "answer";
 	cwd: string;
+	physical: string;
+	managed: { token: string };
+	sessionFile?: string;
 	repo: string;
 	delivery: ReturnType<typeof deliveryMode>;
 	target: string;
@@ -31,7 +36,7 @@ export interface Worker {
 
 const extensions = [
 	"agent-config", "auto-approve", "autonomous", "backlog", "compaction-model", "fast-mode",
-	"model-list", "session-memory", "background-tasks", "web",
+	"model-list", "session-memory", "background-tasks", "web", "bakery",
 ];
 const entry = (name: string) => resolve(import.meta.dirname, "../exts", name, "index.ts");
 
@@ -47,13 +52,21 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 	const env: NodeJS.ProcessEnv = {
 		...process.env, BAKERY_ID: opts.id, BAKERY_MODE: opts.mode, BAKERY_SESSION: opts.session,
 		BAKERY_DELIVERY: opts.delivery, BAKERY_TARGET: opts.target,
-		BAKERY_ROOT: opts.repo, BAKERY_EXTENSIONS: JSON.stringify(trusted),
+		BAKERY_ROOT: opts.repo, BAKERY_EXTENSIONS: JSON.stringify(trusted), BAKERY_WORKTREE_TOKEN: opts.managed.token,
 		PI_CODING_AGENT_DIR: resolve(getAgentDir()), PI_BACKLOG_DIR: resolve(opts.store.dir), PWD: opts.cwd,
 	};
 	const invocation = fixture.cli ? { command: process.execPath, argsPrefix: [fixture.cli] } : { command: "pi", argsPrefix: [] };
 	const sessions = resolve(getAgentDir(), "bakery", "sessions");
-	const args = ["--mode", "rpc", "--session-dir", sessions, "--session-id", opts.session,
-		"--no-approve", "--no-mcp", "-ne", ...[...trusted, entry("bakery")].flatMap(path => ["-e", path])];
+	function sessionPath() {
+		if (realpathSync(opts.cwd) !== opts.physical) throw new Error(`Workspace changed: ${opts.cwd}`);
+		if (opts.sessionFile) {
+			if (!lstatSync(opts.sessionFile).isFile() || SessionManager.findById(opts.cwd, opts.session, sessions) !== opts.sessionFile) {
+				throw new Error(`Unexpected Pi session: ${opts.sessionFile}`);
+			}
+			return opts.sessionFile;
+		}
+		return writeSession(SessionManager.create(opts.cwd, sessions, { id: opts.session }));
+	}
 	const timeout = fixture.timeoutMs ?? 30_000;
 	let ready = false;
 	let armed = false;
@@ -149,7 +162,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		}
 	}
 
-	const rpc = new RpcProcess(invocation, opts.cwd, env, event, error => fail(error ?? "Pi exited unexpectedly"));
+	const rpc = new RpcProcess(invocation, opts.physical, env, event, error => fail(error ?? "Pi exited unexpectedly"));
 	const send = (type: string, message?: string) => rpc.send({ type, message }, timeout);
 	async function check() {
 		await send("get_state");
@@ -163,6 +176,9 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 	async function start() {
 		await assertTaskStopped(opts.store, opts.id);
 		if (closed) return;
+		const file = env.BAKERY_SESSION_FILE = sessionPath();
+		const args = ["--mode", "rpc", "--session-dir", sessions, "--session", file,
+			"--no-approve", "--no-mcp", "-ne", ...trusted.flatMap(path => ["-e", path])];
 		const dir = beginRun(opts.store, opts.id);
 		runDir = env.BAKERY_RUN_DIR = dir;
 		const state = await rpc.connect(args, {
@@ -175,7 +191,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		await rpc.flushEvents();
 		if (closed) return;
 		if (!ready) throw new Error("Bakery companion did not confirm worker readiness");
-		if (state?.sessionId !== opts.session || !state.sessionFile || dirname(state.sessionFile) !== sessions) {
+		if (state?.sessionId !== opts.session || state.sessionFile !== file) {
 			throw new Error(`Unexpected Pi session: ${state?.sessionFile}`);
 		}
 		if (!state.model) throw new Error("Pi has no model configured");

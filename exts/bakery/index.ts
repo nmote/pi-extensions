@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { defaultBranch } from "../../bakery/policy.ts";
@@ -12,6 +13,8 @@ import { acknowledge, descriptionKey, mutateTask, workerId } from "../backlog/ta
 import { ask, pending, preview, respond, suspend, takeUpdates } from "../backlog/threads.ts";
 import { runPaused } from "../shared/bakery-groups.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
+import { repository } from "../worktrees/git.ts";
+import { guardSessions } from "../worktrees/guard.ts";
 import { deliverySchema, deliver } from "./delivery.ts";
 import { withRepoLock } from "./local.ts";
 
@@ -28,11 +31,15 @@ const action = { executionMode: "sequential", exposure: "model-only" } as const;
 
 export default function bakery(pi: ExtensionAPI) {
 	const id = workerId();
-	if (!id || process.env[SUBAGENT_TOKEN_ENV]) return;
+	if (!id) return;
+	guardSessions(pi);
+	if (process.env[SUBAGENT_TOKEN_ENV]) return;
 	const store = new BacklogStore(backlogDir());
 	const mode = process.env.BAKERY_MODE;
 	const sessionId = process.env.BAKERY_SESSION;
 	const root = process.env.BAKERY_ROOT;
+	const token = process.env.BAKERY_WORKTREE_TOKEN;
+	const physical = process.cwd();
 	let ready = false;
 	let stopped = false;
 	let outstanding: (() => boolean) | undefined;
@@ -59,9 +66,21 @@ export default function bakery(pi: ExtensionAPI) {
 		}
 	};
 
+	async function checkWorkspace() {
+		const info = await repository(physical);
+		const tree = info.trees.find(tree => tree.path === physical);
+		if (info.root !== root || !token || tree?.managed?.token !== token || tree.managed.name !== `#${id}`) {
+			throw new Error("Bakery workspace changed");
+		}
+	}
+
 	pi.on("session_start", async (_, ctx) => {
 		try {
-			if (ctx.mode !== "rpc" || ctx.sessionManager.getSessionId() !== sessionId) throw new Error("Unexpected Bakery session");
+			const manager = ctx.sessionManager;
+			if (!root || ctx.mode !== "rpc" || manager.getSessionId() !== sessionId || !manager.getSessionFile() ||
+				manager.getSessionFile() !== process.env.BAKERY_SESSION_FILE || ctx.cwd !== join(root, ".worktrees/backlog", id) ||
+				manager.getHeader()?.cwd !== ctx.cwd || realpathSync(ctx.cwd) !== physical) throw new Error("Unexpected Bakery session");
+			await withRepoLock(root, checkWorkspace);
 			assertWorkerPolicy(pi);
 			check(await store.load(), undefined, true);
 			const tools = workerTools(false);
@@ -192,19 +211,26 @@ export default function bakery(pi: ExtensionAPI) {
 			: "Call alone to publish a validated, independently useful commit to your parent or land a local root. Continue working; only finish completes the task.",
 		parameters: deliverySchema,
 		async execute(_, input, signal, _update, ctx) {
+			const cwd = realpathSync(ctx.cwd);
 			const attempt = (target?: string, prepared?: string) => mutateTask(store, id, async (item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
 				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error("Reconcile the latest external description update before delivery");
 				const unseen = preview(snapshot, id);
 				if (unseen.length) return { updates: unseen };
-				return deliver(item, snapshot, ctx.cwd, input, name, target, prepared);
+				return deliver(item, snapshot, cwd, input, name, target, prepared);
 			});
-			const next = process.env.BAKERY_DELIVERY === "local" && root ? await withRepoLock(root, async () => {
+			if (!root) throw new Error("Missing Bakery repository");
+			const next = await withRepoLock(root, async () => {
+				if (ready) {
+					if (cwd !== physical) throw new Error("Bakery workspace changed");
+					await checkWorkspace();
+				}
+				if (process.env.BAKERY_DELIVERY !== "local") return attempt();
 				const first = await attempt(await defaultBranch(root, signal));
 				if (!first || !("prepare" in first)) return first;
 				return attempt(await defaultBranch(root, signal), first.prepare);
-			}, signal) : await attempt();
+			}, signal);
 			if (!next) return complete(ctx, "finished");
 			if ("checkpoint" in next) return result(`Checkpoint ${next.checkpoint} published. Continue working.`);
 			if ("updates" in next) return result(`Not delivered. Review:\n${next.updates.join("\n")}`);

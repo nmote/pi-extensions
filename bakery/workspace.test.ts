@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type BacklogOperation, runBacklogOperations } from "../exts/backlog/operations.ts";
@@ -17,10 +17,12 @@ const run = (op: BacklogOperation) => runBacklogOperations(store, [op], { cwd: r
 const add = async (options: Partial<BacklogOperation>) => (await run({ action: "add", title: "Task", ...options }))[0].split(" ")[1];
 const load = async (id: string) => (await store.load()).items.get(id)!.item;
 const start = async (id: string) => workspace(store, await load(id), new AbortController().signal);
+const active = (id: string) => readdirSync(checkout(join(repo, ".worktrees/backlog", id))("rev-parse", "--absolute-git-dir"))
+	.some(file => file.startsWith(`pi-active-${process.pid}-`));
 
 try {
 	delete process.env.BAKERY_ID;
-	Object.assign(process.env, { PI_BACKLOG_DIR: store.dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test",
+	Object.assign(process.env, { PI_CODING_AGENT_DIR: dir, PI_BACKLOG_DIR: store.dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test",
 		GIT_COMMITTER_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.org", GIT_COMMITTER_EMAIL: "test@example.org" });
 	mkdirSync(repo);
 	root("init", "-b", "main");
@@ -48,12 +50,19 @@ try {
 
 	git("commit", "--amend", "-m", "rewrite");
 	const rewritten = git("rev-parse", "HEAD");
-	assert.equal((await start(early)).base, root("rev-parse", "main"));
+	const fresh = await start(early);
+	assert.equal(fresh.base, root("rev-parse", "main"));
+	assert.ok(active(early));
+	await fresh.release!();
+	assert.ok(!active(early));
 	root("branch", `bakery-${legacy}`);
 	await assert.rejects(start(legacy), /unused/);
+	assert.ok(!active(legacy));
 	root("branch", "-d", `bakery-${legacy}`);
 	git("commit", "--allow-empty", "-m", "advance");
-	assert.equal((await start(legacy)).base, rewritten);
+	const retried = await start(legacy);
+	assert.equal(retried.base, rewritten);
+	await retried.release!();
 	await run({ action: "update", id: dependency, status: "done" });
 	const delegated = await start(child);
 	const task = checkout(delegated.cwd);
@@ -63,7 +72,12 @@ try {
 	task("commit", "--allow-empty", "-m", "child work");
 	const work = task("rev-parse", "HEAD");
 	git("branch", "-m", "moved");
-	assert.equal((await start(child)).base, tip);
+	await delegated.release!();
+	task("switch", "--detach");
+	const resumed = await start(child);
+	assert.equal(task("branch", "--show-current"), delegated.branch);
+	assert.equal(resumed.base, tip);
+	await resumed.release!();
 	assert.equal(task("rev-parse", "HEAD"), work);
 	await assert.rejects(add({ parent }), /refs\/heads\/bakery-/);
 
@@ -74,6 +88,7 @@ try {
 	await mutateTask(store, manual, item => { item.bakery!.start = "a".repeat(40); });
 	await assert.rejects(start(manual), /aaaaaaaa/);
 	assert.equal((await load(manual)).bakery?.branch, undefined);
+	await ws.release!();
 } finally {
 	rmSync(dir, { recursive: true, force: true });
 }

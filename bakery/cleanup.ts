@@ -1,34 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readlinkSync, statSync } from "node:fs";
-import { sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { BacklogItem, BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { checkout, withRepoLock } from "../exts/bakery/local.ts";
-import { provisioningSignal, remove } from "../exts/worktrees/git.ts";
+import { provisioningSignal, releaseLocked, removeLocked } from "../exts/worktrees/git.ts";
 import type { deliveryMode } from "./model.ts";
 import type { workspace } from "./workspace.ts";
 
 type Workspace = Awaited<ReturnType<typeof workspace>>;
-
-function inUse(path: string) {
-	const inside = (cwd: string) => cwd === path || cwd.startsWith(path + sep);
-	if (process.platform === "darwin") {
-		const output = execFileSync("lsof", ["-nP", "-a", "-u", String(process.getuid!()), "-d", "cwd", "-F0pn"],
-			{ encoding: "utf8", timeout: 10_000 });
-		if (!output.includes(`p${process.pid}\0`)) throw new Error("cannot verify active checkouts");
-		return output.split("\0").some(field => field.startsWith("n") && inside(field.slice(1)));
-	}
-	return readdirSync("/proc").some(pid => {
-		if (!/^\d+$/.test(pid)) return false;
-		try {
-			return statSync(`/proc/${pid}`).uid === process.getuid!() && inside(readlinkSync(`/proc/${pid}/cwd`));
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			return false;
-		}
-	});
-}
 
 function landed(ws: Workspace, commit: string) {
 	const git = checkout(ws.repo);
@@ -57,31 +36,33 @@ export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Wo
 		const data = item.bakery;
 		if (item.status !== "done" || data?.deliveries?.length !== (original.bakery?.deliveries?.length ?? 0) + 1) return;
 		const delivery = data.deliveries.at(-1)!;
-		if (delivery.cleanup) return;
-		const { commit, branch, repo } = delivery;
+		if (delivery.cleanup || data.pausedAt || data.wait || data.landing) return;
+		const pooled = ws.physical !== ws.cwd;
+		const { branch, repo } = delivery;
+		const findings = mode === "findings";
+		const commit = findings ? ws.base : delivery.commit;
 		if (!commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || repo !== original.repos[0] || item.repos.length !== 1 || item.repos[0] !== repo ||
 			data.branch !== ws.branch || data.sessions?.at(-1) !== ws.session || data.base !== ws.base ||
-			branch !== (mode === "local" ? ws.target : ws.branch)) {
-			delivery.cleanup = "skipped: no matching code delivery";
+			(findings ? !pooled || delivery.commit || branch : branch !== (mode === "local" ? ws.target : ws.branch))) {
+			delivery.cleanup = "skipped: no matching delivery";
 			return;
 		}
-		let removed = false;
+		const action = pooled ? releaseLocked : removeLocked;
+		const result = pooled ? "released worktree" : "removed worktree";
 		try {
 			if (mode === "local") landed(ws, commit);
-			if (inUse(ws.cwd)) throw new Error("worktree in use");
-			const tree = { path: ws.cwd, managed: ws.managed, branch: ws.branch, head: commit, locked: false };
-			await provisioningSignal.run(AbortSignal.timeout(30_000), () => remove(ws.repo, tree, [store.dir, getAgentDir()]));
-			removed = true;
-			delivery.cleanup = "removed worktree; kept branch";
+			const tree = { path: ws.physical, managed: ws.managed, branch: ws.branch, head: commit, locked: false };
+			await provisioningSignal.run(AbortSignal.timeout(30_000), () => action(ws.repo, tree, [store.dir, getAgentDir()]));
+			delivery.cleanup = `${result}; kept branch`;
 			if (mode === "local") {
 				deleteLandedBranch(ws, commit);
 				// Reopened items need a fresh workspace baseline.
 				delete data.branch;
 				delete data.base;
-				delivery.cleanup = "removed worktree and local branch";
+				delivery.cleanup = `${result} and local branch`;
 			}
 		} catch (error) {
-			delivery.cleanup = `${removed ? "removed worktree; kept branch" : "skipped"}: ${reason(error, ws.cwd)}`;
+			delivery.cleanup = `${delivery.cleanup ?? "skipped"}: ${reason(error, ws.physical)}`;
 		}
 	}));
 }

@@ -93,6 +93,7 @@ interface Job {
 export class Bakery implements App {
 	private readonly listeners = new Set<() => void>();
 	private readonly survivors = new Map<string, string>();
+	private readonly held = new Map<string, () => Promise<void>>();
 	private readonly state: View = {
 		globalPaused: false, survivors: this.survivors, costs: new Map(),
 		snapshot: { items: new Map(), errors: new Map() }, inbox: [], active: [], recent: [], errors: new Map(), blockers: new Map(), missingPolicies: new Set(), stopping: false,
@@ -169,6 +170,7 @@ export class Bakery implements App {
 					if (this.state.errors.has(id)) continue;
 					try {
 						await assertTaskStopped(this.store, id);
+						await this.releaseWorkspace(id);
 						this.survivors.delete(id);
 					} catch (error) { this.state.errors.set(id, String(error)); }
 				}
@@ -213,6 +215,11 @@ export class Bakery implements App {
 		await Promise.all(Array.from(this.jobs.values(), job => job.done));
 	}
 
+	private async releaseWorkspace(id: string) {
+		await this.held.get(id)?.();
+		this.held.delete(id);
+	}
+
 	private async dispatch(job: Job, original: StoreSnapshot) {
 		const { run, cancel: { signal } } = job;
 		const { id, mode } = run;
@@ -228,6 +235,7 @@ export class Bakery implements App {
 			if (mode === "task" && delivery === "pr") return;
 			await assertTaskStopped(this.store, id);
 			const ws = await workspace(this.store, stored.item, signal);
+			if (ws.release) this.held.set(id, ws.release);
 			let resume: string | undefined;
 			if (mode === "task" && ws.sessionFile && hasAssignment(id, SessionManager.open(ws.sessionFile).getBranch())) {
 				const prior = this.state.recent.find(run => run.session === ws.session);
@@ -238,7 +246,7 @@ export class Bakery implements App {
 			const changed = new Error("Assignment changed during startup");
 			if (mode === "task" && stored.item.status === "open") {
 				await runBacklogOperations(this.store, [{ action: "update", id, status: "in_progress" }], {
-					cwd: ws.cwd, beforeWrite: snapshot => {
+					cwd: ws.physical, beforeWrite: snapshot => {
 						if (snapshot.items.get(id)?.item.status !== "open" || !eligible(snapshot)) throw changed;
 					},
 				}).catch(error => { if (error !== changed) throw error; });
@@ -301,7 +309,8 @@ export class Bakery implements App {
 			run.outcome = await worker.done;
 			delete job.monitor;
 			if (run.outcome === "finished") {
-				if (mode === "task" && delivery !== "findings") {
+				await this.releaseWorkspace(id);
+				if (mode === "task" && (delivery !== "findings" || ws.physical !== ws.cwd)) {
 					await cleanup(this.store, stored.item, ws, delivery).catch(error => this.notice(`Cleanup: ${error}`));
 				}
 			} else if (signal.aborted || run.outcome === "interrupted") throw signal.reason ?? new Error("Interrupted; retry when ready");
@@ -317,6 +326,7 @@ export class Bakery implements App {
 			}
 			this.state.errors.set(id, run.outcome);
 		} finally {
+			if (!this.survivors.has(id)) await this.releaseWorkspace(id).catch(error => this.notice(error));
 			this.jobs.delete(id);
 			this.state.active.splice(this.state.active.indexOf(run), 1);
 			this.wake.abort();

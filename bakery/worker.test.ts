@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -16,7 +16,7 @@ function run(cwd: string, session: string, onStart?: (worker: Worker) => void) {
 	const answer = session === "dialog" || session === "pause-answer";
 	const worker: Worker = launch({
 		store: backlog(cwd), id: answer ? "bbbbbb" : "abcdef", mode: answer ? "answer" : "task", repo: cwd, cwd, session, prompt: "/pause",
-		delivery: "branch", target: "main",
+		delivery: "branch", target: "main", physical: cwd, managed: { token: "fixture" },
 		onEvent(event) {
 			if (event.type === "pause_compaction_failed") warnings.push(event.error);
 			if (session === "startup" && event.method === "notify") void worker.pause(true);
@@ -44,7 +44,7 @@ if (process.argv[2] === "bash-crash") {
 	await acquireScheduler(backlog(process.argv[3]));
 	await run(process.argv[3], "survivor", () => process.exit(0));
 } else {
-	const dir = await mkdtemp(join(tmpdir(), "bakery-worker-"));
+	const dir = await realpath(await mkdtemp(join(tmpdir(), "bakery-worker-")));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	const log = () => readFile(join(dir, "commands"), "utf8");
 	const store = backlog(dir);
@@ -58,6 +58,7 @@ if (process.argv[2] === "bash-crash") {
 		const release = await acquireScheduler(store);
 		await assert.rejects(acquireScheduler(backlog(dir)), /scheduler .*may still be running/);
 		await assert.rejects(run(dir, "missing"), /readiness/);
+		await assert.rejects(run(dir, "wrong-file"), /Unexpected Pi session/);
 		assert.equal(await run(dir, "startup"), "paused");
 		assert.doesNotMatch(await log(), /autonomous|Bakery #/);
 		assert.equal(await run(dir, "dialog"), "answered");
