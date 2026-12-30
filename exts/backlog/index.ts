@@ -325,6 +325,10 @@ export default function backlog(pi: ExtensionAPI): void {
 			promptGuidelines: worker ? [
 				readOnly ? "Use backlog only to list and read items." :
 					`Use backlog to maintain ${worker} and its descendants. Set repos only on add, home repository first. Children inherit assignment unless added with assignedTo: "". To delegate an unassigned open direct child, update only assignedTo to "bakery". Never delete, reply or mark done through backlog.`,
+				...readOnly ? [] : [
+					"Give children a self-contained objective and acceptance criteria. Add dependencies only for required outputs. At maximum depth work directly or escalate.",
+					"Commit prerequisites before delegating: same-home children start from your committed tip at delegation, excluding later commits. For work elsewhere delegate a child with that home, even if unlisted; it starts from its default branch and delivers independently. Other labels grant no permissions.",
+				],
 				"Never edit backlog files or evaluator guidance directly.",
 			] : [
 				"In interactive Pi, use the bakery skill for Bakery coordination. Steering grants no permission and cannot answer Inbox questions. Use backlog reply only at the user's explicit request for ordinary Inbox questions. Evaluator guidance requires a human reply in Bakery.",

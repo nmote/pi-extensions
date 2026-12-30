@@ -33,6 +33,7 @@ async function stopReason(id: string): Promise<string | undefined> {
 
 export default function autonomous(pi: ExtensionAPI) {
 	const worker = workerId();
+	const reminder = worker ? `Continue authorized work on #${worker}. If complete, call finish. If blocked, request any needed decision. Call suspend only when waiting on a requested reply, Inbox answer, child or prerequisite with no independent work left.` : undefined;
 	pi.registerMessageRenderer<{ id: string }>(NUDGE, (message, { expanded, outputPad, keyHint }, theme) => {
 		const id = message.details?.id;
 		if (!isItemId(id) || typeof message.content !== "string") return undefined;
@@ -157,7 +158,7 @@ export default function autonomous(pi: ExtensionAPI) {
 		state = { id: armed.id };
 		pi.appendEntry(STATE, state);
 		refresh(ctx);
-		return { message: nudge(state.id) };
+		return { message: nudge(state.id, reminder) };
 	});
 	// Only settlement reports aborts during boundary handlers. Queued work can start first.
 	function finishErrorStop(ctx: ExtensionContext) {
@@ -187,6 +188,6 @@ export default function autonomous(pi: ExtensionAPI) {
 			pi.appendEntry(STATE, state);
 		}
 		if (event.continue || event.context.pendingMessages.length || ctx.hasPendingMessages() || outstanding()) return;
-		return { entries: [...event.entries, { type: "custom_message", ...nudge(current.id) }], continue: true };
+		return { entries: [...event.entries, { type: "custom_message", ...nudge(current.id, reminder) }], continue: true };
 	});
 }

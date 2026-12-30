@@ -470,13 +470,16 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			description: `Delegate one task or a concurrent batch to supervised agents. Returns accepted IDs, task numbers and statuses without waiting for execution. ${BACKGROUND_GUIDANCE}${worker ? " Pi models only." : " Use vibe/<alias> for Mistral Vibe."} Successful children remain idle with their context. ${policy.text}`,
 			promptSnippet: "Delegate substantial, focused work to isolated supervised agents",
 			promptGuidelines: [
-				"Use subagent only when independent investigation has clear value over startup and context-transfer cost. Work directly on trivial, mechanical, narrowly scoped, or directly verifiable tasks.",
-				"Before using subagent for review, inspect the change, identify a concrete risk, and select only skills that match it. Treat delegation as one checkpoint per logical change.",
+				worker ? "Perform required Bakery reviews. Otherwise delegate only when independent investigation justifies the overhead." :
+					"Use subagent only when independent investigation has clear value over startup and context-transfer cost. Work directly on trivial, mechanical, narrowly scoped, or directly verifiable tasks.",
+				worker ? "For discretionary review, inspect the change first and identify a concrete risk." :
+					"Before using subagent for review, inspect the change, identify a concrete risk, and select only skills that match it. Treat delegation as one checkpoint per logical change.",
 				"When a skill applies, explicitly instruct the subagent to use it by name in the task.",
 				"Do not use subagent to repeat a review unless later work materially changes the behavior or risk reviewed. Scope each task to the concrete question and relevant files or functions.",
 				"Reuse an idle, failed, or cancelled subagent with a usable saved session via subagent_continue so it retains context; consider the interruption before retrying. Use subagent_cancel to end it when finished.",
 				SUBAGENT_GUIDANCE,
-				"When a subagent reports a blocking question, answer from context if possible; otherwise ask the user. Pass the answer and next step via subagent_continue.",
+				worker ? "Resolve subagent questions from context or escalate through Bakery. Relay answers via subagent_continue." :
+					"When a subagent reports a blocking question, answer from context if possible; otherwise ask the user. Pass the answer and next step via subagent_continue.",
 				worker ? "Keep subagents in the current working directory tree." : "Subagent runs outside the parent's working directory tree require direct user approval.",
 				"Keep delegated files reserved until the task finishes or is cancelled. Only parallelize writes in the same worktree if ownership is partitioned.",
 				...policy.guidelines,
