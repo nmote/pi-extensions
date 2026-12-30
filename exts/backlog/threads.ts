@@ -21,7 +21,11 @@ const threadSchema = Type.Object({
 		needsReply: Type.Optional(Type.Boolean()), id: Type.Optional(text),
 	}, strict), { minItems: 1 }),
 }, strict);
+export const pullRequestSchema = Type.Object({ repository: text, number: Type.Integer({ minimum: 1 }), url: text }, strict);
+export type PullRequest = Static<typeof pullRequestSchema>;
 const bakerySchema = Type.Object({
+	pullRequests: Type.Optional(Type.Array(pullRequestSchema)),
+	followUp: Type.Optional(Type.Boolean()),
 	pausedAt: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$" })),
 	sessions: Type.Optional(Type.Array(session)),
 	start: Type.Optional(Type.String({ pattern: "^(default|[a-f0-9]{40}|[a-f0-9]{64})$" })),
@@ -48,11 +52,13 @@ const bakerySchema = Type.Object({
 	seenCheckpoints: Type.Optional(Type.Array(Type.Object({ id: text, count }, strict))),
 	checkpoints: Type.Optional(Type.Array(Type.Object({
 		summary: text, validation: text, integration: text, repo: text, branch: ref, commit: ref, at: text,
-		recipient: Type.String({ pattern: "^(local|[0-9a-hjkmnp-tv-z]{6})$" }), accepted: Type.Optional(ref),
+		pullRequests: Type.Optional(Type.Array(pullRequestSchema)),
+		recipient: Type.String({ pattern: "^(local|pr|[0-9a-hjkmnp-tv-z]{6})$" }), accepted: Type.Optional(ref),
 	}, strict))),
 	deliveries: Type.Optional(Type.Array(Type.Object({
 		summary: text, validation: text, integration: Type.Optional(Type.String()), branch: Type.Optional(ref),
 		commit: Type.Optional(ref), repo: text, at: text, cleanup: Type.Optional(text),
+		pullRequests: Type.Optional(Type.Array(pullRequestSchema)),
 	}, strict))),
 }, strict);
 

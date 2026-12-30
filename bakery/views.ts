@@ -107,7 +107,7 @@ function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], runn
 	return lines;
 }
 
-const taskRank = { in_progress: 0, open: 1, done: 2, dropped: 3 };
+const taskRank = { in_progress: 0, open: 1, in_review: 2, done: 3, dropped: 4 };
 
 function compareTasks(a: BacklogItem, b: BacklogItem) {
 	return taskRank[a.status] - taskRank[b.status]

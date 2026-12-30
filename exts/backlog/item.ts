@@ -3,7 +3,7 @@ import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { parseBakery, type BakeryData } from "./threads.ts";
 
 export const MAX_DEPTH = 5;
-export const BACKLOG_STATUSES = ["open", "in_progress", "done", "dropped"] as const;
+export const BACKLOG_STATUSES = ["open", "in_progress", "in_review", "done", "dropped"] as const;
 export type BacklogStatus = (typeof BACKLOG_STATUSES)[number];
 
 export interface BacklogItem {

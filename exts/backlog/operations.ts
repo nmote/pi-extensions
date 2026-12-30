@@ -86,7 +86,7 @@ const FIELDS: Record<string, readonly string[]> = {
 	delete: ["id"],
 };
 
-const STATUS_ORDER: Record<BacklogStatus, number> = { in_progress: 0, open: 1, done: 2, dropped: 3 };
+const STATUS_ORDER: Record<BacklogStatus, number> = { in_progress: 0, open: 1, in_review: 2, done: 3, dropped: 4 };
 
 function assert(condition: unknown, message: string): asserts condition {
 	if (!condition) throw new Error(message);

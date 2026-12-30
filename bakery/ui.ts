@@ -27,6 +27,7 @@ const success = (s: string) => `\x1b[1;32m${s}\x1b[0m`;
 const taskBadges = {
 	open: "○ OPEN",
 	in_progress: warning("◐ WIP "),
+	in_review: accent("◉ REV "),
 	done: success("✓ DONE"),
 	dropped: muted("× DROP"),
 };
