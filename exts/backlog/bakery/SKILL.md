@@ -25,6 +25,14 @@ Send corrections or new context as one-way notes. Set `needsReply: true` when yo
 
 When a reply arrives, check it against all outstanding questions in that thread. One reply clears the wait for all of them. Follow up on anything unresolved, then relay the result or blocker to the user. Before reporting completion, verify the item's status and delivery evidence. A reply or checkpoint isn't final delivery.
 
+## Follow up on a PR
+
+Use `list` with `pr: "owner/repo#123"` or the GitHub PR URL. This includes completed owners. Read the owning item and its `checkpoints` and `deliveries`, not just the orchestration parent or original implementer.
+
+For requested CI or review work, `message` the owning root with the PR, relevant feedback and desired outcome. No reopen flag is needed. An `in_review` item stays dependency-satisfying during follow-up and rests again after `finish`. Bakery doesn't monitor GitHub. Steering grants no permissions.
+
+Publication isn't acceptance. Only on user request, verify on GitHub that all intended changes across the item's PRs reached the intended targets (including restacks and squash merges). Investigate missing changes, unexpected heads and closed-unmerged PRs. Once verified and follow-up is complete, record the evidence and `update` the owning item to `done`. Check each delivery root separately. Never infer permission to mark ready, merge or close.
+
 ## Handle decisions
 
 Steering messages can't grant permissions or resolve Inbox questions. The user must answer evaluator guidance requests in Bakery.
