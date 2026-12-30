@@ -242,8 +242,11 @@ try {
 	supervisor.bakery!.integrations = [{ child: parent, commit: milestone.commit, into: "combined" }];
 	assert.match(preview(), /Already integrated into combined/);
 	delete supervisor.bakery!.integrations;
-	assert.match(preview(), /checkpoint.*Commit: a{40}.*tested.*Cherry-pick.*delta/s);
 	const checkpoint = steering(supervisor, progress).find(e => e.text.includes(milestone.commit))!;
+	for (const text of [preview(), checkpoint.text]) {
+		assert.match(text, /checkpoint \(not final\).*Commit: a{40}.*Summary: result.*id: "bbbbbb", section: "checkpoints".*delta/s);
+		assert.doesNotMatch(text, /tested|Cherry-pick/);
+	}
 	acknowledge(supervisor, progress, checkpoint.receipt, "steer");
 	assert.equal(supervisor.bakery!.seenCheckpoints![0].count, 2, "skip a checkpoint addressed elsewhere");
 	assert.equal(pending(progress)[0].recipient, "human");
@@ -268,6 +271,15 @@ try {
 	assert.doesNotMatch(remainingUpdates.join(), /done:/);
 	assert.equal(wakeReason(finished, root), "question");
 	assert.deepEqual(takeUpdates(finished, root), []);
+
+	const investigation = task(parent, root);
+	investigation.title = "[non-code] Investigate";
+	investigation.status = "done";
+	investigation.bakery = { deliveries: [{ repo: "/tmp/example", at: timestamp(), summary: "Try B", validation: "A failed", integration: "Detailed findings" }] };
+	const findings = await reset(task(root), investigation);
+	const notice = takeUpdates(findings, root).join();
+	assert.match(notice, /Child bbbbbb done:.*Summary: Try B.*id: "bbbbbb", section: "deliveries".*do not integrate/s);
+	assert.doesNotMatch(notice, /A failed|Detailed findings|Commit:/);
 
 	const malformed = formatItem(first).replace(/^bakery: .*$/m, `bakery: ${JSON.stringify('{"sessions":["../elsewhere"]}')}`);
 	await assert.rejects(store.commit(new Map([[parent, malformed]]), []), /bakery/);

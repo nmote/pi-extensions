@@ -161,11 +161,11 @@ try {
 	await assert.rejects(execute({ ...checkpoints, threadId }), /not both/);
 	await assert.rejects(execute({ ...read, section: "body" }), /section/);
 	const history = await execute(checkpoints);
-	assert.match(history, /integrated .* def into abc.*recent milestone.*Output truncated.*section/s);
+	assert.match(history, /integrated .* def into abc.*recent milestone\nvalidation: tested\nintegration: landed.*Output truncated.*section/s);
 	assert.ok(Buffer.byteLength(history) <= 51_200);
 	assert.equal(await execute(checkpoints, read, checkpoints), `${history}\n\n${current}`);
 	const deliveries = await execute({ ...read, section: "deliveries" });
-	assert.match(deliveries, /final result.*cleanup: released.*Output truncated/s);
+	assert.match(deliveries, /final result\nvalidation: tested\nintegration: landed\ncleanup: released.*Output truncated/s);
 	assert.equal(deliveries.split("\n").length, 2_000);
 	rmSync(process.env.PI_BACKLOG_DIR, { recursive: true });
 	writeFileSync(process.env.PI_BACKLOG_DIR, "not a directory");

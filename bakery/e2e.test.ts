@@ -192,7 +192,10 @@ try {
 		assert.match(prompt(next[0]), new RegExp(`answered by human: ${answer}`));
 		assert.doesNotMatch(prompt(next[2]), /Wait for the next checkpoint/);
 		assert.equal(next[2].session, dispatch.session);
-		assert.match(prompt(next[2]), answer === "green" ? /Child bbbbbb checkpoint.*Commit: /s : /Child bbbbbb done.*Commit: /s);
+		const handoff = prompt(next[2]);
+		assert.match(handoff, answer === "green" ? /Child bbbbbb checkpoint.*Commit: .*section: "checkpoints"/s : /Child bbbbbb done.*Commit: .*section: "deliveries"/s);
+		assert.match(handoff, /Summary: Delivered color/);
+		assert.doesNotMatch(handoff, /test -s bakery\.txt|Merge the local commit/);
 		assert.ok(next.every(r => r.outcome === (answer === "finalize" ? "finished" : "suspended")), JSON.stringify(next));
 	}
 	await mutateTask(store, "aaaaaa", (item, snapshot) => {

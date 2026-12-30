@@ -234,7 +234,8 @@ export default function bakery(pi: ExtensionAPI) {
 		...action, name, label: name === "finish" ? "Finish" : "Checkpoint",
 		description: (name === "finish"
 			? "Call alone for final delivery with evidence, even if HEAD was checkpointed. Requires completed dependencies, terminal children and no pending replies in either direction."
-			: "Call alone for a validated, independently useful commit. Continue working on this branch afterward.") + deliveryInstructions(name),
+			: "Call alone for a validated, independently useful commit. Continue working on this branch afterward.") +
+			" Bakery includes the summary in automatic parent notifications; no separate message needed." + deliveryInstructions(name),
 		parameters: deliverySchema,
 		async execute(_, input, signal, _update, ctx) {
 			const cwd = realpathSync(ctx.cwd);

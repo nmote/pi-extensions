@@ -9,9 +9,9 @@ import { pending } from "../backlog/threads.ts";
 import { checkout, land, landedCheckpoint, pin } from "./local.ts";
 
 export const deliverySchema = Type.Object({
-	summary: Type.String({ description: "Delivered changes or investigation findings" }),
-	validation: Type.String({ description: "Validation performed and results, or concrete supporting evidence" }),
-	integration: Type.String({ description: "Integration notes or handoff" }),
+	summary: Type.String({ description: "Concise parent-facing outcome, key caveats and recommended next steps" }),
+	validation: Type.String({ description: "Detailed verification evidence, including checks and results" }),
+	integration: Type.String({ description: "Full findings, integration guidance and supporting detail" }),
 	integrated: Type.Optional(Type.Array(Type.String(), { description: "Full child commit IDs integrated by cherry-pick, rebase or manual resolution. Ancestors are detected automatically." })),
 }, { additionalProperties: false });
 

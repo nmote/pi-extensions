@@ -360,12 +360,12 @@ type Checkpoint = NonNullable<BakeryData["checkpoints"]>[number];
 type Delivery = NonNullable<BakeryData["deliveries"]>[number];
 
 function handoff(parent: BacklogItem, child: BacklogItem, result: Checkpoint | Delivery) {
-	const { repo, branch, commit, summary, validation, integration } = result;
+	const { repo, branch, commit, summary } = result;
+	const section = "recipient" in result ? "checkpoints" : "deliveries";
 	const lines = [`Repository: ${repo}`];
 	if (branch) lines.push(`Branch: ${branch}`);
 	if (commit) lines.push(`Commit: ${commit}`);
-	lines.push(`Summary: ${summary}`, `Validation: ${validation}`);
-	if (integration) lines.push(`Integration notes: ${integration}`);
+	lines.push(`Summary: ${summary}`, `Full report: backlog {action: "read", id: "${child.id}", section: "${section}"}`);
 	if ("cleanup" in result && result.cleanup) lines.push(`Cleanup: ${result.cleanup}`);
 	const prior = parent.bakery?.integrations?.filter(r => r.child === child.id) ?? [];
 	const accepted = ("recipient" in result && result.accepted) || prior.find(r => r.commit === commit)?.into;
