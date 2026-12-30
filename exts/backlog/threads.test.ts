@@ -191,9 +191,9 @@ try {
 	sendMessage(reviewing, parent, root, "Fixed", steer.id);
 	steer.closedBy = root;
 	steer.closed = "Root completed";
-	assert(!freshRecipients(reviewing).has(parent), "closure alone cannot start review follow-up");
+	assert(!freshRecipients(reviewing, true).has(parent), "closure alone cannot start review follow-up");
 	delete ownerInReview.bakery!.seenQuestions;
-	assert(freshRecipients(reviewing).has(parent), "closing before dispatch must preserve unread steering");
+	assert(freshRecipients(reviewing, true).has(parent), "closing before dispatch must preserve unread steering");
 
 	const blocked = task(root);
 	blocked.dependsOn = [other];
@@ -228,6 +228,7 @@ try {
 	] };
 	const migrated = await reset(task(parent), oldChild);
 	assert.deepEqual(pending(migrated).map(q => q.recipient), [parent, "human"]);
+	assert(!freshRecipients(migrated, true).has(parent), "legacy asks are not steering");
 	assert.equal(conversations(migrated, other)[0].id, "history");
 	assert.throws(() => sendMessage(migrated, parent, child, "Not my thread", "history"));
 	sendMessage(migrated, parent, child, "Yes", "worker");

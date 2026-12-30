@@ -343,15 +343,19 @@ export function unread(item: BacklogItem, thread: Thread) {
 	return !!latest && !item.bakery?.seenQuestions?.some(seen => seen.origin === latest.origin && seen.thread === latest.thread && seen.version === latest.version && seen.head === latest.head);
 }
 
-export function freshRecipients(snapshot: StoreSnapshot) {
+export function freshRecipients(snapshot: StoreSnapshot, steeringOnly = false) {
 	const fresh = new Set<string>();
 	for (const { item } of snapshot.items.values()) {
 		for (const thread of item.bakery?.threads ?? []) {
 			for (const recipient of thread.participants ?? []) {
 				const target = snapshot.items.get(recipient)?.item;
 				if (!target || !unread(target, thread)) continue;
-				// A peer can finish after sending steering. Only the closure itself is passive.
-				if (target.status === "in_review" && !target.bakery?.followUp && thread.closed && !unread(target, { ...thread, closedBy: undefined })) continue;
+				if (steeringOnly) {
+					// A peer can finish after sending steering. Only the closure itself is passive.
+					const open = thread.closedBy ? { ...thread, closedBy: undefined } : thread;
+					const latest = cursor(target, open);
+					if (!latest || thread.messages[latest.version - 1].action !== "message" || !unread(target, open)) continue;
+				}
 				fresh.add(recipient);
 			}
 		}
