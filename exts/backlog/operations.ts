@@ -464,11 +464,18 @@ function ownsPublication(item: BacklogItem) {
 	return item.status === "in_review" || !!item.bakery?.pullRequests?.length;
 }
 
+function provisionedPrRoot(snapshot: StoreSnapshot, item: BacklogItem) {
+	return !!item.bakery?.branch && !branchParent(snapshot, item) && policy(item.repos[0]) === "pr";
+}
+
 function protectDelivery(snapshot: StoreSnapshot, previous: BacklogItem, item: BacklogItem) {
 	const changedRole = previous.parent !== item.parent || previous.repos[0] !== item.repos[0] ||
 		(previous.assignedTo === "bakery") !== (item.assignedTo === "bakery") || nonCode(previous.title) !== nonCode(item.title);
 	if (!changedRole) return;
 	assert(!ownsPublication(previous), "Cannot change the delivery role of a PR owner");
+	if (nonCode(previous.title) !== nonCode(item.title)) {
+		assert(!provisionedPrRoot(snapshot, previous), "Cannot change the delivery role of a provisioned PR branch");
+	}
 	for (const { item: child } of snapshot.items.values()) {
 		if (child.parent === item.id && ownsPublication(child)) {
 			assert(item.assignedTo !== "bakery" || child.repos[0] !== item.repos[0], "Cannot turn a PR owner into a same-home handoff");
@@ -745,9 +752,8 @@ export async function runBacklogOperations(
 							"Outstanding PR follow-up");
 					}
 					const prior = stored.item;
-					if (item.status === "done" && prior.status !== "done" && !ownsPublication(prior) && prior.assignedTo === "bakery" &&
-						prior.bakery?.branch && !nonCode(prior.title) && !branchParent(snapshot, prior)) {
-						assert(policy(prior.repos[0]) !== "pr", "PR delivery requires Bakery finish before interactive completion");
+					if (item.status === "done" && prior.status !== "done" && !ownsPublication(prior) && prior.assignedTo === "bakery" && !nonCode(prior.title)) {
+						assert(!provisionedPrRoot(snapshot, prior), "PR delivery requires Bakery finish before interactive completion");
 					}
 					if (item.status === "done" && !isTerminal(stored.item)) {
 						assert(!pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id), "Outstanding questions or message replies");
