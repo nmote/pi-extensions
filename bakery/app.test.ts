@@ -108,7 +108,7 @@ try {
 	await dashboard.setPaused(child, true);
 	await mutateTask(store, id, (parent, snapshot) => {
 		delete parent.bakery!.wait;
-		acknowledge(parent, snapshot, briefing(parent, snapshot));
+		acknowledge(parent, snapshot, briefing(parent, snapshot).receipt);
 		assert(suspend(snapshot, id, "Need branch"));
 	});
 	await mutateTask(store, child, (_, snapshot) => sendMessage(snapshot, id, child, "arm64", thread));
@@ -121,7 +121,7 @@ try {
 	const briefingBefore = await mutateTask(store, id, briefing);
 	await recordCosts(store, worker, [{ entry: "usage", item: child, cost: 1 }]);
 	assert.deepEqual(await store.load(), paused, "accounting preserves revisions, waits and scheduler inputs");
-	assert.equal(await mutateTask(store, id, briefing), briefingBefore);
+	assert.deepEqual(await mutateTask(store, id, briefing), briefingBefore);
 	assert.equal(paused.items.get(id)!.item.bakery?.wait?.reason, "Need branch");
 	assert.equal(paused.items.get(child)!.item.bakery?.wait?.reason, "Need decision");
 	assert.deepEqual(schedule(paused, held).candidates.map(c => c.id), [id, other], "loss of assignment wakes the counterpart");
@@ -129,28 +129,28 @@ try {
 	assert.deepEqual(schedule(await store.load(), held).candidates.map(c => c.id), [id, child, other]);
 	assert.deepEqual(schedule(await store.load(), held, [id]).candidates.map(c => c.id), [child, other]);
 	const queued = await mutateTask(store, child, briefing);
-	assert.match(queued, /arm64/);
+	assert.match(queued.text, /arm64/);
 	await mutateTask(store, child, (item, snapshot) => acknowledge(item, snapshot, "stale prompt"));
-	assert.equal(await mutateTask(store, child, briefing), queued, "queued but interrupted answers replay on restart");
-	await mutateTask(store, child, (item, snapshot) => acknowledge(item, snapshot, queued));
-	assert.equal(await mutateTask(store, child, briefing), "");
+	assert.deepEqual(await mutateTask(store, child, briefing), queued, "queued but interrupted answers replay on restart");
+	await mutateTask(store, child, (item, snapshot) => acknowledge(item, snapshot, queued.receipt));
+	assert.equal((await mutateTask(store, child, briefing)).text, "");
 	await mutateTask(store, id, parent => { delete parent.dependsOn; delete parent.bakery!.wait; });
 	const edit = (title: string) => runBacklogOperations(store, [{ action: "update", id, title }], { cwd });
 	Object.assign(process.env, { BAKERY_ID: id, BAKERY_MODE: "task", BAKERY_SESSION: worker });
 	const pending = () => mutateTask(store, id, briefing);
 	const initial = await pending();
-	await mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, initial));
+	await mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, initial.receipt));
 	await edit("Progress");
-	assert.equal(await pending(), "");
+	assert.equal((await pending()).text, "");
 	delete process.env.BAKERY_ID;
 	await edit("Human input");
 	process.env.BAKERY_ID = id;
 	await edit("Progress");
 	const revised = await pending();
-	assert.match(revised, /external edits/);
-	await mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, revised));
+	assert.match(revised.text, /external edits/);
+	await mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, revised.receipt));
 	await mutateTask(store, id, parent => { parent.guidance = "Policy only"; });
-	assert.equal(await pending(), "");
+	assert.equal((await pending()).text, "");
 
 	const nested = await store.load();
 	const root = nested.items.get(id)!.item;
@@ -178,11 +178,11 @@ try {
 	assert.deepEqual(ready(), [id, child, other]);
 	delete root.bakery!.wait;
 	assert.deepEqual(ready(), [id, child, other], "unacknowledged checkpoint survives interrupted startup");
-	acknowledge(root, nested, briefing(root, nested));
+	acknowledge(root, nested, briefing(root, nested).receipt);
 	assert.deepEqual(ready(id), [child, other]);
 	assert.deepEqual(ready(), [child, other, id]);
 	delete middle.bakery!.wait;
-	acknowledge(middle, nested, briefing(middle, nested));
+	acknowledge(middle, nested, briefing(middle, nested).receipt);
 	assert.deepEqual(ready(), [other, child, id]);
 	sendMessage(nested, other, child, "Which interface?", undefined, true);
 	assert.deepEqual(schedule(nested, held).candidates, [
@@ -193,9 +193,9 @@ try {
 	// The supervisor and child owe each other replies on separate threads.
 	sendMessage(nested, child, id, "Which interface?", undefined, true);
 	sendMessage(nested, id, child, "Send a prototype", undefined, true);
-	acknowledge(middle, nested, briefing(middle, nested));
+	acknowledge(middle, nested, briefing(middle, nested).receipt);
 	assert(suspend(nested, other, "Need interface"));
-	acknowledge(root, nested, briefing(root, nested));
+	acknowledge(root, nested, briefing(root, nested).receipt);
 	const escape: BacklogItem = { ...leaf, id: "dddddd", parent: id, bakery: undefined };
 	nested.items.set(escape.id, { item: escape, revision: "" });
 	assert(suspend(nested, child, "Need leaf"));
@@ -222,7 +222,7 @@ try {
 	delete escape.bakery;
 	root.bakery!.recovery = { reason: recovery.recovery!, seen: false };
 	assert.deepEqual(schedule(nested, held).candidates[0], recovery, "interrupted recovery replays until delivered");
-	acknowledge(root, nested, briefing(root, nested));
+	acknowledge(root, nested, briefing(root, nested).receipt);
 	assert.match(schedule(nested, held).blockers.get(id)!, /Human intervention/);
 	delete root.bakery!.recovery;
 	nested.items.delete(outside.id);

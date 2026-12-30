@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createBashOperations } from "../exts/background-tasks/bash/sandbox.ts";
 import { BacklogStore } from "../exts/backlog/store.ts";
+import { envelope } from "./protocol.ts";
 import { injectBlocked } from "./fixtures/blocked.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 
@@ -14,8 +15,9 @@ const backlog = (cwd: string) => new BacklogStore(join(cwd, "backlog"));
 
 const warnings: string[] = [];
 function run(cwd: string, session: string, onStart?: (worker: Worker) => void, observe?: (event: Record<string, any>) => void) {
+	const id = session === "dialog" ? "bbbbbb" : "abcdef";
 	const worker: Worker = launch({
-		store: backlog(cwd), id: session === "dialog" ? "bbbbbb" : "abcdef", repo: cwd, cwd, session, prompt: "/pause",
+		store: backlog(cwd), id, repo: cwd, cwd, session, prompt: envelope(id, "assignment", "/pause"),
 		delivery: "branch", target: "main", physical: cwd, managed: { token: "fixture" },
 		onEvent(event) {
 			if (event.type === "pause_compaction_failed") warnings.push(event.error);
@@ -63,14 +65,14 @@ if (process.argv[2] === "bash-crash") {
 		assert.equal(await run(dir, "startup"), "paused");
 		assert.doesNotMatch(await log(), /autonomous|Bakery #/);
 		assert.equal(await run(dir, "dialog"), "finished");
-		assert.match(await log(), /\/autonomous\nBakery #bbbbbb:/);
+		assert.match(await log(), /\/autonomous\n\[Bakery #bbbbbb assignment\]/);
 		assert.equal(await run(dir, "block", worker => void worker.pause()), "paused");
-		assert.match(await log(), /\/autonomous\nBakery #abcdef:\n\/pause\n\/pause\nA dependency/);
+		assert.match(await log(), /\/autonomous\n\[Bakery #abcdef assignment\]\n\/pause\n\/pause\n\[Bakery #abcdef steer\]/);
 		assert.doesNotMatch(await log(), /compact/);
 		assert.equal(await run(dir, "pause-task", worker => void worker.pause(true)), "paused");
-		assert.match(await log(), /\/pause\nBakery pause requested.*Validate and commit.*pending checks and next steps/);
+		assert.match(await log(), /\/pause\n\[Bakery #abcdef pause\]/);
 		assert.equal(await run(dir, "pause-idle", worker => void worker.pause(true)), "paused");
-		assert.match(await log(), /\/pause\nget_session_stats\nBakery pause requested/);
+		assert.match(await log(), /\/pause\nget_session_stats\n\[Bakery #abcdef pause\]/);
 		assert.deepEqual(warnings, ["Error: No compaction model"]);
 		assert.doesNotMatch(await log(), /autonomous[\s\S]*abort/);
 		assert.equal(await run(dir, "cancel", worker => void worker.interrupt()), "interrupted");

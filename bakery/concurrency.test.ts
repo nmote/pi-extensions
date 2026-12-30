@@ -8,6 +8,7 @@ import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem } from "../exts/backlog/store.ts";
 import { acknowledge, mutateTask } from "../exts/backlog/task.ts";
 import { freshRecipients, sendMessage } from "../exts/backlog/threads.ts";
+import { parseHeader } from "./protocol.ts";
 import { Bakery } from "./app.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-slots-")));
@@ -100,7 +101,7 @@ try {
 	await until(() => !!steering());
 	assert.match(steering()!.text, /independent work only/);
 	assert.deepEqual(live, new Set([a1, b2]), "interactive steering reaches a running child without preemption");
-	await mutateTask(store, b2, (item, snapshot) => acknowledge(item, snapshot, steering()!.text));
+	await mutateTask(store, b2, (item, snapshot) => acknowledge(item, snapshot, parseHeader(b2, steering()!.text)?.receipt));
 	await runBacklogOperations(store, [{ action: "update", id: b2, dependsOn: [] }], { cwd: repo });
 	app.interrupt(a1);
 	await until(() => live.has(parent));
@@ -110,7 +111,7 @@ try {
 	await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, b2, parent, "Which remote?", question.id, true));
 	const followUp = () => steered.find(s => s.id === parent && s.text.includes("Which remote?"));
 	await until(() => !!followUp());
-	await mutateTask(store, parent, (item, snapshot) => acknowledge(item, snapshot, followUp()!.text));
+	await mutateTask(store, parent, (item, snapshot) => acknowledge(item, snapshot, parseHeader(parent, followUp()!.text)?.receipt));
 	assert.equal(starts.filter(id => id === parent).length, 1, "the running supervisor receives the follow-up in place");
 	await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, parent, b2, "origin", question.id));
 	app.interrupt(b2);

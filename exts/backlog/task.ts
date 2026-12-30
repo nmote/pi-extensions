@@ -17,22 +17,35 @@ export function descriptionKey(item: BacklogItem): string {
 	return createHash("sha256").update(JSON.stringify([item.title, item.body])).digest("hex");
 }
 
-export function briefing(item: BacklogItem, snapshot: StoreSnapshot): string {
-	const messages = preview(snapshot, item.id);
-	if (item.bakery?.reviewed !== descriptionKey(item)) {
-		messages.unshift(`Current description of ${item.id}; reconcile any external edits:\n${item.title}\n${item.body}`.trimEnd());
+type Scope = "full" | "updates";
+
+export function briefing(item: BacklogItem, snapshot: StoreSnapshot, scope: Scope = "full"): { text: string; receipt?: string } {
+	const { messages, events } = preview(snapshot, item.id);
+	if (scope === "full") {
+		const description = descriptionKey(item);
+		if (item.bakery?.reviewed !== description) {
+			events.push(["description", description]);
+			messages.unshift(`Current description of ${item.id}; reconcile any external edits:\n${item.title}\n${item.body}`.trimEnd());
+		}
+		const recovery = item.bakery?.recovery;
+		if (recovery && !recovery.seen) {
+			events.push(["recovery", recovery.reason]);
+			messages.unshift(recovery.reason);
+		}
 	}
-	const recovery = item.bakery?.recovery;
-	if (recovery && !recovery.seen) messages.unshift(recovery.reason);
-	return messages.join("\n");
+	if (!events.length) return { text: "" };
+	const identity = [item.id, scope, events.map(event => JSON.stringify(event)).sort()];
+	const receipt = createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 32);
+	return { text: messages.join("\n"), receipt };
 }
 
 /** Only acknowledge a briefing Pi actually included in the conversation. */
-export function acknowledge(item: BacklogItem, snapshot: StoreSnapshot, text: string) {
-	const expected = briefing(item, snapshot);
-	if (!expected || !text.trimEnd().endsWith(expected.trimEnd())) return;
-	(item.bakery ??= {}).reviewed = descriptionKey(item);
-	if (item.bakery.recovery) item.bakery.recovery.seen = true;
+export function acknowledge(item: BacklogItem, snapshot: StoreSnapshot, receipt: string | undefined, scope: Scope = "full") {
+	if (!receipt || receipt !== briefing(item, snapshot, scope).receipt) return;
+	if (scope === "full") {
+		(item.bakery ??= {}).reviewed = descriptionKey(item);
+		if (item.bakery.recovery) item.bakery.recovery.seen = true;
+	}
 	takeUpdates(snapshot, item.id);
 }
 

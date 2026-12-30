@@ -1,6 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { BacklogItem, StoreSnapshot } from "../exts/backlog/store.ts";
 import { messageText, pending, unread } from "../exts/backlog/threads.ts";
+import { parseHeader } from "./protocol.ts";
 import { supervisor } from "../exts/bakery/start.ts";
 import { type deliveryMode, dependencyBlock } from "./model.ts";
 
@@ -18,22 +19,18 @@ export function windDown() {
 	return `${pause} Start no new work. Validate and commit coherent work on this branch when practical; preserve unfinished changes. Append progress, partial work, pending checks and next steps to your backlog item. End the turn without integration, landing, checkpoint, finish or suspend.`;
 }
 
-export function envelope(id: string, text: string) {
-	return `Bakery #${id}:\n${text}`;
-}
-
 function assignmentPrefix(id: string) {
 	return `Bakery assignment ${id} `;
 }
 
 // Legacy sessions and interrupted startups may lack an assignment.
 export function hasAssignment(id: string, branch: SessionEntry[]) {
-	const prefix = envelope(id, assignmentPrefix(id));
+	const legacy = `Bakery #${id}:\nBakery assignment ${id} `;
 	return branch.some(entry => {
 		if (entry.type !== "message" || entry.message.role !== "user") return false;
 		const { content } = entry.message;
 		const text = typeof content === "string" ? content : content.find(part => part.type === "text")?.text;
-		return text?.startsWith(prefix);
+		return text && (parseHeader(id, text)?.kind === "assignment" || text.startsWith(legacy));
 	});
 }
 

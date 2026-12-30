@@ -280,7 +280,8 @@ export function acceptedAt(snapshot: StoreSnapshot, child: string, point: NonNul
 
 export function unseenCheckpoints(parent: BacklogItem, child: BacklogItem) {
 	const seen = parent.bakery?.seenCheckpoints?.find(entry => entry.id === child.id)?.count ?? 0;
-	return child.bakery?.checkpoints?.slice(seen).filter(checkpoint => checkpoint.recipient === parent.id) ?? [];
+	return child.bakery?.checkpoints?.slice(seen).flatMap((checkpoint, offset) =>
+		checkpoint.recipient === parent.id ? [{ checkpoint, index: seen + offset }] : []) ?? [];
 }
 
 function cursor(item: BacklogItem, thread: Thread) {
@@ -321,13 +322,17 @@ export function messageText({ thread, origin, recipient }: Pending) {
 }
 
 function observations(snapshot: StoreSnapshot, item: BacklogItem) {
+	const events: (string | number | undefined)[][] = [];
 	const questions: string[] = [];
 	const seenQuestions: BakeryData["seenQuestions"] = [];
 	for (const thread of conversations(snapshot, item.id)) {
 		const latest = cursor(item, thread);
 		if (!latest) continue;
 		seenQuestions.push(latest);
-		if (unread(item, thread)) questions.push(messageText({ origin: latest.origin, thread, recipient: item.id }));
+		if (unread(item, thread)) {
+			events.push(["incoming", latest.origin, latest.thread, latest.version, latest.head, thread.closed, thread.closedBy]);
+			questions.push(messageText({ origin: latest.origin, thread, recipient: item.id }));
+		}
 	}
 	const answers: string[] = [];
 	const children: string[] = [];
@@ -343,6 +348,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 			const message = thread.messages[i];
 			if (message.action !== "answer") continue;
 			version = i + 1;
+			events.push(["answer", thread.id, version]);
 			answers.push(`${thread.kind} ${thread.id} answered by ${message.author}: ${message.text}`);
 		}
 		if (version) seenAnswers.push({ thread: thread.id, version });
@@ -351,7 +357,8 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 		if (child.parent !== item.id) continue;
 		const { id, status } = child;
 		if (child.bakery?.checkpoints?.length) {
-			for (const checkpoint of unseenCheckpoints(item, child)) {
+			for (const { checkpoint, index } of unseenCheckpoints(item, child)) {
+				events.push(["checkpoint", id, index, checkpoint.commit]);
 				children.push(`Child ${id} checkpoint (not final): ${child.title}\n${JSON.stringify(checkpoint)}`);
 			}
 			seenCheckpoints.set(id, child.bakery.checkpoints.length);
@@ -364,10 +371,11 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 		seenChildren.push({ id, status, deliveries });
 		const seen = item.bakery?.seenChildren?.find((entry) => entry.id === id);
 		if (seen?.status === status && seen.deliveries === deliveries) continue;
-		const result = status === "done" && child.bakery?.deliveries?.at(-1);
+		const result = status === "done" ? child.bakery?.deliveries?.at(-1) : undefined;
+		events.push(["child", id, status, deliveries, result?.commit]);
 		children.push(`Child ${id} ${status}: ${child.title}${result ? `\n${JSON.stringify(result)}` : ""}`);
 	}
-	return { questions, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
+	return { events, questions, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
 }
 
 export function suspend(snapshot: StoreSnapshot, id: string, reason: string): boolean {
@@ -399,9 +407,9 @@ export function wakeReason(snapshot: StoreSnapshot, id: string): WakeKind | unde
 	if (item?.bakery?.wait) return ready(item.bakery.wait, observations(snapshot, item));
 }
 
-export function preview(snapshot: StoreSnapshot, id: string): string[] {
-	const { questions, answers, children } = observations(snapshot, itemFor(snapshot, id));
-	return [...questions, ...answers, ...children];
+export function preview(snapshot: StoreSnapshot, id: string) {
+	const { events, questions, answers, children } = observations(snapshot, itemFor(snapshot, id));
+	return { messages: [...questions, ...answers, ...children], events };
 }
 
 export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {

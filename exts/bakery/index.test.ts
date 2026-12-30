@@ -40,7 +40,7 @@ function worker() {
 	return { notices, tools, setBusy(value: boolean) { busy = value; },
 		async call(name: string, params: object, interrupt = false) {
 			const result = await tools.get(name).execute("call", params, undefined, undefined, ctx);
-			if (!interrupt) await messageEnd({ message: { role: "toolResult", toolName: name, content: result.content } });
+			if (!interrupt) await messageEnd({ message: { role: "toolResult", toolName: name, details: result.details, content: [{ type: "text", text: "Reworded result" }] } });
 			return result;
 		} };
 }

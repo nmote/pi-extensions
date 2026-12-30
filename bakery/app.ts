@@ -13,6 +13,7 @@ import { publishActivity } from "../exts/shared/bakery-groups.ts";
 import { workerLimits } from "./policy.ts";
 import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View, warningBanner } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
+import { envelope } from "./protocol.ts";
 import { assignment, dependencyWarning, hasAssignment } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
@@ -291,21 +292,23 @@ export class Bakery implements App {
 				if (run.recovery) data.recovery = { reason: run.recovery, seen: false };
 				else if (data.recovery?.seen) delete data.recovery;
 				const updates = briefing(item, snapshot);
-				return { updates, parent: supervisor(snapshot, item)?.id, blocker: dependencyBlock(snapshot, item), prompt: assignment(item, snapshot, updates, delivery, resume) };
+				const text = assignment(item, snapshot, updates.text, delivery, resume);
+				return { receipt: updates.receipt, parent: supervisor(snapshot, item)?.id, blocker: dependencyBlock(snapshot, item),
+					prompt: envelope(id, resume ? "resume" : "assignment", text, updates.receipt) };
 			});
 			if (!start || job.pausing) return;
 			signal.throwIfAborted();
 			await assertStoreAvailable(this.store, id, signal);
 			startSession(this.state.recent, run, ws.session);
 			if (ws.poolGrowth) append(run, { kind: "bakery", text: ws.poolGrowth });
-			let sent = start.updates;
+			let sent = start.receipt;
 			const worker = job.worker = this.startWorker({ ...ws, store: this.store, id, delivery, prompt: start.prompt, onEvent: event => {
 				if (event.type === "pause_compaction_failed") {
 					const text = `#${id} pause compaction failed: ${event.error}`;
 					append(run, { kind: "error", text });
 					return this.notice(text);
 				}
-				if (event.type === "message_end" && event.message.role === "user") sent = "";
+				if (event.type === "message_end" && event.message.role === "user") sent = undefined;
 				if (activity(run, event)) this.notify();
 			} });
 			this.notify();
@@ -331,13 +334,14 @@ export class Bakery implements App {
 				}
 				const updates = briefing(current.item, snapshot);
 				const next = supervisor(snapshot, current.item)?.id;
-				if (dependency !== blocker || updates !== sent || parent !== next) {
+				if (dependency !== blocker || updates.receipt !== sent || parent !== next) {
 					const warning = dependency === blocker ? "" : dependency ? dependencyWarning(dependency) : "Prerequisites complete.";
 					const route = parent === next ? "" : next ? `Message ${next} for decisions.` : "No active supervisor. Use ask for decisions.";
 					parent = next;
 					blocker = dependency;
-					sent = updates;
-					if (warning || route || updates) void worker.steer([warning, route, updates].filter(Boolean).join("\n")).catch(failed);
+					sent = updates.receipt;
+					const text = [warning, route, updates.text].filter(Boolean).join("\n");
+					if (text) void worker.steer(envelope(id, "steer", text, updates.receipt)).catch(failed);
 				}
 			};
 			run.outcome = await worker.done;

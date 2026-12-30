@@ -2,6 +2,7 @@ import {
 	createAssistantMessageEventStream, getCurrentSystemPrompt, type AssistantMessage, type ToolCall, type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { parseHeader } from "../protocol.ts";
 import { setTimeout as delay } from "node:timers/promises";
 
 const validation = "test -s bakery.txt";
@@ -23,7 +24,7 @@ function nextCall({ messages }: TranscriptContext): ToolCall | string {
 		if (message.role !== "user") continue;
 		let prompt = typeof message.content === "string" ? message.content :
 			message.content.map((part) => part.type === "text" ? part.text : "").join("\n");
-		if (prompt.includes("Resume task execution")) {
+		if (parseHeader(process.env.BAKERY_ID, prompt)?.kind === "resume") {
 			const fixture = JSON.stringify(messages.slice(0, i)).match(/FIXTURE_\w+/)?.[0];
 			if (fixture) prompt += ` ${fixture}`;
 		}
@@ -156,7 +157,7 @@ export default function (pi: ExtensionAPI) {
 					const transcript = payload as TranscriptContext;
 					const lastUser = [...transcript.messages].reverse().find(m => m.role === "user");
 					const summary = JSON.stringify(lastUser)?.includes("<transcript>");
-					const block = summary ? "FIXTURE_PAUSE COMPACTED_GREEN" : JSON.stringify(lastUser)?.includes("Bakery pause requested")
+					const block = summary ? "FIXTURE_PAUSE COMPACTED_GREEN" : lastUser && parseHeader(process.env.BAKERY_ID!, lastUser.content)?.kind === "pause"
 						? "Green committed; validation pending." : nextCall(transcript);
 					if (typeof block === "string") {
 						stream.push({ type: "start", partial: message });

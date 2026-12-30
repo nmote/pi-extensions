@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BacklogStore, formatItem, timestamp, type BacklogItem, type StoreSnapshot } from "./store.ts";
-import { mutateTask } from "./task.ts";
+import { acknowledge, briefing, mutateTask } from "./task.ts";
 import { ask, conversations, freshRecipients, pending, respond, sendMessage, suspend, takeUpdates, wakeReason } from "./threads.ts";
 
 const [root, parent, child, other] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd"];
@@ -59,19 +59,35 @@ try {
 		respond(s, root, question.id, version, "session:interactive", "answer", "First"));
 	const replies = await Promise.allSettled([answer(1), answer(1)]);
 	assert.equal(replies.filter((r) => r.status === "fulfilled").length, 1);
-	await mutateTask(store, root, (item, s) => {
+	const initial = await mutateTask(store, root, (item, s) => {
 		assert.equal(item.body, "edited");
 		ask(item, "Independent?", "question");
 		assert.equal(suspend(s, root, "Need either"), false);
-		assert.match(takeUpdates(s, root).join(), /session:interactive: First/);
+		const update = briefing(item, s, "updates");
+		assert.match(update.text, /session:interactive: First/);
+		acknowledge(item, s, update.receipt, "updates");
 		ask(item, "Second?", "question", question.id);
 		assert.equal(suspend(s, root, "Need either"), true);
+		return update;
 	});
 	assert.equal(wakeReason(await store.load(), root), undefined);
 	await answer(3);
-	await mutateTask(store, root, (_, s) => {
+	await mutateTask(store, root, (item, s) => {
 		assert.equal(wakeReason(s, root), "answer");
-		assert.equal(takeUpdates(s, root).length, 1);
+		const update = briefing(item, s, "updates");
+		assert.equal(update.text, initial.text);
+		assert.notEqual(update.receipt, initial.receipt);
+		acknowledge(item, s, initial.receipt, "updates");
+		acknowledge(item, s, update.receipt, "full");
+		item.bakery!.recovery = { reason: "Resume work", seen: false };
+		item.bakery!.wait!.reason = "Changed reason";
+		assert.deepEqual(briefing(item, s, "updates"), update);
+		acknowledge(item, s, update.receipt, "updates");
+		assert.deepEqual(briefing(item, s, "updates"), { text: "" });
+		const full = briefing(item, s);
+		assert.match(full.text, /Resume work.*edited/s);
+		acknowledge(item, s, full.receipt);
+		assert.deepEqual(briefing(item, s), { text: "" });
 	});
 	const resumed = await store.load();
 	assert.equal(wakeReason(resumed, root), "answer");
@@ -110,9 +126,14 @@ try {
 	const restart = await reset(...Array.from(routing.items.values(), entry => entry.item));
 	assert.equal(wakeReason(restart, root), undefined);
 	sendMessage(restart, root, parent, "Yes", routed.id);
-	sendMessage(restart, parent, root, "When?", routed.id);
+	const followup = sendMessage(restart, parent, root, "When?", routed.id);
 	assert.equal(wakeReason(restart, root), "question");
-	assert.match(takeUpdates(restart, root).join(), /When\?/);
+	const recipient = restart.items.get(root)!.item;
+	const beforeClosure = briefing(recipient, restart);
+	followup.closed = "Reparented";
+	followup.closedBy = root;
+	acknowledge(recipient, restart, beforeClosure.receipt);
+	assert.match(takeUpdates(restart, root).join(), /Reparented.*When\?/s);
 
 	const oldChild = task(child, parent);
 	const questionMessage = { author: child, action: "ask" as const, at: timestamp(), text: "Choose?" };

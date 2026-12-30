@@ -7,7 +7,8 @@ import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { assertTaskStopped, beginRun, finishRun, pauseRun, recordGroup } from "../exts/shared/bakery-groups.ts";
 import { writeSession } from "../exts/worktrees/sessions.ts";
 import type { deliveryMode } from "./model.ts";
-import { envelope, windDown } from "./prompt.ts";
+import { windDown } from "./prompt.ts";
+import { envelope, parseHeader } from "./protocol.ts";
 
 export { acquireScheduler, assertTaskStopped } from "../exts/shared/bakery-groups.ts";
 
@@ -126,9 +127,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 			throw new Error(error);
 		}
 		if (pausing === "explicit" && e.type === "message_end" && e.message?.role === "user") {
-			const { content } = e.message;
-			const text = typeof content === "string" ? content : content.map((part: any) => part.text).join("\n");
-			if (text === windDown()) windDownReceived = true;
+			if (parseHeader(opts.id, e.message.content)?.kind === "pause") windDownReceived = true;
 		}
 		if (e.type === "extension_ui_request") {
 			if (e.method === "setStatus" && e.statusKey === "autonomous") armed = !!e.statusText;
@@ -207,7 +206,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		if (closed) return;
 		await assertStoreAvailable(opts.store, opts.id);
 		prompted = true;
-		const response = await send("prompt", envelope(opts.id, opts.prompt));
+		const response = await send("prompt", opts.prompt);
 		if (response.data?.disposition !== "started") throw new Error("Pi did not start the task prompt");
 		if (!closed) heartbeat = setTimeout(() => check().catch(fail), timeout);
 	}
@@ -241,17 +240,17 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 				if (armed) throw new Error("Pi failed to pause autonomy");
 				if (closed || terminal || pausing !== reason) return;
 				if (!explicit) {
-					await send("steer", "A dependency is blocking this task. Stop work, record progress and end the turn.");
+					await send("steer", envelope(opts.id, "steer", "A dependency is blocking this task. Stop work, record progress and end the turn."));
 					return;
 				}
-				await steerPrompt(windDown());
+				await steerPrompt(envelope(opts.id, "pause", windDown()));
 			} catch (error) { fail(error); }
 		},
 		async steer(text) {
 			await started;
 			if (closed || terminal || pausing) return;
 			await assertStoreAvailable(opts.store, opts.id);
-			if (!closed && !terminal && !pausing) await steerPrompt(`Bakery update:\n${text}`).catch(fail);
+			if (!closed && !terminal && !pausing) await steerPrompt(text).catch(fail);
 		},
 	};
 }

@@ -9,6 +9,7 @@ import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { pending, respond, suspend, takeUpdates } from "../exts/backlog/threads.ts";
+import { parseHeader } from "./protocol.ts";
 import { Bakery } from "./app.ts";
 import type { Run } from "./model.ts";
 import "./fixtures/proc.ts";
@@ -31,7 +32,7 @@ function legacyQuestion(author: string, id: string, text: string, kind: "questio
 }
 
 function prompt(run: Run) {
-	return run.activity.find(a => a.kind === "bakery" && a.text.startsWith("Bakery #"))?.text ?? "";
+	return run.activity.find(a => a.kind === "bakery" && ["assignment", "resume"].includes(parseHeader(run.id, a.text)?.kind ?? ""))?.text ?? "";
 }
 
 async function run(count: number, { liveCosts, pauseAfterTool, steer }: {
@@ -148,12 +149,12 @@ try {
 	const claims = join(first, ".worktrees/backlog");
 	const slot = realpathSync(join(claims, "aaaaaa"));
 	const initial = prompt(byId("dddddd"));
-	assert.match(initial, /Bakery assignment dddddd.*Offline test\nFIXTURE_PARENT/s);
+	assert.match(initial, /#dddddd assignment.*Offline test\nFIXTURE_PARENT/s);
 	assert.doesNotMatch(initial, /Children:|Read the item/);
 	await runBacklogOperations(store, [{ action: "message", id: "dddddd", text: "Wait for the next checkpoint" }], interactive);
 	const [dispatch] = await run(1);
 	assert.equal(dispatch.outcome, "suspended", JSON.stringify(dispatch));
-	assert.match(prompt(dispatch), /Resume task execution.*Wait for the next checkpoint/s);
+	assert.match(prompt(dispatch), /resume.*Wait for the next checkpoint/s);
 	assert.equal(dispatch.session, byId("dddddd").session);
 	const landed: string[] = [];
 	for (const [color, answer] of [["blue", "green"], ["green", "finalize"]]) {
@@ -183,7 +184,7 @@ try {
 		const next = await run(chain.length);
 		assert.deepEqual(next.map(r => r.id), chain, JSON.stringify(next));
 		for (const run of next) {
-			assert.match(prompt(run), /Resume task execution/);
+			assert.equal(parseHeader(run.id, prompt(run))?.kind, "resume");
 			assert.doesNotMatch(prompt(run), /Bakery assignment|Children:|Current description|FIXTURE_/);
 		}
 		assert.match(prompt(next[0]), new RegExp(`answered by human: ${answer}`));
@@ -203,7 +204,7 @@ try {
 	assert.equal(resumed[0].outcome, "finished", JSON.stringify(resumed));
 	assert.equal(resumed[0].cost, 0.75);
 	assert.equal((await readCosts(store)).get("aaaaaa"), 0.75, "resuming counts only new usage");
-	assert.match(prompt(resumed[0]), /Resume task execution.*Edited task\nFIXTURE_WAIT revised.*answered by human: blue/s);
+	assert.match(prompt(resumed[0]), /resume.*Edited task\nFIXTURE_WAIT revised.*answered by human: blue/s);
 	const after = await store.load();
 	assert.deepEqual(after.items.get("aaaaaa")!.item.bakery!.sessions, waiting.sessions);
 	assert.equal(git(second, "rev-parse", "main"), landed.at(-1));
@@ -228,7 +229,7 @@ try {
 	await mutateTask(store, "mmmmmm", (item, snapshot) => assert(suspend(snapshot, item.id, "Need a choice")));
 	const [supervisor] = await run(1);
 	assert.equal(supervisor.outcome, "suspended", JSON.stringify(supervisor));
-	assert.match(prompt(supervisor), /Bakery assignment kkkkkk.*FIXTURE_SUPERVISOR/s);
+	assert.match(prompt(supervisor), /#kkkkkk assignment.*FIXTURE_SUPERVISOR/s);
 	assert.match(prompt(supervisor), /gggggg/);
 	const deferred = await store.load();
 	const data = deferred.items.get("kkkkkk")!.item.bakery!;
@@ -258,7 +259,7 @@ try {
 	await new Bakery(store).setPaused(paused.id, false);
 	const [continued] = await run(1);
 	assert.equal(continued.session, paused.session);
-	assert.match(prompt(continued), /Resume task execution.*Validate before finishing/s);
+	assert.match(prompt(continued), /resume.*Validate before finishing/s);
 	assert.doesNotMatch(prompt(continued), /FIXTURE_PAUSE|Children:/);
 	assert.equal(continued.outcome, "finished", JSON.stringify(continued));
 	assert.equal(git(first, "show", "main:bakery.txt"), "green");
@@ -266,7 +267,7 @@ try {
 	await mutateTask(store, "kkkkkk", (_, snapshot) => respond(snapshot, "kkkkkk", data.threads![0].id, 1, "human", "answer", "Use JSON"));
 	const [awake] = await run(1);
 	assert.equal(awake.session, supervisor.session);
-	assert.match(prompt(awake), /Resume task execution.*thread choice.*Reply required.*Choose an interface/s);
+	assert.match(prompt(awake), /resume.*thread choice.*Reply required.*Choose an interface/s);
 	assert.equal(awake.outcome, "suspended", JSON.stringify(awake));
 	const relayed = await store.load();
 	assert.ok(!pending(relayed).some(q => q.origin === "mmmmmm"));
@@ -335,7 +336,7 @@ try {
 	for (const run of [increment, final]) {
 		assert.equal(run.activity.filter(a => a.kind === "tool" && a.name === "subagent").length, 1, "only the implementation needs review");
 	}
-	assert.match(prompt(final), /Resume task execution.*answered by human: green/s);
+	assert.match(prompt(final), /resume.*answered by human: green/s);
 	const delivered = (await store.load()).items.get(id)!.item.bakery!;
 	assert.equal(delivered.checkpoints?.length, 1);
 	assert.equal(delivered.deliveries?.[0].summary, "Verified green independently");

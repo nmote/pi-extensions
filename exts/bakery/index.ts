@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { parseHeader } from "../../bakery/protocol.ts";
 import { thoroughReview } from "../../bakery/prompt.ts";
 import { defaultBranch } from "../../bakery/policy.ts";
 import { assigned, dependencyBlock, pausedBy, schedule } from "../../bakery/model.ts";
@@ -12,7 +13,7 @@ import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
 import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
 import { assertStoreAvailable } from "./availability.ts";
-import { ask, messageOwner, pending, preview, sendMessage, suspend, takeUpdates } from "../backlog/threads.ts";
+import { ask, messageOwner, pending, sendMessage, suspend } from "../backlog/threads.ts";
 import { runPaused, schedulerActivity } from "../shared/bakery-groups.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { repository } from "../worktrees/git.ts";
@@ -26,8 +27,8 @@ function notify(ctx: ExtensionContext, type: Outcome | "failure" | "ready" | "wa
 	ctx.ui.notify(`bakery:${JSON.stringify({ type, reason })}`, "info");
 }
 
-function result(text: string, terminal = false) {
-	return { content: [{ type: "text" as const, text }], details: { terminal }, terminate: terminal };
+function result(text: string, terminal = false, receipt?: string) {
+	return { content: [{ type: "text" as const, text }], details: { terminal, receipt }, terminate: terminal };
 }
 
 const action = { executionMode: "sequential", exposure: "model-only" } as const;
@@ -150,8 +151,9 @@ export default function bakery(pi: ExtensionAPI) {
 		if (message.role === "toolResult") {
 			if (message.isError || !["checkpoint", "finish", "suspend"].includes(message.toolName)) return;
 		} else if (!ready || message.role !== "user") return;
-		const text = typeof message.content === "string" ? message.content :
-			message.content.map(part => part.type === "text" ? part.text : "").join("\n");
+		const receipt = message.role === "user"
+			? parseHeader(id, message.content)?.receipt
+			: (message.details as { receipt?: string } | undefined)?.receipt;
 		await mutateTask(store, id, (item, snapshot) => {
 			assertAvailable(snapshot, id);
 			if (!assigned(item) || item.bakery?.wait || item.bakery?.sessions?.at(-1) !== sessionId) return;
@@ -159,11 +161,7 @@ export default function bakery(pi: ExtensionAPI) {
 				const isRoot = !supervisor(snapshot, item);
 				if (pi.getActiveTools().includes("ask") !== isRoot) setTools(isRoot);
 			}
-			if (message.role === "user" || message.toolName === "suspend") acknowledge(item, snapshot, text);
-			else {
-				const updates = preview(snapshot, id).join("\n");
-				if (updates && text.endsWith(`\n${updates}`)) takeUpdates(snapshot, id);
-			}
+			acknowledge(item, snapshot, receipt, message.role === "user" || message.toolName === "suspend" ? "full" : "updates");
 		});
 	});
 	pi.on("agent_settled", (event, ctx) => {
@@ -208,7 +206,7 @@ export default function bakery(pi: ExtensionAPI) {
 				const owed = pending(snapshot).filter(q => q.recipient === id).map(q => `${q.origin} (thread ${q.thread.id})`);
 				if (owed.length) reminder = `\nYou still owe replies to ${owed.join(", ")}.`;
 				const unseen = briefing(item, snapshot);
-				if (unseen) return unseen;
+				if (unseen.receipt) return unseen;
 				suspend(snapshot, id, reason);
 				const { active, failed } = schedulerActivity(store);
 				// A worker shutting down after suspend is not a live escape.
@@ -220,7 +218,7 @@ export default function bakery(pi: ExtensionAPI) {
 				if (reminder && error instanceof Error) error.message += reminder;
 				throw error;
 			});
-			return updates ? result(`Not suspended.${reminder}\nContinue with:\n${updates}`) : complete(ctx, "suspended", reminder);
+			return updates ? result(`Not suspended.${reminder}\nContinue with:\n${updates.text}`, false, updates.receipt) : complete(ctx, "suspended", reminder);
 		},
 	});
 	for (const name of ["checkpoint", "finish"] as const) pi.registerTool({
@@ -237,8 +235,8 @@ export default function bakery(pi: ExtensionAPI) {
 				const dependency = dependencyBlock(snapshot, item);
 				if (dependency) throw new Error(dependency);
 				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error("Reconcile the latest external description update before delivery");
-				const unseen = preview(snapshot, id);
-				if (unseen.length) return { updates: unseen };
+				const unseen = briefing(item, snapshot, "updates");
+				if (unseen.receipt) return { updates: unseen };
 				return deliver(item, snapshot, cwd, input, name, target, prepared);
 			});
 			if (!root) throw new Error("Missing Bakery repository");
@@ -254,7 +252,7 @@ export default function bakery(pi: ExtensionAPI) {
 			}, signal);
 			if (!next) return complete(ctx, "finished");
 			if ("checkpoint" in next) return result(`Checkpoint ${next.checkpoint} published. Continue working.`);
-			if ("updates" in next) return result(`Not delivered. Review:\n${next.updates.join("\n")}`);
+			if ("updates" in next) return result(`Not delivered. Review:\n${next.updates.text}`, false, next.updates.receipt);
 			if (!next.rebase) throw new Error(`Target changed; retry ${name}`);
 			await assertStoreAvailable(store, id, signal);
 			await next.rebase(signal);
