@@ -2,7 +2,7 @@
 
 Tracks repository-labeled work across sessions, with parent/child plans, dependencies, and lifecycle status. Ask the agent to record longer-lived work here rather than in session notes or todos.
 
-The footer shows `open · in progress` counts, including blocked items.
+The footer shows open and in-progress counts, including blocked items, plus any items in review.
 
 ## Slash commands
 

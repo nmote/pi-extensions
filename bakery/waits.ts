@@ -1,3 +1,4 @@
+import { dependencySatisfied } from "../exts/backlog/item.ts";
 import type { StoreSnapshot } from "../exts/backlog/store.ts";
 import { handoffParent, type Pending } from "../exts/backlog/threads.ts";
 
@@ -10,10 +11,7 @@ export function stalled(snapshot: StoreSnapshot, requests: Pending[], idle: Map<
 	const rules = new Map<string, Rule>();
 	for (const [id, waiting] of idle) {
 		const item = snapshot.items.get(id)!.item;
-		const all = (item.dependsOn ?? []).filter(key => {
-			const status = snapshot.items.get(key)?.item.status;
-			return status !== "done" && status !== "in_review";
-		})
+		const all = (item.dependsOn ?? []).filter(key => !dependencySatisfied(snapshot.items.get(key)?.item))
 			.map(id => ({ id, via: "requires" }));
 		const any: Edge[] = [];
 		if (waiting) {

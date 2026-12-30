@@ -1,4 +1,5 @@
 import type { CompactTask } from "../exts/background-tasks/widget.ts";
+import { dependencySatisfied } from "../exts/backlog/item.ts";
 import type { Conflict } from "../exts/backlog/history.ts";
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
 import { freshRecipients, handoffParent, pending, type Pending, unseenCheckpoints, wakeReason } from "../exts/backlog/threads.ts";
@@ -99,10 +100,7 @@ export function pausedBy(snapshot: StoreSnapshot, item: BacklogItem) {
 }
 
 export function dependencyBlock(snapshot: StoreSnapshot, item: BacklogItem, label = (id: string) => id) {
-	const blocked = item.dependsOn?.filter(id => {
-		const status = snapshot.items.get(id)?.item.status;
-		return status !== "done" && status !== "in_review";
-	});
+	const blocked = item.dependsOn?.filter(id => !dependencySatisfied(snapshot.items.get(id)?.item));
 	if (!blocked?.length) return;
 	const parents = ancestors(snapshot, item);
 	return "Depends on " + blocked.map(id => {
