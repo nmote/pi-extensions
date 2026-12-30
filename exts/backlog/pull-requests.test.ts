@@ -33,8 +33,12 @@ test("PR evidence, review, and interactive acceptance retain cumulative ownershi
 	const disguise = { action: "update", id, title: "[non-code] Skip" };
 	await assert.rejects(run({ ...complete, assignedTo: "", title: disguise.title }), /requires Bakery finish/);
 	await assert.rejects(run(disguise, complete), /provisioned PR branch/);
-	await run({ action: "update", id, assignedTo: "" });
+	const release = { action: "update", id, assignedTo: "" };
+	await assert.rejects(run(release, { ...complete, assignedTo: "bakery" }), /requires Bakery finish/);
+	await run(release);
 	await assert.rejects(run(disguise), /provisioned PR branch/);
+	await run(complete);
+	await assert.rejects(run({ action: "update", id, assignedTo: "bakery" }), /requires Bakery finish/);
 	const record = { at, repo: owner.repos[0], branch: "topic", commit: "tip", summary: "PR", validation: "tested", integration: "merge" };
 	const first = recordPullRequests(owner, snapshot, [pr(1)]);
 	owner.bakery!.checkpoints = [{ ...record, recipient: "pr", pullRequests: first }];

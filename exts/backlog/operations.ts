@@ -752,7 +752,10 @@ export async function runBacklogOperations(
 							"Outstanding PR follow-up");
 					}
 					const prior = stored.item;
-					if (item.status === "done" && prior.status !== "done" && !ownsPublication(prior) && prior.assignedTo === "bakery" && !nonCode(prior.title)) {
+					const assigned = item.assignedTo === "bakery";
+					const wasAssigned = prior.assignedTo === "bakery";
+					if (item.status === "done" && (prior.status !== "done" || (assigned && !wasAssigned)) &&
+						(assigned || wasAssigned) && !ownsPublication(prior) && !nonCode(prior.title)) {
 						assert(!provisionedPrRoot(snapshot, prior), "PR delivery requires Bakery finish before interactive completion");
 					}
 					if (item.status === "done" && !isTerminal(stored.item)) {
