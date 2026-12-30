@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { hasAssignment } from "./prompt.ts";
+import { resumeState } from "./prompt.ts";
 import { envelope, parseHeader } from "./protocol.ts";
 
 const id = "abcdef";
 const receipt = "0123456789abcdef".repeat(2);
-const assigned = (content: string) => hasAssignment(id, [{
+const assigned = (content: string) => !!resumeState(id, [{
 	type: "message", id: "entry", parentId: null, timestamp: "", message: { role: "user", content, timestamp: 0 },
 }]);
 const prompt = envelope(id, "assignment", "Arbitrary prose", receipt);

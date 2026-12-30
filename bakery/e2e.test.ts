@@ -150,7 +150,8 @@ try {
 	const slot = realpathSync(join(claims, "aaaaaa"));
 	const initial = prompt(byId("dddddd"));
 	assert.match(initial, /#dddddd assignment.*Offline test\nFIXTURE_PARENT/s);
-	assert.doesNotMatch(initial, /Children:|Read the item/);
+	assert.doesNotMatch(initial, /Children:|Read the item|needsReply|guidance_change/);
+	assert.ok(initial.indexOf("FIXTURE_PARENT") < initial.indexOf("Branch:"));
 	await runBacklogOperations(store, [{ action: "message", id: "dddddd", text: "Wait for the next checkpoint" }], interactive);
 	const [dispatch] = await run(1);
 	assert.equal(dispatch.outcome, "suspended", JSON.stringify(dispatch));
@@ -204,7 +205,7 @@ try {
 	assert.equal(resumed[0].outcome, "finished", JSON.stringify(resumed));
 	assert.equal(resumed[0].cost, 0.75);
 	assert.equal((await readCosts(store)).get("aaaaaa"), 0.75, "resuming counts only new usage");
-	assert.match(prompt(resumed[0]), /resume.*Edited task\nFIXTURE_WAIT revised.*answered by human: blue/s);
+	assert.match(prompt(resumed[0]), /resume.*Need color.*Edited task\nFIXTURE_WAIT revised.*Which color\?.*answered by human: blue/s);
 	const after = await store.load();
 	assert.deepEqual(after.items.get("aaaaaa")!.item.bakery!.sessions, waiting.sessions);
 	assert.equal(git(second, "rev-parse", "main"), landed.at(-1));
@@ -259,7 +260,7 @@ try {
 	await new Bakery(store).setPaused(paused.id, false);
 	const [continued] = await run(1);
 	assert.equal(continued.session, paused.session);
-	assert.match(prompt(continued), /resume.*Validate before finishing/s);
+	assert.match(prompt(continued), /resume.*Pause lifted.*Validate before finishing/s);
 	assert.doesNotMatch(prompt(continued), /FIXTURE_PAUSE|Children:/);
 	assert.equal(continued.outcome, "finished", JSON.stringify(continued));
 	assert.equal(git(first, "show", "main:bakery.txt"), "green");
@@ -267,7 +268,7 @@ try {
 	await mutateTask(store, "kkkkkk", (_, snapshot) => respond(snapshot, "kkkkkk", data.threads![0].id, 1, "human", "answer", "Use JSON"));
 	const [awake] = await run(1);
 	assert.equal(awake.session, supervisor.session);
-	assert.match(prompt(awake), /resume.*thread choice.*Reply required.*Choose an interface/s);
+	assert.match(prompt(awake), /resume.*Need guidance.*thread choice.*Reply required.*Choose an interface/s);
 	assert.equal(awake.outcome, "suspended", JSON.stringify(awake));
 	const relayed = await store.load();
 	assert.ok(!pending(relayed).some(q => q.origin === "mmmmmm"));

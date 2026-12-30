@@ -7,6 +7,7 @@ import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { acknowledge, briefing, mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond, sendMessage, suspend } from "../exts/backlog/threads.ts";
+import { assignment as dispatch } from "./prompt.ts";
 import { activity, Bakery, endSession, startSession } from "./app.ts";
 import { deliveryMode, type Run, schedule } from "./model.ts";
 
@@ -148,6 +149,9 @@ try {
 	await edit("Progress");
 	const revised = await pending();
 	assert.match(revised.text, /external edits/);
+	const edited = await store.load();
+	const resumed = dispatch(edited.items.get(id)!.item, edited, revised, "local", "continue", { reason: "Await child", wake: "exhausted" });
+	assert.match(resumed, /wait ended.*Await child.*external edits/s);
 	await mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, revised.receipt));
 	await mutateTask(store, id, parent => { parent.guidance = "Policy only"; });
 	assert.equal((await pending()).text, "");

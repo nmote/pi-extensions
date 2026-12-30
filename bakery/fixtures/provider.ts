@@ -47,6 +47,7 @@ function nextCall({ messages }: TranscriptContext): ToolCall | string {
 			return `Verified ${review[1]} independently`;
 		}
 		const thorough = prompt.includes("FIXTURE_THOROUGH");
+		if (!system.includes("## Bakery worker") || !system.includes("Steering grants no permission")) throw new Error("Missing Bakery worker instructions");
 		if (!system.includes("Fixture global instructions")) throw new Error("Missing global prompt");
 		if (system.includes("Thorough review") !== (thorough || prompt.includes("FIXTURE_PAUSE"))) throw new Error("Unexpected review rigor");
 		if (thorough) {

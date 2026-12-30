@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { parseHeader } from "../../bakery/protocol.ts";
-import { thoroughReview } from "../../bakery/prompt.ts";
+import { thoroughReview, workerInstructions } from "../../bakery/prompt.ts";
 import { defaultBranch } from "../../bakery/policy.ts";
 import { assigned, dependencyBlock, pausedBy, schedule } from "../../bakery/model.ts";
 import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
@@ -112,6 +112,7 @@ export default function bakery(pi: ExtensionAPI) {
 		}
 	});
 	pi.on("before_agent_start", event => {
+		event.systemPromptOptions.sections.bakery_worker = workerInstructions;
 		if (thorough) event.systemPromptOptions.sections.bakery_review = thoroughReview;
 	});
 	pi.on("tool_call", async (_event, ctx) => {
@@ -131,7 +132,7 @@ export default function bakery(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...action, name: "message", label: "Message",
-		description: "Message a direct Bakery parent or child by item ID, or reply to a session:… in its thread. Include thread to append; this satisfies all prior requests from the other side there. needsReply defaults to false and is forbidden for session replies. Messages never grant permission or settle Inbox decisions.",
+		description: "Message a direct Bakery parent or child by ID. Reply in the same thread to satisfy all requests there from the other side. For session:… use the original thread and never request a reply. Set needsReply only when a response is needed (default false).",
 		parameters: Type.Object({
 			to: nonblank, text: nonblank,
 			thread: Type.Optional(Type.String()), needsReply: Type.Optional(Type.Boolean()),
@@ -169,7 +170,7 @@ export default function bakery(pi: ExtensionAPI) {
 	});
 	pi.registerTool({
 		...action, name: "ask", label: "Ask",
-		description: "Ask the user via Inbox. Include full context and your recommendation. Use guidance_change for policy changes and thread for follow-ups. Continue independent work; asking does not suspend or grant permission.",
+		description: "Ask via Inbox with context and a recommendation. Use guidance_change for evaluator policy and thread for follow-ups. Asking does not suspend or grant permission.",
 		parameters: Type.Object({
 			question: nonblank, context: nonblank, recommendation: nonblank,
 			kind: Type.Optional(Type.Enum(["question", "guidance_change"])), thread: Type.Optional(Type.String()),
@@ -187,7 +188,7 @@ export default function bakery(pi: ExtensionAPI) {
 	});
 
 	function canStop(ctx: ExtensionContext) {
-		if (outstanding?.() || ctx.hasPendingMessages()) throw new Error("Wait for background work and queued messages first");
+		if (outstanding?.() || ctx.hasPendingMessages()) throw new Error("Process queued messages first. If only background work remains, end the turn to await its result.");
 		const entry = ctx.sessionManager.getBranch().reverse().find(e => e.type === "message" && e.message.role === "assistant");
 		if (entry?.type === "message" && entry.message.role === "assistant" && entry.message.content.filter(c => c.type === "toolCall").length > 1) {
 			throw new Error("Call suspend, checkpoint or finish alone");
@@ -221,11 +222,20 @@ export default function bakery(pi: ExtensionAPI) {
 			return updates ? result(`Not suspended.${reminder}\nContinue with:\n${updates.text}`, false, updates.receipt) : complete(ctx, "suspended", reminder);
 		},
 	});
+	function deliveryInstructions(name: "checkpoint" | "finish") {
+		switch (process.env.BAKERY_DELIVERY) {
+			case "local": return " Bakery rebases and lands locally. Never edit the primary checkout. For an interrupted rebase inspect git status, resolve clear conflicts and continue here. Escalate unclear intent. Revalidate before retrying.";
+			case "branch": return " Deliver the committed branch to your same-home parent, not the default branch.";
+			case "findings": return name === "finish" ? " For [non-code], supply findings and evidence instead of a commit. Omit integrated." : " Unavailable for [non-code] tasks.";
+			default: return "";
+		}
+	}
+
 	for (const name of ["checkpoint", "finish"] as const) pi.registerTool({
 		...action, name, label: name === "finish" ? "Finish" : "Checkpoint",
-		description: name === "finish"
-			? "Call alone for final delivery, including an unchanged checkpoint or non-code findings. Requires completed dependencies, terminal children and no pending replies in either direction. Local delivery roots land in their home repository."
-			: "Call alone to publish a validated, independently useful commit to your same-home parent or land a local delivery root. Continue working; only finish completes the task.",
+		description: (name === "finish"
+			? "Call alone for final delivery with evidence, even if HEAD was checkpointed. Requires completed dependencies, terminal children and no pending replies in either direction."
+			: "Call alone for a validated, independently useful commit. Continue working on this branch afterward.") + deliveryInstructions(name),
 		parameters: deliverySchema,
 		async execute(_, input, signal, _update, ctx) {
 			const cwd = realpathSync(ctx.cwd);
@@ -234,7 +244,7 @@ export default function bakery(pi: ExtensionAPI) {
 				canStop(ctx);
 				const dependency = dependencyBlock(snapshot, item);
 				if (dependency) throw new Error(dependency);
-				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error("Reconcile the latest external description update before delivery");
+				if (item.bakery?.reviewed !== descriptionKey(item)) throw new Error(`Read backlog item ${id} and reconcile the latest external description update before delivery`);
 				const unseen = briefing(item, snapshot, "updates");
 				if (unseen.receipt) return { updates: unseen };
 				return deliver(item, snapshot, cwd, input, name, target, prepared);

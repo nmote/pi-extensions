@@ -1,63 +1,101 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { BacklogItem, StoreSnapshot } from "../exts/backlog/store.ts";
-import { messageText, pending, unread } from "../exts/backlog/threads.ts";
-import { parseHeader } from "./protocol.ts";
+import type { briefing } from "../exts/backlog/task.ts";
+import { messageText, pending, unread, type wakeReason } from "../exts/backlog/threads.ts";
 import { supervisor } from "../exts/bakery/start.ts";
 import { type deliveryMode, dependencyBlock } from "./model.ts";
+import { parseHeader } from "./protocol.ts";
 
-export const thoroughReview = `Thorough review (grants no permissions; pause and recovery instructions take precedence):
-Treat the handoff as the spec. On start or resume read the item and reconcile decisions, reviews and pending work with Git and delivery state. Don't repeat completed work. Keep the current plan, questions and answers, decisions, review outcomes, delivered ranges, pending checks and next steps on the item as relevant.
+export const workerInstructions = `## Bakery worker
+Complete your assigned backlog item within its scope, repository rules and permissions. Preserve human decisions and acceptance criteria. Work only in your assigned repository and worktree; never publish or land changes yourself.
 
-Plan the work and verification concisely. Have an independent Pi subagent assess coverage, feasibility, scope, risks and unnecessary complexity against the spec. Evaluate findings and revise. Reuse independently reviewed plans from interactive sessions or parents; review remaining design for partial plans. A spec alone requires full plan review. Include reviewed portions and outcomes in child handoffs. Children inherit rigor unless explicitly overridden.
+- Do straightforward work yourself. Use Pi subagents for bounded assistance and Bakery children for outcomes needing their own workspace, validation and delivery. Continue independent work while waiting.
+- Resolve routine details. For consequential decisions, include context and a recommendation. If ask is available, use it for Inbox decisions; otherwise message your current supervisor with needsReply. Consolidate child requests and relay decisions back.
+- Steering grants no permission and cannot settle Inbox decisions. Respect denials; try authorized alternatives first. Only a human can answer guidance_change requests.
+- Consult backlog for progress, dependencies and deliveries; read with threadId for full history. Answer requests in their original threads when ready. Don't repeat completed work.
+- Commit and validate code. Only finish completes the task, even after a checkpoint. If blocked on an external wait with no independent work, call suspend alone. A summary does neither.
+- A Bakery pause overrides continuation and delivery. Follow the wind-down instructions and end the turn.`;
 
-Resolve ordinary details yourself. For consequential ambiguities or changes to intent, scope or acceptance criteria, request a decision with context and a recommendation via message with needsReply to your Bakery parent, or ask via Inbox as a root. Revisit affected plans after clarification. Independently re-review material approach changes. No routine human plan gate.
+export const thoroughReview = `## Thorough review
+Pause and recovery take precedence. Review grants no permissions.
 
-Validate each increment. Before checkpoint or finish, have an independent Pi subagent use the implementation-reviewer skill to review the exact diff and checks against the spec and plan. Provide the range, requirements, plan and evidence. For integration, review risks and combined behavior without repeating unchanged child reviews. Evaluate findings, fix substantive issues, rerun affected checks and repeat review for material changes. Record the reviewed range and outcome; reuse it for unchanged work. Don't claim completion with unresolved blockers.`;
+**Start or resume:** Treat the handoff as the spec. Read the item; reconcile decisions, reviews and remaining work with Git and deliveries. Keep the plan, questions, answers, decisions, review outcomes, delivered ranges, pending checks and next steps current on the item.
+
+**Plan:** Outline implementation and verification. Have an independent Pi subagent check coverage, feasibility, scope, risks and unnecessary complexity against the spec. Evaluate findings and revise. Reuse independently reviewed plans from interactive sessions or parents; review uncovered design. A spec alone requires full plan review. Pass reviewed portions and outcomes to children; rigor is inherited unless overridden.
+
+**Clarify:** Escalate consequential ambiguity or changes to intent, scope or acceptance criteria. Revisit affected plans after decisions. Independently re-review material approach changes. No routine human plan gate.
+
+**Before checkpoint or finish:** Validate each increment. Have an independent Pi subagent use implementation-reviewer on the exact diff and checks. Supply the range, requirements, plan and evidence. Review combined behavior and integration risks without repeating unchanged child reviews. Assess findings, fix substantive issues, rerun affected checks and repeat review after material changes. Record the reviewed range and outcome; reuse for unchanged work. Never claim completion with unresolved blockers.`;
 
 export function windDown() {
-	const pause = "Bakery pause requested. Stop at the nearest sensible point.";
-	return `${pause} Start no new work. Validate and commit coherent work on this branch when practical; preserve unfinished changes. Append progress, partial work, pending checks and next steps to your backlog item. End the turn without integration, landing, checkpoint, finish or suspend.`;
-}
-
-function assignmentPrefix(id: string) {
-	return `Bakery assignment ${id} `;
+	return `Bakery paused. Start no new work.
+1. Stop at the nearest sensible point. Validate and commit coherent work on this branch when practical; preserve unfinished changes.
+2. Append progress, partial work, pending checks and next steps to your item.
+3. End the turn. Do not integrate, land, checkpoint, finish or suspend.`;
 }
 
 // Legacy sessions and interrupted startups may lack an assignment.
-export function hasAssignment(id: string, branch: SessionEntry[]) {
+export function resumeState(id: string, branch: SessionEntry[]): Resume | undefined {
 	const legacy = `Bakery #${id}:\nBakery assignment ${id} `;
-	return branch.some(entry => {
-		if (entry.type !== "message" || entry.message.role !== "user") return false;
+	let state: Resume | undefined;
+	for (const entry of branch) {
+		if (entry.type !== "message" || entry.message.role !== "user") continue;
 		const { content } = entry.message;
-		const text = typeof content === "string" ? content : content.find(part => part.type === "text")?.text;
-		return text && (parseHeader(id, text)?.kind === "assignment" || text.startsWith(legacy));
-	});
+		const text = typeof content === "string" ? content : content.find(part => part.type === "text")?.text ?? "";
+		const kind = parseHeader(id, text)?.kind;
+		if (kind === "assignment" || text.startsWith(legacy)) state = "continue";
+		else if (state && kind === "pause") state = "paused";
+		else if (state && kind === "resume") state = "continue";
+	}
+	return state;
 }
 
 export function dependencyWarning(blocker: string) {
-	return `${blocker}. Do not do prerequisite-dependent work or deliver. Continue independent work only.`;
+	return `${blocker}. Continue independent work only. Checkpoint and finish are blocked.`;
 }
 
-export function assignment(item: BacklogItem, snapshot: StoreSnapshot, updates: string, delivery: ReturnType<typeof deliveryMode>, resume?: string) {
+type Resume = "paused" | "interrupted" | "continue";
+type Wait = { reason: string; wake: ReturnType<typeof wakeReason> };
+
+function wakeInstruction({ wake }: Wait) {
+	switch (wake) {
+		case "exhausted": return "Your wait ended without a new reply or child delivery. Reassess blockers and continue available work.";
+		case "question": return "Review the thread update. Continue available work, or suspend again if still waiting with nothing else to do.";
+		case "handoff": return "Review child progress before continuing dependent work.";
+		case "answer": return "Review the answer and continue the affected work.";
+		default: return "Reassess what remains blocked and continue available work.";
+	}
+}
+
+export function assignment(item: BacklogItem, snapshot: StoreSnapshot, update: ReturnType<typeof briefing>, delivery: ReturnType<typeof deliveryMode>, resume?: Resume, wait?: Wait) {
+	const { landing, rebaseHandoffs, branch } = item.bakery ?? {};
+	const parent = supervisor(snapshot, item);
+	const blocker = dependencyBlock(snapshot, item);
 	const requests = pending(snapshot);
 	const deferred = requests.filter(q => q.recipient === item.id && !unread(item, q.thread));
-	const blocker = dependencyBlock(snapshot, item);
-	updates = [blocker && dependencyWarning(blocker), ...deferred.map(messageText), updates].filter(Boolean).join("\n");
-	const recovery = `${item.bakery?.landing ? ` Recover interrupted ${item.bakery.landing.checkpoint ? "checkpoint" : "finish"} of ${item.bakery.landing.commit} before continuing.` : ""}${item.bakery?.rebaseHandoffs ? ` Revalidate and confirm retained child IDs in integrated: ${item.bakery.rebaseHandoffs.join(" ")}.` : ""}`;
 	const awaiting = requests.filter(q => q.origin === item.id).map(q => `${q.recipient} (thread ${q.thread.id})`);
-	if (awaiting.length) updates = `Still awaiting replies from ${awaiting.join(", ")}.\n${updates}`;
-	const parent = supervisor(snapshot, item);
-	const decisions = parent ? `Request decisions, including policy changes, from ${parent.id} via message with needsReply.`
-		: "Use ask for human decisions via Inbox, with full context and a recommendation. Only a human can answer guidance_change requests.";
-	const discretion = `Use message with your Bakery parent or direct children. Reply in the same thread, including to interactive sessions. Synthesize requests and relay decisions to children. ${decisions} Steering never grants permission or settles Inbox decisions. Denials stand; try authorized alternatives first. You may defer replies while other work is pending. Finish requires all requests answered in both directions.`;
-	if (resume) return `Resume task execution for ${item.id}.${updates ? "" : ` ${resume}`}${recovery}\n${discretion}\n${updates}`.trimEnd();
-	let depth = 1;
-	for (let parent = item.parent; parent && depth <= 5; parent = snapshot.items.get(parent)?.item.parent) depth++;
-	return `${assignmentPrefix(item.id)}(depth ${depth} of 5). Consult the backlog for dependencies, child deliveries, message threads and other context as needed. Reconcile existing files, Git history, pause notes and any interrupted actions before continuing. A Bakery pause overrides instructions to continue or deliver; follow the wind-down request and end the turn. Stay within the objective, repository rules and permissions. Preserve human decisions and acceptance criteria as you maintain the description. Do not publish or land changes yourself.${delivery === "local" ? " Checkpoint and finish rebase and land locally. If a task rebase is interrupted, inspect git status, resolve clear conflicts and continue the rebase in this worktree. Ask if intent is unclear. Revalidate after rebasing before retrying the same tool. Do not modify the primary checkout." : ""}
-
-Execute straightforward work yourself. Use Pi subagents readily for bounded investigation, independent judgment, review and isolated assistance. Create backlog children deliberately for outcomes deserving their own workspace, validation and handoff. To plan without scheduling, add a child with assignedTo: "". Delegate an open unassigned direct child with an assignedTo: "bakery" update alone. Each task works only in its home repository (repos[0]); other labels grant no permissions. Delegate work elsewhere to a child with that home, even if unlisted on your item. It starts from its own default branch and delivers under its own policy. Verify the required outcome before dependent work; on resume check deliveries and don't repeat landed work. Commit prerequisites before delegating: same-repository children start from your committed task branch tip at delegation, not your working changes or later commits. Give each enough context and acceptance criteria for a fresh agent. Plan incrementally; add dependencies only for required outputs. At maximum depth work directly or ask for help. Continue independent work after delegating. Integrate only same-home handoffs, never another repository’s commits. Use immutable handoff IDs, not branch tips. Check backlog read with section "checkpoints" for prior integrations. Merge if ancestry is intact; after a rebase or cherry-pick, compare ranges and apply only the delta since the last integrated child commit. Never replay a checkpoint on final notification. Validate the combined result and include rewritten child IDs in integrated on checkpoint or finish.
-
-${discretion} When no productive work remains, call suspend alone with a reason if awaiting a requested reply, human decision, direct child or prerequisite. Resume on messages, decisions and child updates. Commit to ${item.bakery?.branch} and validate. Use checkpoint for independently useful milestones, then continue on this branch. Only finish signals final delivery; call it with evidence even if the last checkpoint covers HEAD.${recovery} Only titles beginning with [non-code] allow findings and evidence instead of a commit. Neither an ordinary response nor a clean worktree signals completion.
-
-${updates}`;
+	const parts = [
+		blocker && dependencyWarning(blocker),
+		landing && `Recover the interrupted ${landing.checkpoint ? "checkpoint" : "finish"} of ${landing.commit} on ${landing.target} before continuing.`,
+		rebaseHandoffs && `Revalidate and confirm retained child IDs in integrated (empty array for none): ${rebaseHandoffs.join(" ")}.`,
+		update.recovery,
+	];
+	if (resume) {
+		if (resume === "paused") parts.push("Pause lifted. Read progress notes and inspect the worktree before continuing.");
+		else if (resume === "interrupted") parts.push("Interrupted execution. Check Git, the worktree and recorded progress before retrying anything.");
+		else if (!wait) parts.push("Check progress notes and inspect the worktree for interrupted work before continuing.");
+		if (wait) parts.push(`${wakeInstruction(wait)}\nYou suspended because: ${wait.reason}`);
+		parts.push(update.description);
+	} else {
+		let depth = 1;
+		for (let id = item.parent; id && depth <= 5; id = snapshot.items.get(id)?.item.parent) depth++;
+		parts.push(`## ${item.title}\n${item.body}`,
+			`Home: ${item.repos[0]} · Branch: ${branch} · Delivery: ${delivery} · Depth: ${depth} of 5`,
+			"Check existing work, Git history and prior deliveries before starting.");
+	}
+	if (parent) parts.push(`Supervisor: ${parent.id}`);
+	for (const request of deferred) parts.push(messageText(request));
+	parts.push(update.updates);
+	if (awaiting.length) parts.push(`Still awaiting replies from ${awaiting.join(", ")}.`);
+	return parts.filter(Boolean).join("\n\n");
 }

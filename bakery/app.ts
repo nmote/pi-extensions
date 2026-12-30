@@ -7,14 +7,14 @@ import { assertAvailable, type BacklogStore, type StoreSnapshot } from "../exts/
 import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { supervisor } from "../exts/bakery/start.ts";
 import { briefing, mutateTask } from "../exts/backlog/task.ts";
-import { freshRecipients, pending } from "../exts/backlog/threads.ts";
+import { freshRecipients, pending, wakeReason } from "../exts/backlog/threads.ts";
 import { expandHome } from "../exts/backlog/repo.ts";
 import { publishActivity } from "../exts/shared/bakery-groups.ts";
 import { workerLimits } from "./policy.ts";
 import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View, warningBanner } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
 import { envelope } from "./protocol.ts";
-import { assignment, dependencyWarning, hasAssignment } from "./prompt.ts";
+import { assignment, dependencyWarning, resumeState } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
 
@@ -264,12 +264,11 @@ export class Bakery implements App {
 			await assertStoreAvailable(this.store, id, signal);
 			const ws = await workspace(this.store, stored.item, signal);
 			if (ws.release) this.held.set(id, ws.release);
-			let resume: string | undefined;
-			if (ws.sessionFile && hasAssignment(id, SessionManager.open(ws.sessionFile).getBranch())) {
+			let resume = ws.sessionFile ? resumeState(id, SessionManager.open(ws.sessionFile).getBranch()) : undefined;
+			if (resume) {
 				const prior = this.state.recent.find(run => run.session === ws.session);
-				resume = prior?.outcome === "paused" ? "Pause lifted; check progress notes."
-					: prior && !prior.suspended ? "Retry after interruption; reconcile unfinished work."
-					: "Recover from the last recorded progress and check for interrupted work.";
+				if (prior?.outcome === "paused") resume = "paused";
+				else if (prior && !prior.suspended) resume = "interrupted";
 			}
 			const changed = new Error("Assignment changed during startup");
 			if (stored.item.status === "open") {
@@ -287,12 +286,13 @@ export class Bakery implements App {
 					throw new Error("Workspace changed during startup");
 				}
 				if (data.sessions?.at(-1) !== ws.session) (data.sessions ??= []).push(ws.session);
+				const wait = data.wait && { reason: data.wait.reason, wake: wakeReason(snapshot, id) };
 				delete data.wait;
 				if (!resume) delete data.reviewed;
 				if (run.recovery) data.recovery = { reason: run.recovery, seen: false };
 				else if (data.recovery?.seen) delete data.recovery;
 				const updates = briefing(item, snapshot);
-				const text = assignment(item, snapshot, updates.text, delivery, resume);
+				const text = assignment(item, snapshot, updates, delivery, resume, wait);
 				return { receipt: updates.receipt, parent: supervisor(snapshot, item)?.id, blocker: dependencyBlock(snapshot, item),
 					prompt: envelope(id, resume ? "resume" : "assignment", text, updates.receipt) };
 			});
@@ -335,8 +335,8 @@ export class Bakery implements App {
 				const updates = briefing(current.item, snapshot);
 				const next = supervisor(snapshot, current.item)?.id;
 				if (dependency !== blocker || updates.receipt !== sent || parent !== next) {
-					const warning = dependency === blocker ? "" : dependency ? dependencyWarning(dependency) : "Prerequisites complete.";
-					const route = parent === next ? "" : next ? `Message ${next} for decisions.` : "No active supervisor. Use ask for decisions.";
+					const warning = dependency === blocker ? "" : dependency ? dependencyWarning(dependency) : "Prerequisites complete. Resume dependent work.";
+					const route = parent === next ? "" : next ? `Supervisor changed. Message ${next} with needsReply for decisions.` : "No active supervisor. Use ask for decisions.";
 					parent = next;
 					blocker = dependency;
 					sent = updates.receipt;
