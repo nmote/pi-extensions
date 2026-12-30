@@ -6,14 +6,14 @@ import { runBacklogOperations } from "../exts/backlog/operations.ts";
 import { assertAvailable, type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { supervisor } from "../exts/bakery/start.ts";
-import { briefing, mutateTask } from "../exts/backlog/task.ts";
+import { briefing, mutateTask, steering } from "../exts/backlog/task.ts";
 import { freshRecipients, pending, wakeReason } from "../exts/backlog/threads.ts";
 import { expandHome } from "../exts/backlog/repo.ts";
 import { publishActivity } from "../exts/shared/bakery-groups.ts";
 import { workerLimits } from "./policy.ts";
 import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View, warningBanner } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
-import { envelope } from "./protocol.ts";
+import { envelope, parseHeader } from "./protocol.ts";
 import { assignment, dependencyWarning, resumeState } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
 import { workspace } from "./workspace.ts";
@@ -95,6 +95,9 @@ interface Job {
 	monitor?: (snapshot: StoreSnapshot) => void;
 	done?: Promise<void>;
 }
+
+// Bound the ordinary Pi queue so a burst can't indefinitely delay control messages.
+const steeringWindow = 3;
 
 export class Bakery implements App {
 	private readonly listeners = new Set<() => void>();
@@ -293,7 +296,7 @@ export class Bakery implements App {
 				else if (data.recovery?.seen) delete data.recovery;
 				const updates = briefing(item, snapshot);
 				const text = assignment(item, snapshot, updates, delivery, resume, wait);
-				return { receipt: updates.receipt, parent: supervisor(snapshot, item)?.id, blocker: dependencyBlock(snapshot, item),
+				return { parent: supervisor(snapshot, item)?.id, blocker: dependencyBlock(snapshot, item),
 					prompt: envelope(id, resume ? "resume" : "assignment", text, updates.receipt) };
 			});
 			if (!start || job.pausing) return;
@@ -301,14 +304,23 @@ export class Bakery implements App {
 			await assertStoreAvailable(this.store, id, signal);
 			startSession(this.state.recent, run, ws.session);
 			if (ws.poolGrowth) append(run, { kind: "bakery", text: ws.poolGrowth });
-			let sent = start.receipt;
+			let dispatched = false;
+			const inFlight = new Map<string, string | undefined>();
+			const queued = new Set<string>();
 			const worker = job.worker = this.startWorker({ ...ws, store: this.store, id, delivery, prompt: start.prompt, onEvent: event => {
 				if (event.type === "pause_compaction_failed") {
 					const text = `#${id} pause compaction failed: ${event.error}`;
 					append(run, { kind: "error", text });
 					return this.notice(text);
 				}
-				if (event.type === "message_end" && event.message.role === "user") sent = undefined;
+				if (event.type === "message_end") {
+					const { message } = event;
+					const header = message.role === "user" ? parseHeader(id, message.content) : undefined;
+					if (header?.kind === "assignment" || header?.kind === "resume") dispatched = true;
+					if (header?.kind === "steer" && header.receipt) inFlight.delete(header.receipt);
+					// The extension handled this receipt before RPC emitted message_end. Discard any older read.
+					if (header || (message.role === "toolResult" && message.details?.receipt)) this.wake.abort();
+				}
 				if (activity(run, event)) this.notify();
 			} });
 			this.notify();
@@ -332,16 +344,27 @@ export class Bakery implements App {
 					void worker.pause().catch(failed);
 					return;
 				}
-				const updates = briefing(current.item, snapshot);
 				const next = supervisor(snapshot, current.item)?.id;
-				if (dependency !== blocker || updates.receipt !== sent || parent !== next) {
+				if (dependency !== blocker || parent !== next) {
 					const warning = dependency === blocker ? "" : dependency ? dependencyWarning(dependency) : "Prerequisites complete. Resume dependent work.";
 					const route = parent === next ? "" : next ? `Supervisor changed. Message ${next} with needsReply for decisions.` : "No active supervisor. Use ask for decisions.";
 					parent = next;
 					blocker = dependency;
-					sent = updates.receipt;
-					const text = [warning, route, updates.text].filter(Boolean).join("\n");
-					if (text) void worker.steer(envelope(id, "steer", text, updates.receipt)).catch(failed);
+					void worker.steer(envelope(id, "steer", [warning, route].filter(Boolean).join("\n"))).catch(failed);
+				}
+				if (!dispatched) return;
+				// Preserve discovery order across scans, but render only events still outstanding.
+				const events = new Map(steering(current.item, snapshot).map(e => [e.receipt, e]));
+				for (const key of queued) if (!events.has(key)) queued.delete(key);
+				for (const key of events.keys()) if (!inFlight.has(key)) queued.add(key);
+				for (const key of queued) {
+					if (inFlight.size >= steeringWindow) break;
+					const { latest, text } = events.get(key)!;
+					// Don't queue superseded revisions behind a still-pending version of the same state.
+					if (latest && [...inFlight.values()].includes(latest)) continue;
+					queued.delete(key);
+					inFlight.set(key, latest);
+					void worker.steer(envelope(id, "steer", text, key)).catch(failed);
 				}
 			};
 			run.outcome = await worker.done;

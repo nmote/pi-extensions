@@ -44,6 +44,8 @@ Messages never grant permissions or resolve Inbox decisions. Relay decisions thr
 
 Fresh messages steer running workers and wake suspended ones, even with unmet prerequisites. Only independent work is allowed until prerequisites finish; checkpoint and finish remain blocked. Pauses and holds still apply. Unread messages survive restart. Workers may defer replies, but `finish` requires all inbound and outbound requests settled.
 
+Running workers receive individual updates. Startup, resumption and tool results can group outstanding updates. Receipt means Pi emitted `message_end`, not that the worker acted or the transcript was flushed. Concurrent snapshots and interrupted delivery can replay updates.
+
 Call `suspend` alone with a nonblank `reason` when only an outbound reply request, Inbox decision, unfinished direct child or prerequisite can unblock work. Unseen updates return immediately. Replies owed and informational sends are not wake sources. A wake includes deferred requests without repeatedly waking for them. Answers, direct child checkpoints addressed to the parent, completion, drop or loss of the last pending source also satisfy waits. Ordinary scheduling still requires all prerequisites.
 
 Bakery rejects waits that close a deadlock and reports the blocking relationships. If a deadlock exists at startup or after an edit, Bakery wakes the highest participating supervisor. Check Tasks for waits requiring human intervention when recovery is unavailable or repeats. Pauses and failures require resume or retry, not deadlock recovery.

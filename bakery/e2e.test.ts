@@ -51,9 +51,10 @@ async function run(count: number, { liveCosts, pauseAfterTool, steer }: {
 			app.subscribe(() => {
 				const { recent, notice, active } = app.view();
 				if (steer && steer.every(id => active.find(r => r.id === id)?.activity.some(a => a.kind === "tool" && a.name === "message" && a.status === "success"))) {
-					void runBacklogOperations(store, steer.map(id => ({
-						action: "message", id, text: `Report progress ${id}`, needsReply: true,
-					})), interactive).catch(fail);
+					void runBacklogOperations(store, steer.flatMap(id => [
+						...[1, 2, 3].map(n => ({ action: "message" as const, id, text: `Update ${n} for ${id}` })),
+						{ action: "message" as const, id, text: `Report progress ${id}`, needsReply: true },
+					]), interactive).catch(fail);
 					steer = undefined;
 				}
 				for (const run of active) {
@@ -316,7 +317,8 @@ try {
 	for (const id of children) {
 		assert.ok(supervisorPrompt.includes(`Message from ${id}`));
 		const child = steered.find(r => r.id === id)!;
-		assert.ok(child.activity.some(a => a.kind === "bakery" && a.text.includes(`Report progress ${id}`)));
+		const updates = child.activity.flatMap(a => a.kind === "bakery" && parseHeader(id, a.text)?.kind === "steer" ? [a.text] : []);
+		assert.deepEqual(updates.map(text => text.match(/Update \d|Report progress/g)), [["Update 1"], ["Update 2"], ["Update 3"], ["Report progress"]]);
 		const threadId = (await store.load()).items.get(id)!.item.bakery!.threads!.find(t => t.messages[0].text === `Report progress ${id}`)!.id;
 		const read = await runBacklogOperations(store, [{ action: "read", id, threadId }], { cwd: first });
 		assert.match(read.join("\n"), new RegExp(`Report progress ${id}.*Still working ${id}`, "s"));

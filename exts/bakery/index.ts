@@ -152,9 +152,10 @@ export default function bakery(pi: ExtensionAPI) {
 		if (message.role === "toolResult") {
 			if (message.isError || !["checkpoint", "finish", "suspend"].includes(message.toolName)) return;
 		} else if (!ready || message.role !== "user") return;
-		const receipt = message.role === "user"
-			? parseHeader(id, message.content)?.receipt
-			: (message.details as { receipt?: string } | undefined)?.receipt;
+		const header = message.role === "user" ? parseHeader(id, message.content) : undefined;
+		const receipt = message.role === "user" ? header?.receipt : (message.details as { receipt?: string } | undefined)?.receipt;
+		const scope = message.role === "user" ? (header?.kind === "steer" ? "steer" : "full")
+			: message.toolName === "suspend" ? "full" : "updates";
 		await mutateTask(store, id, (item, snapshot) => {
 			assertAvailable(snapshot, id);
 			if (!assigned(item) || item.bakery?.wait || item.bakery?.sessions?.at(-1) !== sessionId) return;
@@ -162,7 +163,7 @@ export default function bakery(pi: ExtensionAPI) {
 				const isRoot = !supervisor(snapshot, item);
 				if (pi.getActiveTools().includes("ask") !== isRoot) setTools(isRoot);
 			}
-			acknowledge(item, snapshot, receipt, message.role === "user" || message.toolName === "suspend" ? "full" : "updates");
+			acknowledge(item, snapshot, receipt, scope);
 		});
 	});
 	pi.on("agent_settled", (event, ctx) => {

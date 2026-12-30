@@ -211,6 +211,7 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 		if (!closed) heartbeat = setTimeout(() => check().catch(fail), timeout);
 	}
 	const started = start().catch(fail);
+	let submissions = started;
 	const done = result.then(async outcome => {
 		if (registered && (outcome instanceof Error || outcome === "interrupted")) {
 			await rpc.send({ type: "clear_queue" }, 1_000).catch(() => {});
@@ -246,11 +247,14 @@ export function launch(opts: LaunchOptions, fixture: Fixture = {}): Worker {
 				await steerPrompt(envelope(opts.id, "pause", windDown()));
 			} catch (error) { fail(error); }
 		},
-		async steer(text) {
-			await started;
-			if (closed || terminal || pausing) return;
-			await assertStoreAvailable(opts.store, opts.id);
-			if (!closed && !terminal && !pausing) await steerPrompt(text).catch(fail);
+		steer(text) {
+			// Serialize RPC acceptance, not delivery: concurrent store checks may finish out of order.
+			submissions = submissions.then(async () => {
+				if (closed || terminal || pausing) return;
+				await assertStoreAvailable(opts.store, opts.id);
+				if (!closed && !terminal && !pausing) await steerPrompt(text);
+			});
+			return submissions;
 		},
 	};
 }

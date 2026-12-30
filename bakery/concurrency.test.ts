@@ -10,6 +10,7 @@ import { acknowledge, mutateTask } from "../exts/backlog/task.ts";
 import { freshRecipients, sendMessage } from "../exts/backlog/threads.ts";
 import { parseHeader } from "./protocol.ts";
 import { Bakery } from "./app.ts";
+import type { LaunchOptions } from "./worker.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-slots-")));
 const repo = join(home, "capped"), other = join(home, "other");
@@ -20,7 +21,15 @@ const starts: string[] = [];
 const steered: { id: string; text: string }[] = [];
 const pauses: string[] = [];
 const settle = new Map<string, () => void>();
-const app = new Bakery(store, ({ id }) => {
+const workers = new Map<string, LaunchOptions>();
+async function receive(id: string, text = workers.get(id)!.prompt) {
+	const header = parseHeader(id, text)!;
+	await mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, header.receipt, header.kind === "steer" ? "steer" : "full"));
+	workers.get(id)!.onEvent({ type: "message_end", message: { role: "user", content: text } });
+}
+const app = new Bakery(store, opts => {
+	const { id } = opts;
+	workers.set(id, opts);
 	starts.push(id);
 	live.add(id);
 	let stop!: () => void;
@@ -91,27 +100,48 @@ try {
 	assert.deepEqual(starts.slice(2), [b2, a2, a1]);
 	app.retry(b1);
 	assert.deepEqual([...app.view().errors.keys()], [a2]);
+	const revise = (title: string) => runBacklogOperations(store, [{ action: "update", id: b2, title }], { cwd: repo });
+	const descriptions = () => steered.filter(s => s.id === b2 && s.text.includes("external edits"));
+	await revise("Revision A");
+	await until(() => app.view().snapshot.items.get(b2)?.item.title === "Revision A");
+	assert.equal(descriptions().length, 0, "wait for the startup snapshot before steering");
+	await receive(b2);
+	await until(() => descriptions().length > 0);
+	await revise("Revision B");
+	await until(() => app.view().snapshot.items.get(b2)?.item.title === "Revision B");
+	await revise("Revision A");
+	await until(() => app.view().snapshot.items.get(b2)?.item.title === "Revision A");
+	assert.equal(descriptions().length, 1, "don't leave stale B queued after a reversion");
+	await receive(b2, descriptions()[0].text);
 	const question = await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, b2, parent, "Which branch?", undefined, true));
 	await until(() => freshRecipients(app.view().snapshot).has(parent));
-	await runBacklogOperations(store, [
-		{ action: "update", id: b2, dependsOn: [b1] },
-		{ action: "message", id: b2, text: "Checkpoint partial work" },
-	], { cwd: repo, interactive: true, sessionId: "operator" });
-	const steering = () => steered.find(s => s.id === b2 && s.text.includes("Checkpoint partial work"));
-	await until(() => !!steering());
-	assert.match(steering()!.text, /independent work only/);
+	await mutateTask(store, b2, (_, snapshot) => {
+		let thread: string | undefined;
+		for (const text of ["Notice A", "Notice B", "Notice C", "Notice D"]) {
+			thread = sendMessage(snapshot, "session:operator", b2, text, thread).id;
+		}
+	});
+	const notices = () => steered.filter(s => s.id === b2 && s.text.includes("Notice "));
+	await until(() => notices().length >= 3);
+	await runBacklogOperations(store, [{ action: "update", id: b2, dependsOn: [b1] }], { cwd: repo });
+	await until(() => steered.some(s => s.id === b2 && s.text.includes("independent work only")));
+	assert.equal(notices().length, 3, "control changes bypass a full steering window");
 	assert.deepEqual(live, new Set([a1, b2]), "interactive steering reaches a running child without preemption");
-	await mutateTask(store, b2, (item, snapshot) => acknowledge(item, snapshot, parseHeader(b2, steering()!.text)?.receipt));
+	await receive(b2, notices()[0].text);
+	await until(() => notices().length >= 4);
+	for (const notice of notices().slice(1)) await receive(b2, notice.text);
+	assert.deepEqual(notices().map(s => s.text.match(/Notice ./g)), [["Notice A"], ["Notice B"], ["Notice C"], ["Notice D"]]);
 	await runBacklogOperations(store, [{ action: "update", id: b2, dependsOn: [] }], { cwd: repo });
 	app.interrupt(a1);
 	await until(() => live.has(parent));
 	assert(live.has(b2), "an unread message outranks b1 while the requester runs");
+	await receive(parent);
 	await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, parent, b2, "main", question.id));
 	await until(() => steered.some(s => s.id === b2 && s.text.includes("main")));
 	await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, b2, parent, "Which remote?", question.id, true));
 	const followUp = () => steered.find(s => s.id === parent && s.text.includes("Which remote?"));
 	await until(() => !!followUp());
-	await mutateTask(store, parent, (item, snapshot) => acknowledge(item, snapshot, parseHeader(parent, followUp()!.text)?.receipt));
+	await receive(parent, followUp()!.text);
 	assert.equal(starts.filter(id => id === parent).length, 1, "the running supervisor receives the follow-up in place");
 	await mutateTask(store, b2, (_, snapshot) => sendMessage(snapshot, parent, b2, "origin", question.id));
 	app.interrupt(b2);

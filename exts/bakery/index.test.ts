@@ -25,7 +25,7 @@ function worker() {
 	Object.assign(process.env, { BAKERY_ID: id, BAKERY_SESSION: session, BAKERY_MODE: "task", BAKERY_ROOT: cwd, PI_BACKLOG_DIR: store.dir });
 	const tools = new Map<string, any>();
 	const notices: string[] = [];
-	let busy = false;
+	let busy = false, queued = false;
 	let messageEnd: (event: object) => Promise<void>;
 	bakery({
 		on(name: string, handler: typeof messageEnd) { if (name === "message_end") messageEnd = handler; },
@@ -34,10 +34,10 @@ function worker() {
 		registerTool(tool: { name: string }) { tools.set(tool.name, tool); },
 	} as unknown as ExtensionAPI);
 	const ctx = {
-		cwd, hasPendingMessages: () => false, sessionManager: { getBranch: () => [] },
+		cwd, hasPendingMessages: () => queued, sessionManager: { getBranch: () => [] },
 		ui: { notify(text: string) { notices.push(JSON.parse(text.slice("bakery:".length)).type); } },
 	};
-	return { notices, tools, setBusy(value: boolean) { busy = value; },
+	return { notices, tools, setQueued(value: boolean) { queued = value; }, setBusy(value: boolean) { busy = value; },
 		async call(name: string, params: object, interrupt = false) {
 			const result = await tools.get(name).execute("call", params, undefined, undefined, ctx);
 			if (!interrupt) await messageEnd({ message: { role: "toolResult", toolName: name, details: result.details, content: [{ type: "text", text: "Reworded result" }] } });
@@ -162,6 +162,11 @@ try {
 	const questions = await mutateTask(store, child, (_, snapshot) => ["How?", "When?"].map(text => sendMessage(snapshot, child, id, text, undefined, true)));
 	await mutateTask(store, id, item => { delete item.bakery!.wait; item.dependsOn = [child]; });
 	const supervisor = worker();
+	supervisor.setQueued(true);
+	for (const name of ["checkpoint", "finish", "suspend"]) {
+		await assert.rejects(supervisor.call(name, name === "suspend" ? { reason: "Decision" } : input), /queued messages/);
+	}
+	supervisor.setQueued(false);
 	const race = await supervisor.call("suspend", { reason: "Decision" }, true);
 	assert.match(race.content[0].text, /Not suspended.*How\?.*When\?/s);
 	assert.deepEqual((await supervisor.call("suspend", { reason: "Decision" })).content, race.content);
