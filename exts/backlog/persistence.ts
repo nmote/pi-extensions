@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { meta, setMeta } from "./db.ts";
-import type { Alternative, Conflict, CostEntry, HistoryRecord, Version } from "./history.ts";
+import { decode, encode } from "./delta.ts";
+import type { Alternative, Conflict, CostEntry, HistoryRecord, StoredRecord, Version } from "./history.ts";
 import { isItemId, parseItem, revisionOf } from "./item.ts";
 import { prerequisites, project, resolution } from "./replay.ts";
 
@@ -23,7 +24,7 @@ export function transaction(db: DatabaseSync): HistoryRecord {
 		baseline: meta(db, "baseline"), changes: {}, requires: [] };
 }
 
-export function remember(db: DatabaseSync, record: HistoryRecord, local: boolean) {
+export function remember(db: DatabaseSync, record: StoredRecord, local: boolean) {
 	db.prepare("INSERT INTO history VALUES (?,?,?,?,?)").run(record.id, record.writer, record.seq, JSON.stringify(record), Number(local));
 }
 
@@ -65,7 +66,11 @@ export function change(db: DatabaseSync, writes: Record<string, string | null>) 
 	if (!updates.size) return;
 	const effective = Object.fromEntries(Array.from(updates, ([id, value]) => [id, value.content]));
 	record.requires = prerequisites(previous, effective, () => itemHistory(db));
-	remember(db, record, true);
+	const head = db.prepare("SELECT body FROM history WHERE id=?");
+	remember(db, encode(record, previous, id => {
+		const row = head.get(id);
+		return row && JSON.parse(String(row.body));
+	}), true);
 	const unresolved = conflicts(db);
 	if (!unresolved.length) return apply(db, updates);
 	// A valid change to the provisional graph can invalidate a different alternative.
@@ -76,8 +81,14 @@ export function change(db: DatabaseSync, writes: Record<string, string | null>) 
 }
 
 function itemHistory(db: DatabaseSync): HistoryRecord[] {
-	return db.prepare(`SELECT body FROM history WHERE json_extract(body,'$.charges') IS NULL
-		OR json_extract(body,'$.migration')=1`).all().map(row => JSON.parse(String(row.body)));
+	const records = new Map<string, HistoryRecord>();
+	const rows = db.prepare(`SELECT body FROM history WHERE json_extract(body,'$.charges') IS NULL
+		OR json_extract(body,'$.migration')=1 ORDER BY writer,seq`);
+	for (const row of rows.iterate()) {
+		const record = decode(JSON.parse(String(row.body)), records);
+		records.set(record.id, record);
+	}
+	return [...records.values()];
 }
 
 /** Charges never participate in item conflicts or require item replay. */

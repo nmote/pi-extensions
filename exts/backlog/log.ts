@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { TextDecoder } from "node:util";
 import { meta, setMeta } from "./db.ts";
-import type { HistoryRecord } from "./history.ts";
+import type { HistoryRecord, StoredRecord } from "./history.ts";
 import { isItemId, parseItem } from "./item.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -31,11 +31,17 @@ function ids(value: unknown): value is string[] {
 	return Array.isArray(value) && value.every(id => typeof id === "string" && uuid.test(id));
 }
 
-function validate(record: HistoryRecord, writer: string) {
-	if (record.version !== 1) throw new Error(`Unsupported transaction version ${record.version}; upgrade Pi extensions`);
-	if (record.writer !== writer || !uuid.test(record.id) || !Number.isSafeInteger(record.seq) || record.seq < 1 ||
+function revision(value: unknown) {
+	return typeof value === "string" && /^[a-f0-9]{12}$/.test(value);
+}
+
+function validate(record: StoredRecord, writer: string) {
+	const { version } = record;
+	if (version !== 1 && version !== 2) throw new Error(`Unsupported transaction version ${version}; upgrade Pi extensions`);
+	if (record.writer !== writer || typeof record.id !== "string" || !uuid.test(record.id) ||
+		!Number.isSafeInteger(record.seq) || record.seq < 1 ||
 		!ids(record.requires) || !record.changes || typeof record.changes !== "object" || Array.isArray(record.changes) ||
-		(record.baseline !== undefined && !uuid.test(record.baseline)) ||
+		(record.baseline !== undefined && (typeof record.baseline !== "string" || !uuid.test(record.baseline))) ||
 		(record.migration !== undefined && (record.migration !== true || record.seq !== 1 || record.baseline || record.resolution)) ||
 		(record.charges !== undefined && (!Array.isArray(record.charges) || (!record.migration && Object.keys(record.changes).length)))) {
 		throw new Error("Malformed backlog transaction");
@@ -44,12 +50,23 @@ function validate(record: HistoryRecord, writer: string) {
 		const { reviewed, accepted } = record.resolution;
 		if (!ids(reviewed) || !ids(accepted) || accepted.some(id => !reviewed.includes(id))) throw new Error("Invalid resolution");
 	}
+	let hasDelta = false;
 	for (const [id, change] of Object.entries(record.changes)) {
-		if (!isItemId(id) || !ids(change.bases) || (change.before !== null && !/^[a-f0-9]{12}$/.test(change.before))) {
+		if (!isItemId(id) || !change || !ids(change.bases) || (change.before !== null && !revision(change.before))) {
 			throw new Error(`Invalid change for ${id}`);
 		}
-		if (change.content !== null) parseItem(id, change.content);
+		if ("content" in change) {
+			if ("after" in change || "delta" in change || (change.content !== null && typeof change.content !== "string")) {
+				throw new Error(`Invalid snapshot for ${id}`);
+			}
+			if (change.content !== null) parseItem(id, change.content);
+		} else {
+			if (record.version !== 2 || record.migration || record.resolution || change.bases.length !== 1 ||
+				!change.before || !revision(change.after) || !Array.isArray(change.delta)) throw new Error(`Invalid delta for ${id}`);
+			hasDelta = true;
+		}
 	}
+	if (record.version === 2 && !hasDelta) throw new Error("Missing delta in v2 transaction");
 }
 
 interface Cursor { offset: number; seq: number; hash: string; stamp?: string }
@@ -114,7 +131,7 @@ export function verifyBaseline(dir: string, db: DatabaseSync, record: HistoryRec
 /** Cursors and new history rows commit in the caller's transaction. Never edit imported files. */
 export function importLogs(dir: string, db: DatabaseSync) {
 	const root = join(dir, "sync");
-	const records: HistoryRecord[] = [], warnings: string[] = [];
+	const records: StoredRecord[] = [], warnings: string[] = [];
 	const writers = new Set(existsSync(root) ? readdirSync(root).filter(name => !name.startsWith(".")) : []);
 	for (const row of db.prepare("SELECT DISTINCT writer FROM history").all()) writers.add(String(row.writer));
 	const local = meta(db, "writer");

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { meta, open } from "./db.ts";
 import type { Conflict } from "./history.ts";
 import { loadGuidance } from "./guidance.ts";
 import { runBacklogOperations } from "./operations.ts";
@@ -201,20 +203,100 @@ async function exchange(t: TestContext) {
 	assert.equal((await b.load()).items.get(x)?.item.title, "After rebuild");
 }
 
+function records(store: BacklogStore) {
+	return readFileSync(segment(store), "utf8").trimEnd().split("\n").slice(1).map(line => JSON.parse(line));
+}
+
+async function compact(t: TestContext) {
+	const a = machine(t), b = machine(t), fresh = machine(t);
+	const text = (title: string, middle: string, parent?: string) => item(x, title, {
+		body: "🪴e\u0301".repeat(80) + middle + "漢字\r\n".repeat(100) + title, parent,
+	});
+	await put(a, text("base", "first"), item(y));
+	copy(a, b);
+	await clean(b);
+	const edited = text("edited", "🌏", y);
+	await put(a, edited, item(z));
+	const mixed = records(a)[1];
+	assert.equal(mixed.version, 2);
+	assert.ok(mixed.changes[x].delta.filter(Array.isArray).length >= 2);
+	assert.equal(mixed.changes[z].content, formatItem(item(z)));
+	copy(a, b);
+	await clean(b);
+	assert.equal((await b.load()).items.get(x)!.revision, revisionOf(formatItem(edited)));
+	await put(a, text("left", "left"));
+	await put(b, text("right", "right"));
+	assert.equal(records(b)[0].version, 1); // cross-writer base
+	await put(b, text("final", "right"));
+	assert.equal(records(b)[1].version, 2);
+	copy(b, a);
+	const dispute = await conflict(a);
+	const winner = formatItem(text("final", "right"));
+	await a.resolve(dispute, dispute.options.find(o => o.values[x].content === winner)!);
+	assert.equal(records(a).at(-1).version, 1);
+	await a.commit(new Map(), [y]); // prerequisite traversal through the selected delta
+	assert.ok(records(a).at(-1).requires.includes(records(b)[0].id));
+	copy(a, fresh);
+	await clean(fresh);
+	assert.deepEqual(await state(fresh), await state(a));
+	assert.equal((await fresh.load()).items.get(x)!.revision, revisionOf(winner));
+}
+
+async function corruption(t: TestContext) {
+	const a = machine(t), b = machine(t);
+	await clean(b);
+	const large = (title: string) => item(x, title, { body: "x".repeat(400) });
+	await put(a, large("first"));
+	await put(a, large("second"));
+	await put(a, large("third"));
+	copy(a, b);
+	const file = segment(a, b);
+	const original = readFileSync(file, "utf8");
+	const [header, first, second, third] = original.trimEnd().split("\n").map(line => JSON.parse(line));
+	const db = open(b.dir);
+	t.after(() => db.close());
+	second.requires.push(randomUUID());
+	const valid = third.changes[x];
+	const corrupt = [
+		{ ...third, version: 1 }, { ...third, changes: {} }, { ...third, resolution: { reviewed: [], accepted: [] } },
+		...[{ content: null }, { bases: [] }, { bases: [first.id, second.id] }, { bases: [third.id] },
+			{ bases: [first.id] }, { before: "000000000000" }, { after: "000000000000" },
+			{ delta: ["broken"], after: revisionOf("broken") },
+			...[null, {}, [0], [0, 1, 2], [-1, 1], [0, 0], [0, 1.5], [0, 2 ** 53], [500, 500]].map(op => ({ delta: [op] })),
+		].map(patch => ({ ...third, changes: { [x]: { ...valid, ...patch } } })),
+	];
+	for (const record of corrupt) {
+		writeFileSync(file, [header, first, second, record].map(row => JSON.stringify(row) + "\n").join(""));
+		await assert.rejects(b.sync(), /delta|snapshot|title/i);
+		assert.equal(meta(db, `cursor:${first.writer}`), undefined);
+		assert.equal(db.prepare("SELECT 1 FROM history").get(), undefined);
+	}
+	writeFileSync(file, original);
+	await clean(b);
+	assert.deepEqual(await state(b), await state(a));
+}
+
 async function exportRetry(t: TestContext) {
 	const a = machine(t), b = machine(t);
-	await put(a, item(x));
+	const body = "body".repeat(100);
+	await put(a, item(x, "Initial", { body }));
 	const sync = join(a.dir, "sync");
 	renameSync(sync, `${sync}.offline`);
 	writeFileSync(sync, "unavailable");
 	const warnings: string[] = [];
 	a.onWarning = message => warnings.push(message);
-	await put(a, item(x, "Committed"));
+	await put(a, item(x, "Committed", { body }));
 	assert.match(warnings.join(" "), /export/i);
 	assert.equal((await a.load()).items.get(x)?.item.title, "Committed");
 	rmSync(sync);
 	renameSync(`${sync}.offline`, sync);
+	const db = open(a.dir);
+	const pending = String(db.prepare("SELECT body FROM history WHERE pending=1").get()!.body);
+	db.close();
+	assert.equal(JSON.parse(pending).version, 2);
+	writeFileSync(segment(a), pending.slice(0, -10), { flag: "a" });
 	await clean(new BacklogStore(a.dir));
+	assert.ok(readFileSync(segment(a), "utf8").endsWith(pending + "\n"));
 	copy(a, b);
 	await clean(b);
 	assert.deepEqual(await state(b), await state(a));
@@ -399,6 +481,8 @@ else {
 	test("cutover validates, resumes archival and defers secondary migration until the baseline arrives", migration);
 	test("migration preserves deep legacy paths without allowing new or restored violations", legacyDepth);
 	test("interleaved writes, charges and edge removals survive replay and identity reuse", exchange);
+	test("mixed deltas survive incremental import, competing edits, resolution and rebuild", compact);
+	test("invalid deltas behind pending dependencies roll back the whole import", corruption);
 	test("failed export leaves a committed outbox for restart", exportRetry);
 	test("concurrent GitHub PR claims conflict through resolution and replay", ownership);
 	test("overlapping batches and competing decisions converge across three writers and fresh replay", conflicts);

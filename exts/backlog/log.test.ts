@@ -58,7 +58,7 @@ test("a gap, unknown version or replacement cannot silently advance a remote cur
 	const last = JSON.parse(complete.slice(original.length));
 	writeFileSync(target, original + JSON.stringify({ ...last, seq: 3 }) + "\n");
 	assert.match((await to.sync()).warnings.join(), /sequence/);
-	writeFileSync(target, original + JSON.stringify({ ...last, version: 2 }) + "\n");
+	writeFileSync(target, original + JSON.stringify({ ...last, version: 3 }) + "\n");
 	await assert.rejects(to.sync(), /upgrade/);
 	writeFileSync(target, complete.replace('"cost":1', '"cost":9'));
 	await assert.rejects(to.sync(), /changed/);

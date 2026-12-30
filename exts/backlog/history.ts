@@ -24,6 +24,20 @@ export interface HistoryRecord {
 	resolution?: { reviewed: string[]; accepted: string[] };
 }
 
+export type Delta = (string | [number, number])[];
+
+export interface DeltaChange {
+	bases: string[];
+	before: string;
+	after: string;
+	delta: Delta;
+}
+
+export type StoredRecord = HistoryRecord | (Omit<HistoryRecord, "version" | "changes"> & {
+	version: 2;
+	changes: Record<string, Change | DeltaChange>;
+});
+
 export interface Version {
 	content: string | null;
 	heads: string[];
