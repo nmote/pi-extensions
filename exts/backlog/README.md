@@ -19,7 +19,9 @@ The footer shows `#ID` across reloads, tree navigation and resumes. Association 
 
 - `backlog` — List, read, add, update, append to, or delete items in atomic batches of up to 20 operations. Supports repository/status/text filters, parent links, dependencies, and revision-checked updates. Legacy `approved` items read as `open`; status grants no permissions.
 
-`list` with `pr: "owner/repo#123"` or a GitHub PR URL finds the owning Bakery delivery root, including completed items by default. `in_review` satisfies dependencies without scheduling work. Message the owner for requested follow-up; [verify merges on user request](bakery/SKILL.md#follow-up-on-a-pr) before marking it `done`.
+`list` with `pr: "owner/repo#123"` or a GitHub PR URL finds the owning Bakery delivery root, including `done` and `dropped` items by default. `in_review` satisfies dependencies without scheduling work. Message the owner for requested follow-up; [verify merges on user request](bakery/SKILL.md#follow-up-on-a-pr) before marking it `done`.
+
+Only an interactive agent with explicit user agreement may drop an unfinished PR owner, including after a checkpoint. Resolve outstanding follow-up, unfinished descendants and active dependents first. Dropping preserves PR ownership and history; it neither accepts the work nor authorizes GitHub changes.
 
 `read` with `id` returns metadata, relationships, current Bakery state, outstanding requests and the complete body (50,000 UTF-8 bytes maximum on write). For history, add one selector:
 

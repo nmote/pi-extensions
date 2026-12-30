@@ -745,20 +745,24 @@ export async function runBacklogOperations(
 					if (operation.repos !== undefined) item.repos = operation.repos as string[];
 					if (operation.parent !== undefined) setParent(item, operation.parent as string);
 					if (operation.dependsOn !== undefined) setDependsOn(item, operation.dependsOn as string[]);
-					if (ownsPublication(stored.item) && item.status !== stored.item.status) {
-						assert(stored.item.status === "in_review" && item.status === "done" && context.interactive && context.sessionId &&
-							!worker && !process.env[SUBAGENT_TOKEN_ENV], "PR owners require interactive completion from in_review after merge verification");
+					const prior = stored.item;
+					const finishing = !isTerminal(prior) && isTerminal(item);
+					const prOwner = ownsPublication(prior);
+					if (prOwner && item.status !== prior.status) {
+						assert(context.interactive && context.sessionId && !worker && !process.env[SUBAGENT_TOKEN_ENV],
+							"PR owner status changes require an interactive session");
+						assert(finishing && (item.status === "dropped" || prior.status === "in_review"),
+							"Only drop unfinished PR owners or mark them done from in_review after merge verification");
 						assert(!item.bakery?.followUp && !item.bakery?.wait && !item.bakery?.pausedAt && !freshRecipients(snapshot).has(item.id),
 							"Outstanding PR follow-up");
 					}
-					const prior = stored.item;
 					const assigned = item.assignedTo === "bakery";
 					const wasAssigned = prior.assignedTo === "bakery";
 					if (item.status === "done" && (prior.status !== "done" || (assigned && !wasAssigned)) &&
-						(assigned || wasAssigned) && !ownsPublication(prior) && !nonCode(prior.title)) {
+						(assigned || wasAssigned) && !prOwner && !nonCode(prior.title)) {
 						assert(!provisionedPrRoot(snapshot, prior), "PR delivery requires Bakery finish before interactive completion");
 					}
-					if (item.status === "done" && !isTerminal(stored.item)) {
+					if (finishing && (item.status === "done" || prOwner)) {
 						assert(!pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id), "Outstanding questions or message replies");
 					}
 					if (stored.item.parent !== item.parent || (stored.item.assignedTo === "bakery") !== (item.assignedTo === "bakery")) {
@@ -770,12 +774,12 @@ export async function runBacklogOperations(
 					}
 					if (stored.item.assignedTo === "bakery" && item.assignedTo !== "bakery") {
 						close(item.id, `${item.id} lost its Bakery assignment`);
-					} else if (!isTerminal(stored.item) && isTerminal(item)) {
+					} else if (finishing) {
 						close(item.id, `${item.id} marked ${item.status}`);
 					} else if (stored.item.parent && stored.item.parent !== item.parent) {
 						close(item.id, `${item.id} changed parent`, stored.item.parent);
 					}
-					if (!isTerminal(stored.item) && isTerminal(item)) terminalTransitions.add(item.id);
+					if (finishing) terminalTransitions.add(item.id);
 					if (operation.status === "in_progress" || operation.status === "done") startedChildren.add(item.id);
 					lines.push(`updated ${item.id} (revision ${save(item)})`);
 					if (worker) checkWorkerEdges(snapshot, item, stored.item);
@@ -839,8 +843,11 @@ export async function runBacklogOperations(
 		for (const id of terminalTransitions) {
 			const owner = snapshot.items.get(id)?.item;
 			if (!owner || !ownsPublication(owner)) continue;
+			if (owner.status === "dropped") {
+				assert(dependentsOf(snapshot, id).every(isTerminal), "Cannot drop an active prerequisite");
+			}
 			for (const { item } of snapshot.items.values()) {
-				if (isTerminal(item) || item.status === "in_review") continue;
+				if (isTerminal(item) || (owner.status === "done" && item.status === "in_review")) continue;
 				assert(!inSubtree(snapshot, item.id, id), `Unfinished descendant ${item.id}`);
 			}
 		}

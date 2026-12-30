@@ -96,6 +96,11 @@ try {
 	await mutateTask(store, id, root => { root.dependsOn = [other]; });
 	await run(delegate, { ...delegate, id: foreign }, { ...delegate, id: multi });
 	for (const target of [planned, foreign, multi]) assert.equal((await item(target)).assignedTo, "bakery");
+	await mutateTask(store, foreign, task => {
+		task.status = "in_review";
+		task.bakery!.pullRequests = [{ repository: "org/repo", number: 1, url: "https://github.com/org/repo/pull/1" }];
+	});
+	await assert.rejects(run({ ...update, id: foreign, status: "dropped" }), /interactive/);
 	await assert.rejects(run({ ...update, id, dependsOn: [] }), /outstanding assignment prerequisites/);
 	await mutateTask(store, id, root => { delete root.dependsOn; });
 	await assert.rejects(run({ ...update, id: grandchild, dependsOn: [id] }), /deadlock/);

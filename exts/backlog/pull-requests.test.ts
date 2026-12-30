@@ -6,11 +6,12 @@ import { test } from "node:test";
 import { runBacklogOperations, type BacklogOperation } from "./operations.ts";
 import { pullRequestUrl, recordPullRequests } from "./pull-requests.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "./store.ts";
+import { ask } from "./threads.ts";
 
 const id = "aaaaaa", at = "2026-01-01T00:00:00Z";
 const pr = (number: number) => ({ repository: "Org/Repo", number, url: `https://github.com/org/repo/pull/${number}` });
 
-test("PR evidence, review, and interactive acceptance retain cumulative ownership", async t => {
+test("PR review, abandonment and acceptance retain cumulative ownership", async t => {
 	const cwd = mkdtempSync(join(tmpdir(), "backlog-pr-"));
 	process.env.PI_CODING_AGENT_DIR = cwd;
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -27,6 +28,7 @@ test("PR evidence, review, and interactive acceptance retain cumulative ownershi
 		assert.throws(() => pullRequestUrl(invalid));
 	}
 	const complete = { action: "update", id, status: "done" };
+	const drop = { ...complete, status: "dropped" };
 	owner.bakery = { branch: `bakery-${id}` };
 	await save();
 	writeFileSync(join(cwd, "bakery.json"), JSON.stringify({ repositories: { [owner.repos[0]]: { delivery: "pr" } } }));
@@ -45,6 +47,16 @@ test("PR evidence, review, and interactive acceptance retain cumulative ownershi
 	await save();
 	await assert.rejects(run(complete), /from in_review/);
 	await assert.rejects(run({ ...complete, status: "in_review" }), /Only Bakery finish/);
+	ask(owner, "Which target?", "question");
+	await save();
+	await assert.rejects(run(drop), /Outstanding questions/);
+	delete owner.bakery!.threads;
+	await save();
+	await assert.rejects(runBacklogOperations(store, [drop], { cwd }), /interactive/);
+	await assert.rejects(run(drop, { action: "add", title: "Child", parent: id }), /Unfinished descendant/);
+	await run(drop);
+	assert.equal((await store.load()).items.get(id)?.item.status, "dropped");
+	await assert.rejects(run(complete), /from in_review/);
 	recordPullRequests(owner, snapshot, [pr(1), pr(2)]);
 	const last = recordPullRequests(owner, snapshot, [pr(2)]);
 	owner.bakery!.deliveries = [{ ...record, pullRequests: last }];
@@ -52,6 +64,7 @@ test("PR evidence, review, and interactive acceptance retain cumulative ownershi
 	owner.bakery!.followUp = true;
 	await save();
 	await assert.rejects(run(complete), /follow-up/);
+	await assert.rejects(run(drop), /follow-up/);
 	delete owner.bakery!.followUp;
 	await save();
 	const read = { action: "read", id };
@@ -61,10 +74,18 @@ test("PR evidence, review, and interactive acceptance retain cumulative ownershi
 	assert(points.includes(pr(1).url) && !points.includes(pr(2).url));
 	assert(!deliveries.includes(pr(1).url) && deliveries.includes(pr(2).url));
 	assert(list.includes(`${id} [in_review`));
+	await run(drop);
+	for (const number of [1, 2]) {
+		const [found] = await run({ action: "list", pr: pr(number).url });
+		assert(found.includes(`${id} [dropped`));
+	}
+	assert.deepEqual((await store.load()).items.get(id)?.item.bakery, owner.bakery);
+	await save();
 	const [, ready] = await run({ action: "add", title: "Next", dependsOn: [id] }, { action: "list", blocked: false });
 	assert(ready.includes("Next"));
 	await assert.rejects(runBacklogOperations(store, [complete], { cwd }), /interactive/);
-	for (const update of [{ status: "dropped" }, { assignedTo: "" }, { title: "[non-code] Publish" }]) {
+	await assert.rejects(run(drop), /active prerequisite/);
+	for (const update of [{ assignedTo: "" }, { title: "[non-code] Publish" }]) {
 		await assert.rejects(run({ action: "update", id, ...update }), /PR owner/);
 	}
 	await assert.rejects(run(complete, { action: "add", title: "Unfinished", parent: id }), /Unfinished descendant/);
