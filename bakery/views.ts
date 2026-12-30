@@ -35,7 +35,7 @@ function taskContext(view: View, item: BacklogItem, paused: boolean): string {
 	const blocker = view.blockers.get(id);
 	const error = view.errors.get(id);
 	const owner = assignedTo === "bakery" ? undefined : assignedTo ?? "unassigned";
-	const queued = !paused && !active && !blocker && !error && assigned(item);
+	const queued = !paused && !active && !blocker && !error && assigned(item, view.fresh);
 	return [owner, active && "running", queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
 }
 
@@ -65,10 +65,10 @@ function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], runn
 		if (view.errors.has(task.id)) return "Error";
 		if (task.status === "done") return "Done";
 		if (task.status === "dropped") return "Dropped";
-		if (pausedBy(view.snapshot, task) || (view.globalPaused && assigned(task))) return running.has(task.id) ? "Pausing" : "Paused";
+		if (pausedBy(view.snapshot, task) || (view.globalPaused && assigned(task, view.fresh))) return running.has(task.id) ? "Pausing" : "Paused";
 		if (view.active.some(run => run.id === task.id)) return "Running";
 		if (view.blockers.has(task.id)) return "Waiting";
-		if (assigned(task)) return "Queued";
+		if (assigned(task, view.fresh)) return "Queued";
 		if (task.status === "in_review") return "In review";
 		return task.status === "open" ? "Open" : "In progress";
 	}

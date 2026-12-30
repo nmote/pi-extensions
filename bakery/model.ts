@@ -33,6 +33,7 @@ export interface View {
 	snapshot: StoreSnapshot;
 	costs: ReadonlyMap<string, number>;
 	inbox: Pending[];
+	fresh?: ReadonlySet<string>;
 	active: Run[];
 	recent: Run[];
 	errors: Map<string, string>;
@@ -64,9 +65,9 @@ export function warningBanner(view: Pick<View, "warnings" | "conflicts">) {
 	return { key: JSON.stringify([view.warnings, view.conflicts]), text: lines.join("\n") };
 }
 
-export function assigned(item?: BacklogItem) {
+export function assigned(item?: BacklogItem, fresh?: ReadonlySet<string>) {
 	return item?.assignedTo === "bakery" && (item.status === "open" || item.status === "in_progress" ||
-		(item.status === "in_review" && !!item.bakery?.followUp));
+		(item.status === "in_review" && (!!item.bakery?.followUp || !!fresh?.has(item.id))));
 }
 
 export function isExecutionRoot(snapshot: StoreSnapshot, item: BacklogItem) {
@@ -135,8 +136,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		const parentId = handoffParent(snapshot, item);
 		const parent = parentId && snapshot.items.get(parentId)?.item;
 		if (parent && unseenCheckpoints(parent, item).length) handoffs.add(parent.id);
-		const requested = item.status === "in_review" && item.assignedTo === "bakery" && fresh.has(id);
-		if (!assigned(item) && !requested) {
+		if (!assigned(item, fresh)) {
 			if (owed.has(id)) blockers.set(id, `Cannot answer: ${item.status}`);
 			continue;
 		}
@@ -209,5 +209,5 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		return (height.get(a.id) ?? 0) - (height.get(b.id) ?? 0) || rank(a) - rank(b) || oldest(a, b);
 	});
 	for (const { id } of tasks) candidates.push({ id });
-	return { candidates: candidates.filter(({ id }) => !snapshot.blocked?.has(id)), inbox, blockers, missingPolicies, policyWarnings, deadlocks };
+	return { candidates: candidates.filter(({ id }) => !snapshot.blocked?.has(id)), inbox, fresh, blockers, missingPolicies, policyWarnings, deadlocks };
 }

@@ -302,7 +302,7 @@ export class Dashboard implements Component, Focusable {
 		const tab = tabs[this.tab];
 		const counts = { Tasks: 0, Inbox: view.inbox.length, Workers: view.active.length };
 		for (const { item } of view.snapshot.items.values()) {
-			if (assigned(item) && isExecutionRoot(view.snapshot, item)) counts.Tasks++;
+			if (assigned(item, view.fresh) && isExecutionRoot(view.snapshot, item)) counts.Tasks++;
 		}
 		const requests = view.inbox.some(q => q.thread.kind === "guidance_change");
 		const nav = tabs.map((name, i) => {
