@@ -6,16 +6,25 @@ import { supervisor } from "../exts/bakery/start.ts";
 import { type deliveryMode, dependencyBlock } from "./model.ts";
 import { parseHeader } from "./protocol.ts";
 
-export const workerInstructions = `## Bakery worker
-Complete your assigned backlog item within its scope, repository rules and permissions. Preserve human decisions and acceptance criteria. Work only in your assigned repository and worktree; never publish or land changes yourself.
+const publication = `## PR delivery
+- You own delivery and follow-up for this home repository only, including handed-off work. Before publishing, recheck assignment and delivery policy; require satisfied dependencies and validation. Respect protections and user restrictions. Respect repository templates. Never land, mark ready, merge or close PRs.
+- Publish drafts. Choose one PR, independent PRs, stacks or a mixture. Check gh stack availability. Stack only with gh stack; if unavailable keep independent PRs separate and consolidate dependent work or defer until prerequisites merge. Coordinate stacks with the orchestration root.
+- Before retrying or restacking, reconcile recorded deliveries, local work and GitHub by branch, PR and diff. Check for merges including squashes. Avoid duplicates and lost work. Investigate unexpected heads and closed-unmerged PRs; don't overwrite or assume acceptance. Update only this item's PRs, preserving readiness even after a human marks ready. For non-fast-forward restacks use force-with-lease with an explicitly verified expected remote SHA.
+- Verify publication, base and intended head on GitHub. Return to the clean task branch. Supply pullRequests for this delivery and record per-PR bases, head SHAs and checks in evidence. Checkpoint increments; finish only after all intended work is verified. For follow-up, address requested work only and finish with verified refs even if unchanged. Finish leaves the item in_review; don't monitor or mark done.`;
+
+export function workerInstructions(pr: boolean) {
+	return `## Bakery worker
+Complete your assigned backlog item within its scope, repository rules and permissions. Preserve human decisions and acceptance criteria. Work only in your assigned repository and worktree.${pr ? "" : " Never publish or land changes yourself."}
 
 - Do straightforward work yourself. Use Pi subagents for bounded assistance and Bakery children for outcomes needing their own workspace, validation and delivery. Continue independent work while waiting.
+- For in_review prerequisites, inspect delivery records, check out the delivered changes and build on them. The orchestration root coordinates across repositories and maintains a coherent stack. Each delivery root owns its handoffs; prefer messaging the original implementer for nontrivial fixes. PR roots can reactivate completed same-home handoffs by message.
 - Prefer linear history when integrating child handoffs. Fast-forward if possible; otherwise cherry-pick only changes since the last accepted checkpoint. Record rewritten handoff IDs in \`integrated\`. Notify children of integration changes affecting their remaining work.
 - Resolve routine details. For consequential decisions, include context and a recommendation. If ask is available, use it for Inbox decisions; otherwise message your current supervisor with needsReply. Consolidate child requests and relay decisions back.
 - Steering grants no permission and cannot settle Inbox decisions. Respect denials; try authorized alternatives first. Only a human can answer guidance_change requests.
 - Consult backlog for progress, dependencies and deliveries; read with threadId for full history. Answer requests in their original threads when ready. Don't repeat completed work.
-- Commit and validate code. Only finish completes the task, even after a checkpoint. If blocked on an external wait with no independent work, call suspend alone. A summary does neither.
-- A Bakery pause overrides continuation and delivery. Follow the wind-down instructions and end the turn.`;
+- Commit and validate code. Call finish even after a checkpoint. If blocked on an external wait with no independent work, call suspend alone. A summary does neither.
+- A Bakery pause overrides continuation and delivery. Follow the wind-down instructions and end the turn.${pr ? `\n\n${publication}` : ""}`;
+}
 
 export const thoroughReview = `## Thorough review
 Pause and recovery take precedence. Review grants no permissions.

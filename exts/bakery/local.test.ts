@@ -95,7 +95,7 @@ try {
 	rmSync(hook);
 	assert.equal(git(repo, "status", "--porcelain"), "", "a rejected ref transaction leaves the index and checkout alone");
 	configure("pr");
-	await assert.rejects(deliver(prepared), /PR delivery/);
+	await assert.rejects(deliver(prepared), /authority changed/);
 	configure("local");
 	writeFileSync(join(repo, "file"), "uncommitted");
 	await assert.rejects(deliver(prepared), /dirty/);

@@ -1,14 +1,17 @@
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Type, type Static } from "typebox";
 import { realPathOf } from "../auto-approve/realpath.ts";
 import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, type BacklogItem, type StoreSnapshot } from "../backlog/store.ts";
 import { deliveryMode } from "../../bakery/model.ts";
-import { pending } from "../backlog/threads.ts";
+import { recordPullRequests } from "../backlog/pull-requests.ts";
+import { handoffParent, pending, pullRequestSchema } from "../backlog/threads.ts";
 import { checkout, land, landedCheckpoint, pin } from "./local.ts";
 
 export const deliverySchema = Type.Object({
+	pullRequests: Type.Optional(Type.Array(pullRequestSchema, { minItems: 1, description: "Required only for PR delivery: verified references for this publication" })),
 	summary: Type.String({ description: "Concise parent-facing outcome, key caveats and recommended next steps" }),
 	validation: Type.String({ description: "Detailed verification evidence, including checks and results" }),
 	integration: Type.String({ description: "Full findings, integration guidance and supporting detail" }),
@@ -17,7 +20,7 @@ export const deliverySchema = Type.Object({
 
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-function verifyGit(item: BacklogItem, cwd: string, target?: string) {
+function verifyGit(item: BacklogItem, cwd: string, pr: boolean, target?: string) {
 	const { base, branch } = item.bakery ?? {};
 	if (!branch || !base || !oid.test(base)) throw new Error("Missing task branch or baseline commit");
 	const git = checkout(cwd);
@@ -26,6 +29,8 @@ function verifyGit(item: BacklogItem, cwd: string, target?: string) {
 	if (git("symbolic-ref", "-q", "HEAD") !== `refs/heads/${branch}`) throw new Error(`Expected task branch ${branch}`);
 	if (git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")) throw new Error("Task worktree is not clean");
 	const commit = git("rev-parse", "HEAD");
+	// Independent PRs, restacks and squash merges need not advance the task branch.
+	if (pr) return { branch, commit };
 	git("merge-base", "--is-ancestor", base, commit);
 	const landed = target && landedCheckpoint(item, target);
 	if (landed) {
@@ -38,13 +43,17 @@ function verifyGit(item: BacklogItem, cwd: string, target?: string) {
 	return { branch, commit };
 }
 
+function children(item: BacklogItem, snapshot: StoreSnapshot) {
+	return Array.from(snapshot.items.values(), entry => entry.item).filter(child =>
+		(child.parent === item.id || child.bakery?.handoffTo === item.id) && handoffParent(snapshot, child) === item.id);
+}
+
 // The parent's validated result owns the receipt, not the scheduler's notification cursor.
 function receipts(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, into: string, integrated: string[] = []) {
 	const git = checkout(cwd);
 	const explicit = new Set(integrated);
 	const additions = [];
-	for (const { item: child } of snapshot.items.values()) {
-		if (child.parent !== item.id) continue;
+	for (const child of children(item, snapshot)) {
 		assertAvailable(snapshot, child.id);
 		if (child.repos[0] !== item.repos[0]) continue;
 		const commits = new Set<string>();
@@ -57,7 +66,7 @@ function receipts(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, into:
 			const acknowledged = explicit.delete(commit);
 			if (item.bakery?.integrations?.some(r => r.child === child.id && r.commit === commit)) continue;
 			if (!oid.test(commit)) throw new Error(`Invalid handoff from ${child.id}`);
-			if (acknowledged || git("--no-replace-objects", "merge-base", commit, into) === commit) {
+			if (acknowledged || !git("--no-replace-objects", "rev-list", "-1", `${commit}^{commit}`, `^${into}`)) {
 				additions.push({ child: child.id, commit, into });
 			}
 		}
@@ -71,17 +80,17 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 	assertAvailable(snapshot, item.id);
 	const checkpoint = action === "checkpoint";
 	if (!checkpoint) {
-		for (const { item: child } of snapshot.items.values()) {
-			if (child.parent !== item.id) continue;
+		for (const child of children(item, snapshot)) {
 			assertAvailable(snapshot, child.id);
-			if (child.status !== "done" && child.status !== "dropped") throw new Error(`Unfinished child ${child.id}`);
+			if (child.status !== "done" && child.status !== "dropped" && child.status !== "in_review") throw new Error(`Unfinished child ${child.id}`);
 		}
 		if (pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id)) throw new Error("Outstanding questions or message replies");
 	}
 	if (!input.summary.trim() || !input.validation.trim() || !input.integration.trim()) throw new Error("Summary, validation evidence and integration notes required");
 	const mode = deliveryMode(snapshot, item);
-	if (mode === "pr") throw new Error("Draft PR delivery is not available yet");
 	if (mode !== process.env.BAKERY_DELIVERY) throw new Error("Delivery authority changed; restart task");
+	if (mode === "pr" && !input.pullRequests?.length) throw new Error("PR delivery requires verified pullRequests");
+	if (mode !== "pr" && input.pullRequests !== undefined) throw new Error("Only PR delivery accepts pullRequests");
 	const data = item.bakery ??= {};
 	if (data.landing && mode !== "local") throw new Error("Recover the interrupted local landing first");
 	const evidence = data.landing?.evidence ?? input;
@@ -92,7 +101,7 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 		if (checkpoint || integrated?.length) throw new Error("Checkpoints and integrations require a code task");
 		(data.deliveries ??= []).push(record);
 	} else {
-		const result = verifyGit(item, cwd, target);
+		const result = verifyGit(item, cwd, mode === "pr", target);
 		const additions = receipts(item, snapshot, cwd, result.commit, integrated);
 		if (data.rebaseHandoffs && !integrated && data.rebaseHandoffs.some(id => !additions.some(r => r.commit === id))) {
 			throw new Error(`Confirm which rebased child commits remain integrated via integrated (empty array for none): ${data.rebaseHandoffs.join(" ")}`);
@@ -115,17 +124,20 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 			if (next) return next;
 			result.branch = target;
 		} else pin(cwd, "handoffs", result.commit);
+		const pullRequests = mode === "pr" ? recordPullRequests(item, snapshot, input.pullRequests!) : undefined;
 		delete data.rebaseHandoffs;
 		if (additions.length) (data.integrations ??= []).push(...additions);
 		if (checkpoint) {
-			const recipient = mode === "local" ? "local" : item.parent!;
+			const recipient = mode === "branch" ? handoffParent(snapshot, item)! : mode;
 			const last = data.checkpoints?.at(-1);
-			if (last?.commit !== result.commit || last.recipient !== recipient || last.branch !== result.branch || last.repo !== repo) {
-				(data.checkpoints ??= []).push({ ...record, ...result, recipient, accepted: mode === "local" ? result.commit : undefined });
+			if (last?.commit !== result.commit || last.recipient !== recipient || last.branch !== result.branch || last.repo !== repo ||
+				(pullRequests && (!isDeepStrictEqual(last.pullRequests, pullRequests) || last.summary !== summary || last.validation !== validation || last.integration !== integration))) {
+				(data.checkpoints ??= []).push({ ...record, ...result, recipient, pullRequests, accepted: mode === "local" ? result.commit : undefined });
 			}
 			return { checkpoint: result.commit };
 		}
-		(data.deliveries ??= []).push({ ...record, ...result });
+		(data.deliveries ??= []).push({ ...record, ...result, pullRequests });
 	}
-	item.status = "done";
+	delete data.followUp;
+	item.status = mode === "pr" ? "in_review" : "done";
 }

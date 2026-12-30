@@ -115,7 +115,7 @@ export default function bakery(pi: ExtensionAPI) {
 		}
 	});
 	pi.on("before_agent_start", event => {
-		event.systemPromptOptions.sections.bakery_worker = workerInstructions;
+		event.systemPromptOptions.sections.bakery_worker = workerInstructions(process.env.BAKERY_DELIVERY === "pr");
 		if (thorough) event.systemPromptOptions.sections.bakery_review = thoroughReview;
 	});
 	pi.on("tool_call", async (_event, ctx) => {
@@ -224,7 +224,8 @@ export default function bakery(pi: ExtensionAPI) {
 	function deliveryInstructions(name: "checkpoint" | "finish") {
 		switch (process.env.BAKERY_DELIVERY) {
 			case "local": return " Bakery rebases and lands locally. Never edit the primary checkout. For an interrupted rebase inspect git status, resolve clear conflicts and continue here. Escalate unclear intent. Revalidate before retrying.";
-			case "branch": return " Deliver the committed branch to your same-home parent, not the default branch.";
+			case "branch": return " Deliver the committed branch to your same-home supervisor, not the default branch.";
+			case "pr": return " Supply pullRequests verified on GitHub (repository: owner/repo, number, url) and publication evidence. Finish returns the item to review.";
 			case "findings": return name === "finish" ? " For [non-code], supply findings and evidence instead of a commit. Omit integrated." : " Unavailable for [non-code] tasks.";
 			default: return "";
 		}
@@ -233,7 +234,7 @@ export default function bakery(pi: ExtensionAPI) {
 	for (const name of ["checkpoint", "finish"] as const) pi.registerTool({
 		...action, name, label: name === "finish" ? "Finish" : "Checkpoint",
 		description: (name === "finish"
-			? "Call alone for final delivery with evidence, even if HEAD was checkpointed. Requires completed dependencies, terminal children and no pending replies in either direction."
+			? "Call alone for final delivery with evidence, even if HEAD was checkpointed. Requires satisfied dependencies, children done, dropped or in review and no pending replies in either direction."
 			: "Call alone for a validated, independently useful commit. Continue on this branch. Coordinate with your parent before rebasing onto its work.") +
 			" Bakery includes the summary in automatic parent notifications; no separate message needed." + deliveryInstructions(name),
 		parameters: deliverySchema,

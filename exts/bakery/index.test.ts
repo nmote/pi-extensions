@@ -79,6 +79,7 @@ try {
 	git("add", "result");
 	git("commit", "-qm", "Deliver");
 	await assert.rejects(task.call("finish", { ...input, validation: " " }), /evidence/);
+	await assert.rejects(task.call("checkpoint", { ...input, pullRequests: [] }), /Only PR delivery/);
 	for (const kind of ["question", "guidance_change"]) await assert.rejects(task.call("ask", { ...advice, question: "Policy?", kind }), /without a supervisor/);
 	const clarification = { to: "s12345678", text: "Clarification" };
 	for (const options of [{ thread: "" }, { needsReply: false }]) {
@@ -150,6 +151,56 @@ try {
 
 	delete item.parent;
 	await store.commit(new Map([[id, formatItem(item)]]), [child, "abcdef"]);
+	process.env.BAKERY_DELIVERY = "pr";
+	await mutateTask(store, id, item => { item.bakery!.base = git("rev-parse", "HEAD"); });
+	const publisher = worker();
+	await assert.rejects(publisher.call("finish", input), /requires verified/);
+
+	// Simulated gh views: independent drafts without gh stack, then a stack on #2.
+	const gh = new Map<number, { base: string; head: string }>();
+	function verified(...numbers: number[]) {
+		const pullRequests = numbers.map(number => ({ repository: "owner/repo", number, url: `https://github.com/owner/repo/pull/${number}` }));
+		const validation = numbers.map(n => {
+			const { base, head } = gh.get(n)!;
+			assert.equal(git("merge-base", base, head), base);
+			return `#${n} ${base}..${head}`;
+		}).join("\n");
+		return { ...input, validation, pullRequests };
+	}
+	gh.set(1, { base, head: first });
+	gh.set(2, { base, head: one.commit });
+	await publisher.call("checkpoint", verified(1));
+	await worker().call("checkpoint", verified(1));
+	await publisher.call("checkpoint", verified(2));
+	gh.set(3, { base: one.commit, head: two.commit });
+	await publisher.call("checkpoint", verified(2, 3));
+	// #2 squash-merged; gh stack restacks #3 onto the squash without a new PR.
+	const squash = git("commit-tree", `${one.commit}^{tree}`, "-p", base, "-m", "Squash");
+	const restacked = git("commit-tree", `${two.commit}^{tree}`, "-p", squash, "-m", "Restack");
+	gh.set(3, { base: squash, head: restacked });
+	await mutateTask(store, id, item => { item.bakery!.base = squash; });
+	await publisher.call("checkpoint", verified(2, 3));
+	const checkpoints = (await read()).bakery!.checkpoints!;
+	assert.deepEqual(checkpoints.map(c => c.pullRequests?.map(p => p.number)), [[1], [2], [2, 3], [2, 3]]);
+	assert(checkpoints.every(c => c.recipient === "pr" && c.commit === checkpoints[0].commit));
+	assert.equal(checkpoints.at(-1)?.validation, verified(2, 3).validation);
+
+	await store.commit(new Map([[child, formatItem({ ...item, id: child, parent: id, repos: [store.dir], status: "in_review", bakery: undefined })]]), []);
+	await mutateTask(store, id, (item, snapshot) => {
+		item.bakery!.followUp = true;
+		sendMessage(snapshot, "session:operator", id, "Check squash", undefined, false);
+	});
+	assert.match((await publisher.call("finish", verified(3))).content[0].text, /Not delivered.*Check squash/s);
+	assert.equal((await read()).bakery?.followUp, true);
+	assert.equal((await publisher.call("finish", verified(3))).terminate, true);
+	const review = await read();
+	assert.equal(review.status, "in_review");
+	assert.equal(review.bakery?.followUp, undefined);
+	assert.deepEqual(review.bakery?.pullRequests, verified(1, 2, 3).pullRequests);
+	assert.deepEqual(review.bakery?.deliveries?.at(-1)?.pullRequests, verified(3).pullRequests);
+
+	await store.commit(new Map([[id, formatItem(item)]]), [child]);
+	process.env.BAKERY_DELIVERY = "branch";
 	const next = worker();
 	const wait = () => next.call("suspend", { reason: "Decision" });
 	await next.call("ask", { ...advice, question: "Which?" });
