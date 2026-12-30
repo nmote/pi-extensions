@@ -32,7 +32,7 @@ test("PR evidence, review, and interactive acceptance retain cumulative ownershi
 	writeFileSync(join(cwd, "bakery.json"), JSON.stringify({ repositories: { [owner.repos[0]]: { delivery: "pr" } } }));
 	const disguise = { action: "update", id, title: "[non-code] Skip" };
 	await assert.rejects(run({ ...complete, assignedTo: "", title: disguise.title }), /requires Bakery finish/);
-	await assert.rejects(run(disguise), /provisioned PR branch/);
+	await assert.rejects(run(disguise, complete), /provisioned PR branch/);
 	await run({ action: "update", id, assignedTo: "" });
 	await assert.rejects(run(disguise), /provisioned PR branch/);
 	const record = { at, repo: owner.repos[0], branch: "topic", commit: "tip", summary: "PR", validation: "tested", integration: "merge" };
