@@ -175,6 +175,26 @@ try {
 	assert.match(takeUpdates(persisted, root).join(), /abc/);
 	assert.deepEqual(takeUpdates(persisted, root), []);
 	assert.throws(() => suspend(persisted, root, "none"), /no outstanding/);
+	const review = task(parent, root);
+	review.status = "in_review";
+	review.bakery = { deliveries: [delivery] };
+	const reviewing = await reset({ ...task(root), dependsOn: [parent] }, review);
+	const ownerInReview = reviewing.items.get(parent)!.item;
+	assert.match(takeUpdates(reviewing, root).join(), /in_review:.*Summary: result/s);
+	assert.throws(() => suspend(reviewing, root, "Already published"), /no outstanding/);
+	const steer = sendMessage(reviewing, root, parent, "Fix CI", undefined, true);
+	assert.deepEqual(freshRecipients(reviewing), new Set([parent]));
+	const requestReceipt = briefing(ownerInReview, reviewing).receipt;
+	acknowledge(ownerInReview, reviewing, requestReceipt);
+	assert.deepEqual(freshRecipients(reviewing), new Set());
+	assert.equal(pending(reviewing)[0].recipient, parent);
+	sendMessage(reviewing, parent, root, "Fixed", steer.id);
+	steer.closedBy = root;
+	steer.closed = "Root completed";
+	assert(!freshRecipients(reviewing).has(parent), "closure alone cannot start review follow-up");
+	delete ownerInReview.bakery!.seenQuestions;
+	assert(freshRecipients(reviewing).has(parent), "closing before dispatch must preserve unread steering");
+
 	const blocked = task(root);
 	blocked.dependsOn = [other];
 	assert(suspend(await reset(blocked, task(other)), root, "Answered; prerequisite still pending"));

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BacklogStore, formatItem, timestamp, type BacklogItem } from "../backlog/store.ts";
 import { descriptionKey, mutateTask } from "../backlog/task.ts";
-import { pending, respond, sendMessage } from "../backlog/threads.ts";
+import { pending, respond, sendMessage, suspend, takeUpdates, wakeReason } from "../backlog/threads.ts";
 import { pauseRun } from "../shared/bakery-groups.ts";
 import bakery from "./index.ts";
 
@@ -246,7 +246,40 @@ try {
 	assert(deferredReply.content[0].text.includes(questions[0].id));
 	assert(!deferredReply.content[0].text.includes(questions[1].id));
 
+	const middle = "abcdef";
+	const nested: BacklogItem = { ...item, id: child, parent: middle, status: "done", guidance: "Local decision",
+		bakery: { deliveries: [{ ...input, commit: final, repo: cwd, branch: `bakery-${child}`, at: "1" }] } };
+	await store.commit(new Map([[id, formatItem(item)], [child, formatItem(nested)],
+		[middle, formatItem({ ...item, id: middle, parent: id, status: "done", repos: ["/other"], bakery: undefined })]]), []);
+	const route = { to: child, text: "Fix CI", needsReply: true };
+	const owner = worker();
+	process.env.BAKERY_DELIVERY = "pr";
+	await assert.rejects(owner.call("message", route), /same-home/);
+	await mutateTask(store, middle, item => { item.repos = [cwd]; });
+	await assert.rejects(owner.call("message", { ...route, thread: "missing" }), /matching open/);
+	const current = await store.load();
+	assert.equal(current.items.get(child)!.item.status, "done");
+	assert.throws(() => sendMessage(current, "session:operator", child, "Reopen"), /active Bakery/);
+	await owner.call("message", route);
+	const reopened = await store.load();
+	const implementer = reopened.items.get(child)!.item;
+	assert.equal(implementer.status, "in_progress");
+	assert.equal(implementer.guidance, undefined);
+	assert.match(implementer.body, /Local decision/);
+	assert.match(takeUpdates(reopened, child).join(), /Fix CI/);
+	sendMessage(reopened, child, id, "Working", pending(reopened)[0].thread.id);
+	assert.match(takeUpdates(reopened, id).join(), /Working/);
+	assert(suspend(reopened, id, "Await nested follow-up"));
+	implementer.status = "done";
+	implementer.bakery!.deliveries!.push({ ...nested.bakery!.deliveries![0], summary: "CI fixed" });
+	assert.equal(wakeReason(reopened, id), "handoff");
+	assert.match(takeUpdates(reopened, id).join(), /CI fixed/);
+	assert.deepEqual(takeUpdates(reopened, middle), []);
 	await writeFile(join(store.dir, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery: "local" } } }));
+	await store.commit(new Map([[child, formatItem(nested)]]), []);
+	await assert.rejects(owner.call("message", route), /active Bakery/);
+	await store.commit(new Map(), [middle, child]);
+	process.env.BAKERY_DELIVERY = "branch";
 	await store.commit(new Map([[id, formatItem(item)], [child, formatItem({ ...item, id: child, parent: id, bakery: { wait: { reason: "Reply" } } })]]), []);
 	await mutateTask(store, child, (_, snapshot) => sendMessage(snapshot, child, id, "Ready?", undefined, true));
 	const deferred = worker();

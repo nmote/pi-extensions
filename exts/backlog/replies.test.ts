@@ -46,6 +46,7 @@ try {
 		{ action: "message", id, text: "Request", needsReply: true }, { action: "read", id: "absent" },
 	], context));
 	assert.deepEqual(rows, []);
+	await mutateTask(writer, id, item => { item.status = "in_review"; });
 	await send(thread, true);
 	await send(thread, true);
 	await send(thread, false);

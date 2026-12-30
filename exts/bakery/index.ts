@@ -5,15 +5,16 @@ import { Type } from "typebox";
 import { parseHeader } from "../../bakery/protocol.ts";
 import { thoroughReview, workerInstructions } from "../../bakery/prompt.ts";
 import { defaultBranch } from "../../bakery/policy.ts";
-import { assigned, dependencyBlock, pausedBy, schedule } from "../../bakery/model.ts";
+import { assigned, deliveryMode, dependencyBlock, pausedBy, schedule } from "../../bakery/model.ts";
 import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
 import type { CompactTask } from "../background-tasks/widget.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../backlog/association.ts";
+import { clearReopenedGuidance } from "../backlog/operations.ts";
 import { expandHome } from "../backlog/repo.ts";
-import { assertAvailable, backlogDir, BacklogStore, type StoreSnapshot } from "../backlog/store.ts";
+import { assertAvailable, backlogDir, BacklogStore, type StoreSnapshot, timestamp } from "../backlog/store.ts";
 import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
 import { assertStoreAvailable } from "./availability.ts";
-import { ask, messageOwner, pending, sendMessage, suspend } from "../backlog/threads.ts";
+import { ask, messageOwner, pending, reopenHandoff, sendMessage, suspend } from "../backlog/threads.ts";
 import { runPaused, schedulerActivity } from "../shared/bakery-groups.ts";
 import { registerMessage, type Steer } from "../shared/message.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
@@ -138,10 +139,17 @@ export default function bakery(pi: ExtensionAPI) {
 		return steer(ctx, to, text);
 	}, async ({ to, text, thread, needsReply }, signal) => {
 		const sent = await mutateTask(store, snapshot => {
-			check(snapshot, signal);
+			const sender = check(snapshot, signal);
 			assertAvailable(snapshot, to);
+			if (snapshot.items.get(to)?.item.status === "done" && process.env.BAKERY_DELIVERY === "pr" && deliveryMode(snapshot, sender) === "pr") return to;
 			return messageOwner(snapshot, id, to);
-		}, (_, snapshot) => sendMessage(snapshot, id, to, text, thread, needsReply));
+		}, (owner, snapshot) => {
+			if (owner.status === "done") {
+				reopenHandoff(snapshot, id, owner);
+				clearReopenedGuidance(owner, timestamp(), sessionId);
+			}
+			return sendMessage(snapshot, id, to, text, thread, needsReply);
+		});
 		return `Message recorded in thread ${sent.id}. Continue independent work.`;
 	});
 
@@ -196,7 +204,7 @@ export default function bakery(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...action, name: "suspend", label: "Suspend",
-		description: "Call alone when no independent authorized work remains. Give a reason. Requires an outstanding outbound needsReply, Inbox decision, unfinished direct child or unmet prerequisite. Informational sends and replies you owe cannot wake you.",
+		description: "Call alone when no independent authorized work remains. Give a reason. Requires an outstanding outbound needsReply, Inbox decision, unfinished child handoff or unmet prerequisite. Informational sends and replies you owe cannot wake you.",
 		parameters: Type.Object({ reason: nonblank }, { additionalProperties: false }),
 		async execute(_, { reason }, signal, _update, ctx) {
 			let reminder = "";

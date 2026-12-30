@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ReplyRequest } from "./operations.ts";
 import type { BacklogStore } from "./store.ts";
+import { messageable } from "./threads.ts";
 
 export function watchReplies(pi: ExtensionAPI, store: BacklogStore, sessionId: string) {
 	const pending = new Map<string, ReplyRequest>();
@@ -33,7 +34,7 @@ export function watchReplies(pi: ExtensionAPI, store: BacklogStore, sessionId: s
 				const start = thread?.messages.findIndex(m => m.id === messageId) ?? -1;
 				if (thread && start >= 0) {
 					const reply = thread.messages.find((m, i) => i > start && m.author === id && m.action === "message");
-					if (!reply && !thread.closed && item?.assignedTo === "bakery" && (item.status === "open" || item.status === "in_progress")) continue;
+					if (!reply && !thread.closed && messageable(item)) continue;
 					if (reply) {
 						pi.sendMessage({
 							customType: "bakery-reply", display: true,

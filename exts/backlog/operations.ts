@@ -437,6 +437,12 @@ function appendLog(
 	return prefix + entry;
 }
 
+export function clearReopenedGuidance(item: BacklogItem, now: string, sessionId?: string) {
+	if (!item.guidance) return;
+	item.body = appendLog(item, `Reopened. Cleared local evaluator guidance:\n\n${item.guidance}`, now, sessionId, "update");
+	delete item.guidance;
+}
+
 function inSubtree(snapshot: StoreSnapshot, id: string, root: string): boolean {
 	return reaches([id], root, key => {
 		const parent = snapshot.items.get(key)?.item.parent;
@@ -693,10 +699,7 @@ export async function runBacklogOperations(
 					if (operation.title !== undefined) item.title = (operation.title as string).trim();
 					if (operation.body !== undefined) item.body = (operation.body as string).trim();
 					if (operation.status !== undefined) item.status = operation.status as BacklogStatus;
-					if (stored.item.status === "done" && !isTerminal(item) && item.guidance) {
-						item.body = appendLog(item, `Reopened. Cleared local evaluator guidance:\n\n${item.guidance}`, now, context.sessionId, "update");
-						delete item.guidance;
-					}
+					if (stored.item.status === "done" && !isTerminal(item)) clearReopenedGuidance(item, now, context.sessionId);
 					if (operation.rigor !== undefined) item.rigor = operation.rigor as BacklogItem["rigor"];
 					if (operation.assignedTo === "") delete item.assignedTo;
 					else if (operation.assignedTo !== undefined) item.assignedTo = operation.assignedTo as string;

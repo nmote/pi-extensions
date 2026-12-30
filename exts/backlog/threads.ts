@@ -26,6 +26,7 @@ export type PullRequest = Static<typeof pullRequestSchema>;
 const bakerySchema = Type.Object({
 	pullRequests: Type.Optional(Type.Array(pullRequestSchema)),
 	followUp: Type.Optional(Type.Boolean()),
+	handoffTo: Type.Optional(Type.String({ pattern: "^[0-9a-hjkmnp-tv-z]{6}$" })),
 	pausedAt: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$" })),
 	sessions: Type.Optional(Type.Array(session)),
 	start: Type.Optional(Type.String({ pattern: "^(default|[a-f0-9]{40}|[a-f0-9]{64})$" })),
@@ -47,7 +48,7 @@ const bakerySchema = Type.Object({
 	seenQuestions: Type.Optional(Type.Array(Type.Object({ origin: text, thread: text, version: count, head: Type.Optional(text) }, strict))),
 	seenAnswers: Type.Optional(Type.Array(Type.Object({ thread: text, version: count }, strict))),
 	seenChildren: Type.Optional(Type.Array(Type.Object({
-		id: text, status: Type.Enum(["done", "dropped"]), deliveries: count,
+		id: text, status: Type.Enum(["in_review", "done", "dropped"]), deliveries: count,
 	}, strict))),
 	seenCheckpoints: Type.Optional(Type.Array(Type.Object({ id: text, count }, strict))),
 	checkpoints: Type.Optional(Type.Array(Type.Object({
@@ -122,7 +123,7 @@ function itemFor(snapshot: StoreSnapshot, id: string): BacklogItem {
 }
 
 function active(item: BacklogItem): boolean {
-	return item.status === "open" || item.status === "in_progress";
+	return item.status === "open" || item.status === "in_progress" || item.status === "in_review";
 }
 
 function legacyRecipient(snapshot: StoreSnapshot, origin: BacklogItem, thread: Thread): string {
@@ -141,8 +142,41 @@ function legacyRecipient(snapshot: StoreSnapshot, origin: BacklogItem, thread: T
 	return "human";
 }
 
-function worker(item?: BacklogItem) {
+export function messageable(item?: BacklogItem) {
 	return !!item && active(item) && item.assignedTo === "bakery";
+}
+
+/** Follow only uninterrupted same-home Bakery edges, never repository labels beyond the home. */
+function ownsHandoff(snapshot: StoreSnapshot, root: string, child: BacklogItem) {
+	const seen = new Set<string>();
+	let current = child;
+	while (current.id !== root) {
+		if (!current.parent || seen.has(current.id) || current.assignedTo !== "bakery") return false;
+		seen.add(current.id);
+		const parent = snapshot.items.get(current.parent)?.item;
+		if (!parent || parent.repos[0] !== child.repos[0]) return false;
+		current = parent;
+	}
+	const above = current.parent && snapshot.items.get(current.parent)?.item;
+	return current !== child && current.assignedTo === "bakery" && (!current.parent ||
+		!!above && (above.assignedTo !== "bakery" || above.repos[0] !== child.repos[0]));
+}
+
+export function handoffParent(snapshot: StoreSnapshot, child: BacklogItem) {
+	const root = child.bakery?.handoffTo;
+	return root && ownsHandoff(snapshot, root, child) ? root : child.parent;
+}
+
+/** Caller checks live PR authority and sends the steering message in the same locked mutation. */
+export function reopenHandoff(snapshot: StoreSnapshot, root: string, child: BacklogItem) {
+	const data = child.bakery;
+	const result = data?.deliveries?.at(-1);
+	if (child.status !== "done" || !ownsHandoff(snapshot, root, child) || !data || data.pullRequests?.length ||
+		!result?.commit || result.repo !== child.repos[0] || result.branch !== `bakery-${child.id}` || result.pullRequests?.length) {
+		throw new Error("Expected a completed same-home Bakery handoff owned by this PR root");
+	}
+	child.status = "in_progress";
+	data.handoffTo = root;
 }
 
 /** Project old routes only with the complete tree. Preserve Inbox decisions, including escalated ones.
@@ -166,8 +200,8 @@ export function migrateThreads(snapshot: StoreSnapshot) {
 			}
 			const peer = thread.participants[1];
 			if (item.status === "done" && !request(thread, item.id)) continue;
-			if (!worker(item)) thread.closedBy = item.id;
-			else if (!peer.startsWith("session:") && (item.parent !== peer || !worker(snapshot.items.get(peer)?.item))) thread.closedBy = peer;
+			if (!messageable(item)) thread.closedBy = item.id;
+			else if (!peer.startsWith("session:") && (handoffParent(snapshot, item) !== peer || !messageable(snapshot.items.get(peer)?.item))) thread.closedBy = peer;
 			if (thread.closedBy) thread.closed = `${thread.closedBy} is no longer an active Bakery counterpart`;
 		}
 	}
@@ -196,9 +230,9 @@ export function messageOwner(snapshot: StoreSnapshot, from: string, to: string):
 	if (from === to) throw new Error("expected a different participant");
 	const sender = from.startsWith("session:") ? undefined : itemFor(snapshot, from);
 	const recipient = to.startsWith("session:") ? undefined : itemFor(snapshot, to);
-	if ((sender && !worker(sender)) || (recipient && !worker(recipient))) throw new Error("expected an active Bakery worker");
-	if (recipient && (!sender || recipient.parent === from)) return to;
-	if (sender && (!recipient || sender.parent === to)) return from;
+	if ((sender && !messageable(sender)) || (recipient && !messageable(recipient))) throw new Error("expected an active Bakery worker");
+	if (recipient && (!sender || handoffParent(snapshot, recipient) === from)) return to;
+	if (sender && (!recipient || handoffParent(snapshot, sender) === to)) return from;
 	throw new Error("message requires a direct Bakery parent or child");
 }
 
@@ -315,7 +349,10 @@ export function freshRecipients(snapshot: StoreSnapshot) {
 		for (const thread of item.bakery?.threads ?? []) {
 			for (const recipient of thread.participants ?? []) {
 				const target = snapshot.items.get(recipient)?.item;
-				if (target && unread(target, thread)) fresh.add(recipient);
+				if (!target || !unread(target, thread)) continue;
+				// A peer can finish after sending steering. Only the closure itself is passive.
+				if (target.status === "in_review" && !target.bakery?.followUp && thread.closed && !unread(target, { ...thread, closedBy: undefined })) continue;
+				fresh.add(recipient);
 			}
 		}
 	}
@@ -492,7 +529,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 		if (version) seenAnswers.push({ thread: thread.id, version });
 	}
 	for (const { item: child } of snapshot.items.values()) {
-		if (child.parent !== item.id) continue;
+		if (handoffParent(snapshot, child) !== item.id) continue;
 		const { id, status } = child;
 		if (child.bakery?.checkpoints?.length) {
 			for (const [offset, { checkpoint, index }] of unseenCheckpoints(item, child).entries()) {
@@ -504,7 +541,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 			}
 			seenCheckpoints.set(id, child.bakery.checkpoints.length);
 		}
-		if (status !== "done" && status !== "dropped") {
+		if (status !== "done" && status !== "dropped" && status !== "in_review") {
 			unfinished = true;
 			continue;
 		}
@@ -512,7 +549,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 		seenChildren.push({ id, status, deliveries });
 		const seen = item.bakery?.seenChildren?.find((entry) => entry.id === id);
 		if (seen?.status === status && seen.deliveries === deliveries) continue;
-		const result = status === "done" ? child.bakery?.deliveries?.at(-1) : undefined;
+		const result = status !== "dropped" ? child.bakery?.deliveries?.at(-1) : undefined;
 		const details = result ? handoff(item, child, result) : status === "dropped"
 			? "Reassess any work that depended on this child." : "No delivery recorded. Verify the outcome independently.";
 		children.push({ identity: ["child", id, status, deliveries, child.bakery?.deliveries?.at(-1)?.commit], latest: `child:${id}`,
@@ -530,7 +567,10 @@ export function suspend(snapshot: StoreSnapshot, id: string, reason: string): bo
 	const item = itemFor(snapshot, id);
 	const changes = observations(snapshot, item);
 	if (changes.events.length) return false;
-	const blocked = item.dependsOn?.some(key => snapshot.items.get(key)?.item.status !== "done");
+	const blocked = item.dependsOn?.some(key => {
+		const status = snapshot.items.get(key)?.item.status;
+		return status !== "done" && status !== "in_review";
+	});
 	if (!changes.outstanding && !changes.unfinished && !blocked) throw new Error("no outstanding questions, unfinished children or prerequisites");
 	const data = item.bakery ??= {};
 	// A reopened child may complete again with the same terminal status.

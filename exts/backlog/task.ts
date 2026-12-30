@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { preview, takeUpdates, type Update } from "./threads.ts";
+import { handoffParent, preview, takeUpdates, type Update } from "./threads.ts";
 import { assertAvailable, type BacklogItem, type BacklogStore, formatItem, isItemId, type StoreSnapshot, timestamp } from "./store.ts";
 
 export function workerId(): string | undefined {
@@ -61,7 +61,8 @@ export function acknowledge(item: BacklogItem, snapshot: StoreSnapshot, receipt:
 		// A reopened child can reach the same terminal status again without a new delivery.
 		if (data.seenChildren) data.seenChildren = data.seenChildren.filter(({ id }) => {
 			const child = snapshot.items.get(id)?.item;
-			return child?.parent === item.id && (child.status === "done" || child.status === "dropped");
+			return child && handoffParent(snapshot, child) === item.id &&
+				(child.status === "done" || child.status === "dropped" || child.status === "in_review");
 		});
 		return;
 	}
