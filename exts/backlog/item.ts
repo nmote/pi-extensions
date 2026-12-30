@@ -23,6 +23,10 @@ export interface BacklogItem {
 	body: string;
 }
 
+export function dependencySatisfied(item: BacklogItem | undefined): boolean {
+	return item?.status === "done" || item?.status === "in_review";
+}
+
 export interface ItemReference {
 	id: string;
 	title: string;
@@ -107,6 +111,8 @@ export function parseItem(id: string, content: string): BacklogItem {
 	if (dependsOn !== undefined && !(Array.isArray(dependsOn) && dependsOn.every(isItemId))) {
 		throw new Error("dependsOn must be a list of backlog item IDs");
 	}
+	const bakery = frontmatter.bakery !== undefined ? parseBakery(id, frontmatter.bakery) : undefined;
+	if (bakery?.pullRequests?.length && assignedTo !== "bakery") throw new Error("PR owners must remain assigned to Bakery");
 	return {
 		id,
 		title,
@@ -120,7 +126,7 @@ export function parseItem(id: string, content: string): BacklogItem {
 		...(parent ? { parent } : {}),
 		...(dependsOn?.length ? { dependsOn } : {}),
 		...(guidance ? { guidance } : {}),
-		...(frontmatter.bakery !== undefined ? { bakery: parseBakery(id, frontmatter.bakery) } : {}),
+		...(bakery ? { bakery } : {}),
 		body,
 	};
 }

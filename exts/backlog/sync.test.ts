@@ -9,6 +9,7 @@ import { test, type TestContext } from "node:test";
 import type { Conflict } from "./history.ts";
 import { loadGuidance } from "./guidance.ts";
 import { runBacklogOperations } from "./operations.ts";
+import { recordPullRequests } from "./pull-requests.ts";
 import { BacklogStore, formatItem, revisionOf, type BacklogItem } from "./store.ts";
 
 const x = "aaaaaa", y = "bbbbbb", z = "cccccc";
@@ -231,6 +232,30 @@ function choice(conflict: Conflict, title: string) {
 	return option;
 }
 
+async function ownership(t: TestContext) {
+	const a = machine(t), b = machine(t), fresh = machine(t);
+	await put(a, item(x), item(y));
+	copy(a, b);
+	await clean(b);
+	const owner = (id: string, repository: string) => item(id, id, {
+		assignedTo: "bakery", status: "done",
+		bakery: { pullRequests: [{ repository, number: 7, url: `https://github.com/${repository}/pull/7` }] },
+	});
+	await put(a, owner(x, "Org/Repo"));
+	await assert.rejects(put(a, owner(y, "org/repo")), /conflicting ownership/);
+	await put(b, owner(y, "org/repo"));
+	copy(b, a);
+	const dispute = await conflict(a);
+	assert.deepEqual(dispute.ids, [x, y]);
+	await a.resolve(dispute, dispute.options.find(option => option.values[x].content === formatItem(owner(x, "Org/Repo")))!);
+	copy(a, fresh);
+	await clean(fresh);
+	const snapshot = await fresh.load();
+	const refs = snapshot.items.get(x)!.item.bakery!.pullRequests!;
+	assert.equal(refs[0].repository, "org/repo");
+	assert.throws(() => recordPullRequests(snapshot.items.get(y)!.item, snapshot, refs), /already owned/);
+}
+
 async function conflicts(t: TestContext) {
 	const a = machine(t), b = machine(t), c = machine(t), fresh = machine(t);
 	await put(a, item(x), item(y), item(z));
@@ -375,6 +400,7 @@ else {
 	test("migration preserves deep legacy paths without allowing new or restored violations", legacyDepth);
 	test("interleaved writes, charges and edge removals survive replay and identity reuse", exchange);
 	test("failed export leaves a committed outbox for restart", exportRetry);
+	test("concurrent GitHub PR claims conflict through resolution and replay", ownership);
 	test("overlapping batches and competing decisions converge across three writers and fresh replay", conflicts);
 	test("a disputed parent stays protected on either provisional branch", disputedEdge);
 	test("an unrelated import preserves each local choice and conflicts block inherited guidance", localChoice);

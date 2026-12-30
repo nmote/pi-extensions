@@ -1,9 +1,10 @@
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { branchParent, delegationStart } from "../bakery/start.ts";
 import { bakeryGuard, sessionOrigin } from "./protection.ts";
+import { pullRequestUrl } from "./pull-requests.ts";
 import { repoLabel } from "./repo.ts";
 import { descriptionKey, nonCode, workerId } from "./task.ts";
-import { acceptedAt, closeConversations, conversations, pending, respond, sendMessage } from "./threads.ts";
+import { acceptedAt, closeConversations, conversations, freshRecipients, pending, respond, sendMessage } from "./threads.ts";
 import {
 	assertAvailable,
 	BACKLOG_STATUSES,
@@ -11,6 +12,7 @@ import {
 	type BacklogItem,
 	type BacklogStatus,
 	type BacklogStore,
+	dependencySatisfied,
 	formatItem,
 	isAssignee,
 	isBacklogStatus,
@@ -29,7 +31,7 @@ export const MAX_REPOS = 10;
 export const MAX_DEPENDENCIES = 20;
 export { MAX_DEPTH };
 export const ALL_REPOS = "all";
-export const ACTIVE_STATUSES: readonly BacklogStatus[] = ["open", "in_progress"];
+export const ACTIVE_STATUSES: readonly BacklogStatus[] = ["open", "in_progress", "in_review"];
 const TERMINAL_STATUSES: readonly BacklogStatus[] = ["done", "dropped"];
 
 export interface BacklogOperation {
@@ -49,6 +51,7 @@ export interface BacklogOperation {
 	repos?: unknown;
 	repo?: unknown;
 	query?: unknown;
+	pr?: unknown;
 	revision?: unknown;
 	parent?: unknown;
 	dependsOn?: unknown;
@@ -76,7 +79,7 @@ export interface OperationContext {
 }
 
 const FIELDS: Record<string, readonly string[]> = {
-	list: ["repo", "statuses", "query", "parent", "blocked", "assignedTo"],
+	list: ["repo", "statuses", "pr", "query", "parent", "blocked", "assignedTo"],
 	read: ["id", "section", "threadId"],
 	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo", "rigor"],
 	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo", "rigor"],
@@ -122,6 +125,7 @@ function validateOperation(operation: BacklogOperation): void {
 	if (operation.title !== undefined || action === "add") validateTitle(operation.title);
 	if (operation.body !== undefined) validateBody(operation.body, "body");
 	if (operation.status !== undefined) validateStatus(operation.status);
+	assert(operation.status !== "in_review", "Only Bakery finish can set in_review");
 	if (operation.rigor !== undefined) {
 		assert(operation.rigor === "standard" || operation.rigor === "thorough", "rigor must be standard or thorough");
 	}
@@ -162,6 +166,7 @@ function validateOperation(operation: BacklogOperation): void {
 			assert(operation.threadId === undefined || (typeof operation.threadId === "string" && operation.threadId.trim()), "expected threadId from read");
 			return;
 		case "list":
+			assert(operation.pr === undefined || typeof operation.pr === "string", "pr must be a GitHub PR URL or owner/repo#number");
 			assert(operation.repo === undefined || (typeof operation.repo === "string" && operation.repo.trim()), "repo must be a path");
 			assert(
 				operation.statuses === undefined ||
@@ -206,7 +211,7 @@ function validateOperation(operation: BacklogOperation): void {
 function resolveRepos(operation: BacklogOperation, context: OperationContext): BacklogOperation {
 	const label = (repo: string) => repoLabel(repo, context.cwd, context.home);
 	if (operation.action === "list") {
-		const repo = operation.repo as string | undefined;
+		const repo = (operation.repo as string | undefined) ?? (operation.pr !== undefined ? ALL_REPOS : undefined);
 		return { ...operation, repo: repo === ALL_REPOS ? ALL_REPOS : label(repo ?? context.cwd) };
 	}
 	if (operation.repos === undefined) return operation;
@@ -217,20 +222,21 @@ export function currentRepo(context: OperationContext): string {
 	return repoLabel(context.cwd, context.cwd, context.home);
 }
 
-/** Dependencies that are not done, including missing ones; only active items are blocked. */
+/** Only unfinished implementation can be blocked. */
 function blockers(snapshot: StoreSnapshot, item: BacklogItem): string[] {
-	if (!ACTIVE_STATUSES.includes(item.status)) return [];
-	return (item.dependsOn ?? []).filter((id) => snapshot.items.get(id)?.item.status !== "done");
+	if (item.status !== "open" && item.status !== "in_progress") return [];
+	return (item.dependsOn ?? []).filter((id) => !dependencySatisfied(snapshot.items.get(id)?.item));
 }
 
 export function statusSummary(snapshot: StoreSnapshot, repo: string): string | undefined {
-	let open = 0, working = 0;
+	let open = 0, working = 0, review = 0;
 	for (const { item } of snapshot.items.values()) {
 		if (!item.repos.includes(repo)) continue;
 		if (item.status === "open") open++;
 		if (item.status === "in_progress") working++;
+		if (item.status === "in_review") review++;
 	}
-	return open || working ? `${open} · ${working}` : undefined;
+	return open || working || review ? `${open} · ${working}${review ? ` · ${review} in review` : ""}` : undefined;
 }
 
 function summary(snapshot: StoreSnapshot, item: BacklogItem): string {
@@ -285,7 +291,8 @@ function reaches(start: readonly string[], target: string, edges: (id: string) =
 function listItems(snapshot: StoreSnapshot, operation: BacklogOperation): string {
 	const allRepos = operation.repo === ALL_REPOS;
 	const repo = allRepos ? undefined : (operation.repo as string);
-	const statuses = (operation.statuses as BacklogStatus[] | undefined) ?? ACTIVE_STATUSES;
+	const pr = operation.pr === undefined ? undefined : pullRequestUrl(operation.pr as string);
+	const statuses = (operation.statuses as BacklogStatus[] | undefined) ?? (pr ? BACKLOG_STATUSES : ACTIVE_STATUSES);
 	const query = (operation.query as string | undefined)?.toLowerCase();
 	const parent = operation.parent as string | undefined;
 	const blocked = operation.blocked as boolean | undefined;
@@ -294,6 +301,7 @@ function listItems(snapshot: StoreSnapshot, operation: BacklogOperation): string
 		(item) =>
 			(!repo || item.repos.includes(repo)) &&
 			statuses.includes(item.status) &&
+			(!pr || item.bakery?.pullRequests?.some(ref => ref.url === pr) === true) &&
 			(operation.assignedTo === undefined || (item.assignedTo ?? "") === operation.assignedTo) &&
 			(!parent || item.parent === parent) &&
 			(blocked === undefined || (blockers(snapshot, item).length > 0) === blocked) &&
@@ -338,12 +346,12 @@ function readItem(snapshot: StoreSnapshot, stored: StoredItem, operation: Backlo
 			for (const point of item.bakery?.checkpoints?.slice().reverse() ?? []) {
 				const accepted = acceptedAt(snapshot, item.id, point);
 				lines.push(`checkpoint ${point.at} · ${point.repo} ${point.branch} ${point.commit} → ${point.recipient}${accepted ? ` accepted at ${accepted}` : " published"}`,
-					point.summary, `validation: ${point.validation}`, `integration: ${point.integration}`);
+					...point.pullRequests?.map(ref => ref.url) ?? [], point.summary, `validation: ${point.validation}`, `integration: ${point.integration}`);
 			}
 		} else {
 			for (const delivery of item.bakery?.deliveries?.slice().reverse() ?? []) {
 				lines.push(`delivery ${delivery.at} · ${[delivery.repo, delivery.branch, delivery.commit].filter(Boolean).join(" ")}`,
-					delivery.summary, `validation: ${delivery.validation}`);
+					...delivery.pullRequests?.map(ref => ref.url) ?? [], delivery.summary, `validation: ${delivery.validation}`);
 				if (delivery.integration) lines.push(`integration: ${delivery.integration}`);
 				if (delivery.cleanup) lines.push(`cleanup: ${delivery.cleanup}`);
 			}
@@ -394,6 +402,7 @@ function readCurrent(snapshot: StoreSnapshot, { item, revision }: StoredItem, me
 	lines.push(`repos: ${item.repos.join(", ")}`, `created: ${item.created} · updated: ${item.updated}`);
 	if (item.createdInSession) lines.push(`created in session: ${item.createdInSession}`);
 	lines.push(`revision: ${revision}`);
+	for (const ref of item.bakery?.pullRequests ?? []) lines.push(`PR: ${ref.url}`);
 	const ids = (items: BacklogItem[]) => items.sort(compareItems).map((found) => found.id);
 	const sections: [string, readonly string[]][] = [
 		["children", ids(childrenOf(snapshot, item.id))],
@@ -450,9 +459,29 @@ function inSubtree(snapshot: StoreSnapshot, id: string, root: string): boolean {
 	});
 }
 
+function ownsPublication(item: BacklogItem) {
+	return item.status === "in_review" || !!item.bakery?.pullRequests?.length;
+}
+
+function protectDelivery(snapshot: StoreSnapshot, previous: BacklogItem, item: BacklogItem) {
+	const changedRole = previous.parent !== item.parent || previous.repos[0] !== item.repos[0] ||
+		(previous.assignedTo === "bakery") !== (item.assignedTo === "bakery") || nonCode(previous.title) !== nonCode(item.title);
+	if (!changedRole) return;
+	assert(!ownsPublication(previous), "Cannot change the delivery role of a PR owner");
+	for (const { item: child } of snapshot.items.values()) {
+		if (child.parent === item.id && ownsPublication(child)) {
+			assert(item.assignedTo !== "bakery" || child.repos[0] !== item.repos[0], "Cannot turn a PR owner into a same-home handoff");
+		}
+		if (child.bakery?.deliveries?.some(d => d.branch === `bakery-${child.id}` && !d.pullRequests?.length)) {
+			assert(!inSubtree(snapshot, child.id, item.id), "Cannot change the delivery role of a handed-off subtree");
+		}
+	}
+}
+
 function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: BacklogOperation, repo: string): void {
 	assert(process.env.BAKERY_MODE === "task" && !process.env[SUBAGENT_TOKEN_ENV], "Only active Bakery task workers can modify backlog items; assistants can only list and read");
-	assert(root.assignedTo === "bakery" && !isTerminal(root) && !root.bakery?.wait, "Inactive Bakery assignment");
+	assert(root.assignedTo === "bakery" && !isTerminal(root) && !root.bakery?.wait &&
+		(root.status !== "in_review" || root.bakery?.followUp), "Inactive Bakery assignment");
 	const session = root.bakery?.sessions?.at(-1);
 	assert(session && session === process.env.BAKERY_SESSION, "Missing or stale Bakery session");
 	assert(root.repos[0] === repo, "Bakery assignment repository mismatch");
@@ -509,7 +538,7 @@ function checkWorkerEdges(snapshot: StoreSnapshot, item: BacklogItem, previous?:
 	const edges = (id: string) => {
 		const node = snapshot.items.get(id)?.item;
 		if (!node || isTerminal(node)) return [];
-		return [...blockers(snapshot, node), ...childrenOf(snapshot, id).filter(child => !isTerminal(child)).map(child => child.id)];
+		return [...blockers(snapshot, node), ...childrenOf(snapshot, id).filter(child => !isTerminal(child) && child.status !== "in_review").map(child => child.id)];
 	};
 	if (item.parent && item.parent !== previous?.parent) {
 		assert(!reaches([item.id], item.parent, edges), "Parent would create a dependency deadlock");
@@ -561,6 +590,7 @@ export async function runBacklogOperations(
 					for (const child of childrenOf(snapshot, item.id)) guard(child);
 				}
 			}
+			if (previous) protectDelivery(snapshot, previous, item);
 			const moved = previous && previous.repos[0] !== item.repos[0];
 			if (moved) {
 				assert(!previous.bakery?.branch, "Cannot move a provisioned Bakery workspace to another repository");
@@ -706,6 +736,12 @@ export async function runBacklogOperations(
 					if (operation.repos !== undefined) item.repos = operation.repos as string[];
 					if (operation.parent !== undefined) setParent(item, operation.parent as string);
 					if (operation.dependsOn !== undefined) setDependsOn(item, operation.dependsOn as string[]);
+					if (ownsPublication(stored.item) && item.status !== stored.item.status) {
+						assert(stored.item.status === "in_review" && item.status === "done" && context.interactive && context.sessionId &&
+							!worker && !process.env[SUBAGENT_TOKEN_ENV], "PR owners require interactive completion from in_review after merge verification");
+						assert(!item.bakery?.followUp && !item.bakery?.wait && !item.bakery?.pausedAt && !freshRecipients(snapshot).has(item.id),
+							"Outstanding PR follow-up");
+					}
 					if (item.status === "done" && !isTerminal(stored.item)) {
 						assert(!pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id), "Outstanding questions or message replies");
 					}
@@ -739,6 +775,7 @@ export async function runBacklogOperations(
 					const id = operation.id as string;
 					const { item } = existing(id);
 					guard?.(item);
+					assert(!ownsPublication(item), "Cannot delete a PR owner");
 					const children = childrenOf(snapshot, id).map((child) => child.id);
 					assert(!children.length, `backlog item ${id} has children (${children.join(", ")}); delete them or clear their parent first`);
 					const dependents = dependentsOf(snapshot, id).map((dependent) => dependent.id);
@@ -783,6 +820,14 @@ export async function runBacklogOperations(
 				);
 			}
 		}
+		for (const id of terminalTransitions) {
+			const owner = snapshot.items.get(id)?.item;
+			if (!owner || !ownsPublication(owner)) continue;
+			for (const { item } of snapshot.items.values()) {
+				if (isTerminal(item) || item.status === "in_review") continue;
+				assert(!inSubtree(snapshot, item.id, id), `Unfinished descendant ${item.id}`);
+			}
+		}
 		const parents = new Set(
 			[...terminalTransitions]
 				.map((id) => snapshot.items.get(id)?.item.parent)
@@ -790,7 +835,7 @@ export async function runBacklogOperations(
 		);
 		for (const id of parents) {
 			const parent = snapshot.items.get(id)?.item;
-			if (!parent || !ACTIVE_STATUSES.includes(parent.status)) continue;
+			if (!parent || isTerminal(parent) || parent.status === "in_review") continue;
 			const children = childrenOf(snapshot, id);
 			if (!children.length || !children.every(isTerminal)) continue;
 			const advice = worker ? "" : " Read the parent and check its Done criteria and remaining parent-level work. Mark it done if complete; otherwise record what remains and set its status to reflect that work.";

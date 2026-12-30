@@ -106,6 +106,13 @@ try {
 	await run({ ...update, status: "dropped" });
 	await assert.rejects(run({ ...update, id: other, dependsOn: [child] }), /dropped/);
 
+	await mutateTask(store, grandchild, task => {
+		task.status = "done";
+		task.bakery = { deliveries: [{ branch: `bakery-${grandchild}`, commit: "tip", repo: cwd, at: "now", summary: "result", validation: "tested" }] };
+	});
+	for (const target of [grandchild, other]) {
+		await assert.rejects(run({ action: "update", id: target, parent: planned }), /handed-off subtree/);
+	}
 	await mutateTask(store, id, root => { root.bakery!.reviewed = descriptionKey(root); });
 	await run(append);
 	process.env[SUBAGENT_TOKEN_ENV] = "fixture";

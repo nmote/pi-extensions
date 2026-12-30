@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
+import { validatePullRequests } from "./pull-requests.ts";
 import type { BacklogItem, StoreSnapshot } from "./store.ts";
 
 const strict = { additionalProperties: false };
@@ -84,6 +85,7 @@ export function parseBakery(origin: string, raw: unknown): BakeryData {
 		throw invalid;
 	}
 	if (!Value.Check(bakerySchema, data)) throw invalid;
+	validatePullRequests(data);
 	const threads = new Map<string, Thread>();
 	for (const thread of data.threads ?? []) {
 		if (threads.has(thread.id)) throw invalid;

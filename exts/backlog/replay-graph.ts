@@ -49,7 +49,19 @@ function violation(nodes: Graph, preserved: (id: string, parent: string) => bool
 		path.delete(id);
 		done.add(id);
 	}
-	for (const id of nodes.keys()) {
+	const owners = new Map<string, string>();
+	for (const [id, node] of nodes) {
+		if (node.bakery?.pullRequests?.length && node.parent) {
+			const parent = nodes.get(node.parent);
+			if (parent?.assignedTo === "bakery" && parent.repos[0] === node.repos[0]) {
+				return invalid("same-home handoff cannot own PRs", [id, node.parent]);
+			}
+		}
+		for (const { url } of node.bakery?.pullRequests ?? []) {
+			const owner = owners.get(url);
+			if (owner) return invalid(`conflicting ownership of ${url}`, [owner, id]);
+			owners.set(url, id);
+		}
 		const parents = [id];
 		let parent = nodes.get(id)!.parent;
 		while (parent) {
@@ -95,8 +107,20 @@ export function graphLinks(worlds: Map<string, Version>[], records: HistoryRecor
 	for (const [id, value] of worlds[0]) add(id, value.content);
 	for (const items of worlds) for (const id of contested.keys()) add(id, items.get(id)?.content);
 	for (const record of records) for (const [id, change] of Object.entries(record.changes)) add(id, change.content);
+	const claims = new Map<string, string>();
 	for (const [id, contents] of possible) {
 		const variants = [...contents].map(content => parseItem(id, content));
+		const tx = contested.get(id);
+		if (tx) for (const node of variants) {
+			if (!node.bakery?.pullRequests?.length) continue;
+			const parent = node.parent && contested.get(node.parent);
+			if (parent && parent !== tx) links.push([tx, parent]);
+			for (const { url } of node.bakery.pullRequests) {
+				const rival = claims.get(url);
+				if (rival && rival !== tx) links.push([tx, rival]);
+				claims.set(url, tx);
+			}
+		}
 		dependencies.set(id, new Set(variants.flatMap(node => node.dependsOn ?? [])));
 		parents.set(id, new Set(variants.flatMap(node => node.parent ? [node.parent] : [])));
 		if (missing.has(id) || variants.some(node => node.parent !== variants[0].parent)) changedParents.add(id);
