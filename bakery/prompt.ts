@@ -102,6 +102,9 @@ export function assignment(item: BacklogItem, snapshot: StoreSnapshot, update: R
 		parts.push(`## ${item.title}\n${item.body}`,
 			`Home: ${item.repos[0]} · Branch: ${branch} · Delivery: ${delivery} · Depth: ${depth} of 5`,
 			"Check existing work, Git history and prior deliveries before starting.");
+		if (item.bakery?.sessions && item.bakery.sessions.length > 1) {
+			parts.push("Reconstruct the missing session from backlog history, messages and delivery evidence. Reconcile published work with GitHub before continuing.");
+		}
 	}
 	if (parent) parts.push(`Supervisor: ${parent.id}`);
 	for (const request of deferred) parts.push(messageText(request));

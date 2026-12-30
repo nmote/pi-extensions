@@ -11,7 +11,7 @@ export function registerMessage(pi: ExtensionAPI, steer: Steer, bakery?: (params
 	pi.registerTool({
 		name: "message", label: "Message", executionMode: "sequential", exposure: "model-only",
 		description: "Steer a running direct Pi subagent by ID with {to, text}. For idle agents or blocking questions use subagent_continue." + (bakery
-			? " Or message a direct Bakery parent or child by ID. Reply in the same thread to satisfy all requests there from the other side. For session:… use the original thread and never request a reply. Set needsReply only when a response is needed (default false)."
+			? " Or message your Bakery supervisor or child by ID. Only the owning PR root can reactivate a completed same-home handoff by message. Reply in the same thread to satisfy all requests there from the other side. For session:… use the original thread and never request a reply. Set needsReply only when a response is needed (default false)."
 			: " Vibe does not support steering. Use backlog for Bakery messages."),
 		parameters: bakery ? Type.Object({
 			...fields, thread: Type.Optional(Type.String()), needsReply: Type.Optional(Type.Boolean()),
