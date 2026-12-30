@@ -124,7 +124,7 @@ truncation without trusting old line offsets.
    changed meaning. Every case needs a short intended-policy rationale.
 6. Show each complete sanitized JSON case, guidance or explicit absence,
    expected verdict/rationale, coverage contribution and all synthetic
-   adaptations. Ask Nat to approve each case or an enumerated set of fully shown
+   adaptations. Ask the user to approve each case or an enumerated set of fully shown
    cases. No unseen bulk additions. Mark proposals pending while awaiting a
    decision. If approved, validate the full assembled dataset with `loadCases`,
    inspect sensitivity and semantic consistency again, and write only those
@@ -148,7 +148,7 @@ node --import tsx .agents/skills/auto-approve-curation/scripts/cli.ts batch --pe
 
 Use `redundant` for covered examples. Rejected proposals can be marked
 `excluded`. Mark `added --case-id ID` only after approved entries are written
-and validated; the helper checks that those IDs exist, not that Nat approved
+and validated; the helper checks that those IDs exist, not that the user approved
 or that they faithfully represent the source. Mark/reset can accept multiple
 explicit `--id` values. Reasons must be short and nonsensitive.
 

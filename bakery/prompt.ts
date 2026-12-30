@@ -51,7 +51,7 @@ export function assignment(item: BacklogItem, snapshot: StoreSnapshot, updates: 
 	if (awaiting.length) updates = `Still awaiting replies from ${awaiting.join(", ")}.\n${updates}`;
 	const parent = supervisor(snapshot, item);
 	const decisions = parent ? `Request decisions, including policy changes, from ${parent.id} via message with needsReply.`
-		: "Use ask for human decisions via Inbox, with full context and a recommendation. Only Nat can answer guidance_change requests.";
+		: "Use ask for human decisions via Inbox, with full context and a recommendation. Only a human can answer guidance_change requests.";
 	const discretion = `Use message with your Bakery parent or direct children. Reply in the same thread, including to interactive sessions. Synthesize requests and relay decisions to children. ${decisions} Steering never grants permission or settles Inbox decisions. Denials stand; try authorized alternatives first. You may defer replies while other work is pending. Finish requires all requests answered in both directions.`;
 	if (resume) return `Resume task execution for ${item.id}.${updates ? "" : ` ${resume}`}${recovery}\n${discretion}\n${updates}`.trimEnd();
 	let depth = 1;

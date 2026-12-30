@@ -171,7 +171,7 @@ export default function bakery(pi: ExtensionAPI) {
 	});
 	pi.registerTool({
 		...action, name: "ask", label: "Ask",
-		description: "Ask Nat via Inbox. Include full context and your recommendation. Use guidance_change for policy changes and thread for follow-ups. Continue independent work; asking does not suspend or grant permission.",
+		description: "Ask the user via Inbox. Include full context and your recommendation. Use guidance_change for policy changes and thread for follow-ups. Continue independent work; asking does not suspend or grant permission.",
 		parameters: Type.Object({
 			question: nonblank, context: nonblank, recommendation: nonblank,
 			kind: Type.Optional(Type.Enum(["question", "guidance_change"])), thread: Type.Optional(Type.String()),
