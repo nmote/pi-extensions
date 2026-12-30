@@ -3,6 +3,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { BacklogItem, BacklogStore } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { checkout, handoffCommit, handoffFormat, withRepoLock } from "../exts/bakery/local.ts";
+import { branchParent } from "../exts/bakery/start.ts";
 import { provisioningSignal, releaseLocked, removeLocked } from "../exts/worktrees/git.ts";
 import type { deliveryMode } from "./model.ts";
 import type { workspace } from "./workspace.ts";
@@ -53,7 +54,7 @@ export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Wo
 		const { branch, repo } = delivery;
 		const findings = mode === "findings";
 		const commit = findings ? ws.base : delivery.commit;
-		if (!commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || repo !== original.repos[0] || item.repos.length !== 1 || item.repos[0] !== repo ||
+		if (!commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || repo !== original.repos[0] || item.repos[0] !== repo ||
 			ws.branch !== `bakery-${item.id}` || data.branch !== ws.branch || data.sessions?.at(-1) !== ws.session || data.base !== ws.base ||
 			(findings ? !pooled || delivery.commit || branch : branch !== (mode === "local" ? ws.target : ws.branch))) {
 			delivery.cleanup = "skipped: no matching delivery";
@@ -66,7 +67,7 @@ export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Wo
 			const tree = { path: ws.physical, managed: ws.managed, branch: ws.branch, head: commit, locked: false };
 			await provisioningSignal.run(AbortSignal.timeout(30_000), () => action(ws.repo, tree, [store.dir, getAgentDir()]));
 			delivery.cleanup = `${result}; kept branch`;
-			const child = item.parent && item.parent === original.parent && snapshot.items.get(item.parent)?.item.assignedTo === "bakery";
+			const child = item.parent === original.parent && branchParent(snapshot, item);
 			if (mode === "branch" && !child) throw new Error("missing or changed Bakery parent");
 			if (mode === "local" || mode === "branch" || (findings && child)) {
 				deleteBranch(ws, commit, mode);

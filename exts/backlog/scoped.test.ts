@@ -79,11 +79,12 @@ try {
 	const append = { action: "append", id, text: "Progress" };
 	const delegate = { action: "update", id: planned, assignedTo: "bakery" };
 	for (const denied of [
-		...[child, other, nested, active, done, foreign, multi].map(id => ({ ...delegate, id })),
+		...[child, other, nested, active, done].map(id => ({ ...delegate, id })),
 		{ ...delegate, assignedTo: "other" }, { ...delegate, title: "Edit" }, { ...delegate, parent: other },
 		{ ...delegate, id: nested, parent: id }, { ...delegate, dependsOn: [] }, { ...delegate, status: "in_progress" },
 		{ action: "add", title: "Root" }, { action: "add", title: "Override", parent: id, assignedTo: "bakery" },
-		{ action: "add", title: "Other repo", parent: id, repos: [join(cwd, "elsewhere")] },
+		{ action: "add", title: "Foreign grandchild", parent: other, repos: [elsewhere] },
+		{ ...update, id: foreign, parent: other }, { ...update, id: planned, parent: foreign },
 		{ action: "add", title: "Done", parent: id, status: "done" },
 		{ ...update, id, title: "[non-code] Skip delivery" },
 		{ ...update, parent: "" }, { ...update, parent: outside }, { ...update, id, parent: child },
@@ -93,8 +94,8 @@ try {
 	]) await assert.rejects(run(append, denied), /Bakery|outside/, JSON.stringify(denied));
 	assert.equal((await item(id)).body, "");
 	await mutateTask(store, id, root => { root.dependsOn = [other]; });
-	await run(delegate);
-	assert.equal((await item(planned)).assignedTo, "bakery");
+	await run(delegate, { ...delegate, id: foreign }, { ...delegate, id: multi });
+	for (const target of [planned, foreign, multi]) assert.equal((await item(target)).assignedTo, "bakery");
 	await assert.rejects(run({ ...update, id, dependsOn: [] }), /outstanding assignment prerequisites/);
 	await mutateTask(store, id, root => { delete root.dependsOn; });
 	await assert.rejects(run({ ...update, id: grandchild, dependsOn: [id] }), /deadlock/);

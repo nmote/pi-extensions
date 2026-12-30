@@ -62,7 +62,7 @@ export default function bakery(pi: ExtensionAPI) {
 		signal?.throwIfAborted();
 		assertAvailable(snapshot, id);
 		const item = snapshot.items.get(id)?.item;
-		if (stopped || !item || !assigned(item) || item.repos.length !== 1 || realpathSync(expandHome(item.repos[0])) !== root ||
+		if (stopped || !item || !assigned(item) || realpathSync(expandHome(item.repos[0])) !== root ||
 			!sessionId || item.bakery?.sessions?.at(-1) !== sessionId) throw new Error("Bakery assignment or session changed");
 		if (!allowPaused && (runPaused() || pausedBy(snapshot, item))) throw new Error("Bakery paused; record progress and end the turn");
 		if (item.bakery.wait) throw new Error(item.bakery.wait.reason);
@@ -181,7 +181,7 @@ export default function bakery(pi: ExtensionAPI) {
 			const asked = await mutateTask(store, id, (item, snapshot) => {
 				check(snapshot, signal);
 				const parent = supervisor(snapshot, item);
-				if (parent) throw new Error(`Only execution roots can ask. Message ${parent.id} with needsReply instead.`);
+				if (parent) throw new Error(`Only workers without a supervisor can ask. Message ${parent.id} with needsReply instead.`);
 				return ask(item, text, kind ?? "question", thread);
 			});
 			return result(`Question recorded in thread ${asked.id}. Continue independent work.`);
@@ -226,8 +226,8 @@ export default function bakery(pi: ExtensionAPI) {
 	for (const name of ["checkpoint", "finish"] as const) pi.registerTool({
 		...action, name, label: name === "finish" ? "Finish" : "Checkpoint",
 		description: name === "finish"
-			? "Call alone for final delivery, including an unchanged checkpoint or non-code findings. Requires completed dependencies, terminal children and no pending replies in either direction. Local roots land locally."
-			: "Call alone to publish a validated, independently useful commit to your parent or land a local root. Continue working; only finish completes the task.",
+			? "Call alone for final delivery, including an unchanged checkpoint or non-code findings. Requires completed dependencies, terminal children and no pending replies in either direction. Local delivery roots land in their home repository."
+			: "Call alone to publish a validated, independently useful commit to your same-home parent or land a local delivery root. Continue working; only finish completes the task.",
 		parameters: deliverySchema,
 		async execute(_, input, signal, _update, ctx) {
 			const cwd = realpathSync(ctx.cwd);

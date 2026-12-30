@@ -8,7 +8,7 @@ import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/stor
 import { acknowledge, briefing, mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond, sendMessage, suspend } from "../exts/backlog/threads.ts";
 import { activity, Bakery, endSession, startSession } from "./app.ts";
-import { type Run, schedule } from "./model.ts";
+import { deliveryMode, type Run, schedule } from "./model.ts";
 
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "bakery-monitor-")));
 const store = new BacklogStore(join(cwd, "backlog"));
@@ -73,6 +73,18 @@ try {
 	assert(filtered.candidates.some(candidate => candidate.id === other), "unrelated work remains eligible");
 	await mutateTask(store, child, item => { item.repos = [join(cwd, "unknown")]; });
 	assert.equal((await next())?.id, id, "a missing child policy does not stall eligible work");
+	const cross = await store.load();
+	const middleRepo = cross.items.get(child)!.item.repos[0];
+	const returning = cross.items.get(other)!.item;
+	returning.parent = child;
+	assert.equal(deliveryMode(cross, returning), "local", "A → B → A creates a second A delivery root");
+	writeFileSync(join(cwd, "bakery.json"), JSON.stringify({ repositories: {
+		[cwd]: { delivery: "local" }, [middleRepo]: { delivery: "invalid" },
+	} }));
+	const invalid = schedule(cross, held);
+	assert(!invalid.candidates.some(candidate => candidate.id === child));
+	assert([...invalid.policyWarnings].some(warning => warning.includes(middleRepo)));
+	config("local");
 	await mutateTask(store, child, item => { item.repos = [cwd]; });
 	assert.deepEqual(await next(), { id: child });
 	await mutateTask(store, id, (parent, snapshot) => {

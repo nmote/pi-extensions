@@ -73,7 +73,7 @@ try {
 	git("add", "result");
 	git("commit", "-qm", "Deliver");
 	await assert.rejects(task.call("finish", { ...input, validation: " " }), /evidence/);
-	for (const kind of ["question", "guidance_change"]) await assert.rejects(task.call("ask", { ...advice, question: "Policy?", kind }), /execution roots/);
+	for (const kind of ["question", "guidance_change"]) await assert.rejects(task.call("ask", { ...advice, question: "Policy?", kind }), /without a supervisor/);
 	await task.call("message", { to: item.parent, text: "Confirm?", needsReply: true });
 	await assert.rejects(deliver(), /Outstanding/);
 	const request = (await read()).bakery!.threads![0];

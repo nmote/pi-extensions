@@ -46,6 +46,7 @@ function receipts(item: BacklogItem, snapshot: StoreSnapshot, cwd: string, into:
 	for (const { item: child } of snapshot.items.values()) {
 		if (child.parent !== item.id) continue;
 		assertAvailable(snapshot, child.id);
+		if (child.repos[0] !== item.repos[0]) continue;
 		const commits = new Set<string>();
 		for (const d of child.bakery?.checkpoints ?? []) {
 			if (d.recipient === item.id && d.repo === item.repos[0]) commits.add(d.commit);
@@ -101,7 +102,7 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 			const root = realpathSync(expandHome(repo));
 			if (root === realpathSync(cwd)) throw new Error("Expected a separate task worktree");
 			for (const { item: other } of snapshot.items.values()) {
-				if (other.id !== item.id && other.bakery?.landing && other.repos.some(repo => realPathOf(expandHome(repo)) === root)) {
+				if (other.id !== item.id && other.bakery?.landing && realPathOf(expandHome(other.repos[0])) === root) {
 					throw new Error(`Recover the interrupted landing of ${other.id} first`);
 				}
 			}

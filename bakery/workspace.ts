@@ -19,14 +19,14 @@ export function workspace(store: BacklogStore, item: BacklogItem, signal: AbortS
 
 async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSignal) {
 	signal.throwIfAborted();
-	if (item.repos.length !== 1 || !isAbsolute(expandHome(item.repos[0]))) throw new Error("Expected a single local repository");
+	if (!isAbsolute(expandHome(item.repos[0]))) throw new Error("Expected a local home repository");
 	if (store.dir !== backlogDir()) throw new Error("Worker backlog path mismatch");
 	const repo = await realpath(expandHome(item.repos[0]));
 	const state = item.bakery;
 	const checkFresh = (latest: BacklogItem, snapshot: StoreSnapshot) => {
 		signal.throwIfAborted();
 		assertAvailable(snapshot, latest.id);
-		if (!assigned(latest) || latest.repos.length !== 1 || latest.repos[0] !== item.repos[0] ||
+		if (!assigned(latest) || latest.repos[0] !== item.repos[0] ||
 			latest.parent !== item.parent || latest.bakery?.branch) throw new Error("Assignment changed during provisioning");
 	};
 	let start = state?.start;

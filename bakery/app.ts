@@ -178,6 +178,7 @@ export class Bakery implements App {
 
 	private async watch(limits: ReturnType<typeof workerLimits>) {
 		let published: string | undefined;
+		const syncWarnings = this.state.warnings;
 		while (!this.state.stopping) {
 			this.wake = new AbortController();
 			try {
@@ -195,8 +196,9 @@ export class Bakery implements App {
 					readCosts(this.store).catch(() => this.state.costs),
 				]);
 				if (this.state.stopping || this.wake.signal.aborted) continue;
-				const { candidates, ...status } = schedule(snapshot, this.state.errors, this.reservations());
+				const { candidates, policyWarnings, ...status } = schedule(snapshot, this.state.errors, this.reservations());
 				Object.assign(this.state, { snapshot, costs, ...status });
+				this.state.warnings = [...syncWarnings, ...policyWarnings];
 				this.state.conflicts = snapshot.conflicts ?? [];
 				for (const job of this.jobs.values()) {
 					try { job.monitor?.(snapshot); }
@@ -314,7 +316,7 @@ export class Bakery implements App {
 				if (signal.aborted) return;
 				assertAvailable(snapshot, id);
 				const current = snapshot.items.get(id);
-				if (!current || !assigned(current.item) || current.item.repos.length !== 1 || current.item.repos[0] !== stored.item.repos[0]) {
+				if (!current || !assigned(current.item) || current.item.repos[0] !== stored.item.repos[0]) {
 					if (current?.item.status === "done" && current.item.bakery?.deliveries?.length !== stored.item.bakery?.deliveries?.length) return;
 					return this.interrupt(id);
 				}
@@ -370,5 +372,5 @@ export class Bakery implements App {
 
 function sameRepo(a: StoreSnapshot, b: StoreSnapshot, id: string) {
 	const repos = a.items.get(id)?.item.repos;
-	return repos?.length === 1 && repos[0] === b.items.get(id)?.item.repos[0];
+	return !!repos && repos[0] === b.items.get(id)?.item.repos[0];
 }

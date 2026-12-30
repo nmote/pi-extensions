@@ -98,6 +98,7 @@ try {
 	const append = { action: "append", id, text: "progress" };
 	await denied(clone, append);
 	await run(linked, append);
+	await denied(linked, { action: "add", title: "Protected child", parent: id, repos: [b] });
 	delete process.env.BAKERY_ID;
 
 	for (const invalid of ["{", "null", '{"protectedRoots":"/tmp"}', '{"protectedRoots":["relative"]}']) {

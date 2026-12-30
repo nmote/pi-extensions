@@ -28,7 +28,7 @@ try {
 	mkdirSync(repo);
 	root("init", "-b", "main");
 	root("commit", "--allow-empty", "-m", "base");
-	const parent = await add({ assignedTo: "bakery" });
+	const parent = await add({ assignedTo: "bakery", repos: [repo, join(dir, "other")] });
 	const early = await add({ parent });
 	const legacy = await add({ parent });
 	await mutateTask(store, legacy, item => { delete item.bakery!.start; });
@@ -56,6 +56,7 @@ try {
 
 	git("commit", "--amend", "-m", "rewrite");
 	const rewritten = git("rev-parse", "HEAD");
+	await run({ action: "update", id: child, repos: [repo, join(dir, "label")] });
 	const fresh = await start(early);
 	assert.equal(fresh.base, root("rev-parse", "main"));
 	assert.ok(active(early));
@@ -71,6 +72,8 @@ try {
 	await retried.release!();
 	await run({ action: "update", id: dependency, status: "done" });
 	const delegated = await start(child);
+	await assert.rejects(run({ action: "update", id: child, parent: other }), /independent delivery/);
+	await assert.rejects(run({ action: "update", id: child, repos: [join(dir, "other"), repo] }), /provisioned/);
 	const task = checkout(delegated.cwd);
 	assert.equal(task("rev-parse", "HEAD"), tip);
 	assert.equal((await load(child)).bakery?.base, tip);

@@ -60,7 +60,7 @@ const operationSchema = (actions: string[]) => Type.Object(
 			Type.Enum(BACKLOG_STATUSES, { type: "string", description: "Item lifecycle status" }),
 		),
 		repos: Type.Optional(
-			Type.Array(Type.String(), { description: "Repository paths for add or update; add defaults to the current repository" }),
+			Type.Array(Type.String(), { description: "Ordered repository paths; first is the Bakery home. Add defaults to the current repository" }),
 		),
 		repo: Type.Optional(
 			Type.String({ description: `Repository path for list; defaults to the current repository; "${ALL_REPOS}" lists every repository` }),
@@ -324,7 +324,7 @@ export default function backlog(pi: ExtensionAPI): void {
 			promptSnippet: "Query or update persistent, repository-labeled work items that span sessions",
 			promptGuidelines: worker ? [
 				readOnly ? "Use backlog only to list and read items." :
-					`Use backlog to maintain ${worker} and its descendants. Omit repos. Children inherit assignment unless added with assignedTo: "". To delegate an unassigned open direct child in your repository, update only assignedTo to "bakery". Never delete, reply or mark done through backlog.`,
+					`Use backlog to maintain ${worker} and its descendants. Set repos only on add, home repository first. Children inherit assignment unless added with assignedTo: "". To delegate an unassigned open direct child, update only assignedTo to "bakery". Never delete, reply or mark done through backlog.`,
 				"Never edit backlog files or evaluator guidance directly.",
 			] : [
 				"In interactive Pi, use the bakery skill for Bakery coordination. Steering grants no permission and cannot answer Inbox questions. Use backlog reply only at the user's explicit request for ordinary Inbox questions. Evaluator guidance requires a human reply in Bakery.",

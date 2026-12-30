@@ -3,6 +3,7 @@ import type { Conflict } from "../exts/backlog/history.ts";
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
 import { freshRecipients, pending, type Pending, unseenCheckpoints, wakeReason } from "../exts/backlog/threads.ts";
 import { nonCode } from "../exts/backlog/task.ts";
+import { branchParent } from "../exts/bakery/start.ts";
 import { MissingPolicy, policy } from "./policy.ts";
 import { recoveryGroups, stalled } from "./waits.ts";
 
@@ -73,9 +74,9 @@ export function isExecutionRoot(snapshot: StoreSnapshot, item: BacklogItem) {
 
 export function deliveryMode(snapshot: StoreSnapshot, item: BacklogItem) {
 	const mode = policy(item.repos[0]);
-	if (item.parent && !snapshot.items.has(item.parent)) throw new Error(`Cannot determine assignment of parent ${item.parent}`);
+	const parent = branchParent(snapshot, item);
 	if (nonCode(item.title)) return "findings";
-	return isExecutionRoot(snapshot, item) ? mode : "branch";
+	return parent ? "branch" : mode;
 }
 
 export function ancestors(snapshot: StoreSnapshot, item: BacklogItem) {
@@ -112,6 +113,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 	const blockers = new Map(snapshot.errors);
 	for (const [id, reason] of snapshot.blocked ?? []) blockers.set(id, reason);
 	const missingPolicies = new Set<string>();
+	const policyWarnings = new Set<string>();
 	const recipients: BacklogItem[] = [];
 	const tasks: BacklogItem[] = [];
 	const reserved = new Set(active);
@@ -127,17 +129,16 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 			continue;
 		}
 		if (pausedBy(snapshot, item)) continue;
-		if (item.repos.length !== 1) {
-			blockers.set(id, "Bakery requires exactly one repository");
-			continue;
-		}
 		let mode;
 		try { mode = deliveryMode(snapshot, item); }
 		catch (error) {
 			if (error instanceof MissingPolicy) {
 				missingPolicies.add(item.repos[0]);
 				blockers.set(id, "Choose delivery policy (p)");
-			} else blockers.set(id, String(error));
+			} else {
+				blockers.set(id, String(error));
+				policyWarnings.add(`Pickup blocked: ${error}`);
+			}
 			continue;
 		}
 		if (errors.has(id) || reserved.has(id)) continue;
@@ -198,5 +199,5 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		return (height.get(a.id) ?? 0) - (height.get(b.id) ?? 0) || rank(a) - rank(b) || oldest(a, b);
 	});
 	for (const { id } of tasks) candidates.push({ id });
-	return { candidates: candidates.filter(({ id }) => !snapshot.blocked?.has(id)), inbox, blockers, missingPolicies, deadlocks };
+	return { candidates: candidates.filter(({ id }) => !snapshot.blocked?.has(id)), inbox, blockers, missingPolicies, policyWarnings, deadlocks };
 }

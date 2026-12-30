@@ -34,7 +34,7 @@ Dropping or unassigning work closes its conversations and clears reply obligatio
 
 At your explicit request, an interactive agent can answer an ordinary Inbox question with `reply` (`id`, `threadId`, `version` from `read`, and `text`). Replies identify the session and reject stale thread versions. Answer guidance requests yourself in Bakery.
 
-Bakery task workers can read all items but only maintain their assigned item and descendants. New children use the worker’s repository and inherit assignment unless added with `assignedTo: ""`. To delegate an unassigned open direct child targeting only that repository, update only `assignedTo` to `"bakery"`. This pins the worker’s committed tip at assignment. Only the worker’s `finish` can complete its item; subagents have read-only backlog access.
+Bakery task workers can read all items but only maintain their assigned item and descendants. New children default to the worker’s repository and inherit assignment unless added with `assignedTo: ""`. Workers may specify `repos` only on creation. The first label selects the home repository; other labels grant no permissions. To delegate an unassigned open direct child, update only `assignedTo` to `"bakery"`. Same-home delegation pins the worker’s committed tip; other homes deliver independently. Only the worker’s `finish` can complete its item; subagents have read-only backlog access.
 
 Parent links allow five levels, counting roots as level one. Migration preserves deeper legacy paths. New or changed parent links must fit the entire subtree within the limit.
 

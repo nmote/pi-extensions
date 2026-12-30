@@ -1,5 +1,5 @@
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
-import { delegationStart } from "../bakery/start.ts";
+import { branchParent, delegationStart } from "../bakery/start.ts";
 import { bakeryGuard, sessionOrigin } from "./protection.ts";
 import { repoLabel } from "./repo.ts";
 import { descriptionKey, nonCode, workerId } from "./task.ts";
@@ -449,7 +449,7 @@ function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: Backlog
 	assert(root.assignedTo === "bakery" && !isTerminal(root) && !root.bakery?.wait, "Inactive Bakery assignment");
 	const session = root.bakery?.sessions?.at(-1);
 	assert(session && session === process.env.BAKERY_SESSION, "Missing or stale Bakery session");
-	assert(root.repos.length === 1 && root.repos[0] === repo, "Bakery assignment repository mismatch");
+	assert(root.repos[0] === repo, "Bakery assignment repository mismatch");
 	assert(op.action === "add" || op.action === "update" || op.action === "append", `Bakery cannot ${op.action}`);
 	const inScope = (id: string) => inSubtree(snapshot, id, root.id);
 	const target = snapshot.items.get(op.id as string)?.item;
@@ -459,15 +459,12 @@ function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: Backlog
 		if (op.assignedTo !== undefined) {
 			assert(op.assignedTo === "bakery" && Object.keys(op).every(key => ["action", "id", "assignedTo"].includes(key)),
 				"Bakery delegation requires an assignment-only update to bakery");
-			assert(target.parent === root.id && target.status === "open" && target.assignedTo === undefined &&
-				target.repos.length === 1 && target.repos[0] === repo,
-				"Bakery can only delegate unassigned open direct children in its repository");
+			assert(target.parent === root.id && target.status === "open" && target.assignedTo === undefined,
+				"Bakery can only delegate unassigned open direct children");
 		}
 		if (typeof op.title === "string") assert(nonCode(op.title) === nonCode(target.title), "Bakery cannot change delivery scope");
 	} else {
 		assert(op.assignedTo === undefined || op.assignedTo === "", "Bakery children must inherit assignment or be unassigned");
-		const repos = op.repos as string[] | undefined;
-		assert(!repos || (repos.length === 1 && repos[0] === repo), "Bakery children must target the assigned repository");
 	}
 	if (op.action === "append") return;
 	if (target === root && op.dependsOn !== undefined) {
@@ -477,6 +474,8 @@ function authorizeWorker(snapshot: StoreSnapshot, root: BacklogItem, op: Backlog
 		const parent = snapshot.items.get(op.parent as string)?.item;
 		assert(target !== root && parent && inScope(parent.id), "Bakery requires a parent within the assignment and cannot move its root");
 		assert(!isTerminal(parent), "Bakery cannot delegate to a terminal parent");
+		const home = target?.repos[0] ?? (op.repos as string[] | undefined)?.[0] ?? repo;
+		assert(parent === root || (home === repo && parent.repos[0] === repo), "Bakery can only delegate cross-repository work as a direct child");
 	}
 	if (op.status !== undefined) {
 		assert(op.status !== "done", "Bakery cannot mark items done through backlog");
@@ -556,8 +555,20 @@ export async function runBacklogOperations(
 					for (const child of childrenOf(snapshot, item.id)) guard(child);
 				}
 			}
-			const delegated = !previous || previous.assignedTo !== item.assignedTo || previous.parent !== item.parent ||
-				previous.repos.length !== item.repos.length || previous.repos.some((repo, i) => repo !== item.repos[i]);
+			const moved = previous && previous.repos[0] !== item.repos[0];
+			if (moved) {
+				assert(!previous.bakery?.branch, "Cannot move a provisioned Bakery workspace to another repository");
+				for (const child of childrenOf(snapshot, item.id)) {
+					if (!child.bakery?.branch && (!child.bakery?.start || child.bakery.start === "default")) continue;
+					assert(child.repos[0] !== previous.repos[0] && child.repos[0] !== item.repos[0],
+						`Cannot change delivery scope of Bakery child ${child.id} with an existing baseline`);
+				}
+			}
+			if (previous?.bakery?.branch && previous.parent !== item.parent) {
+				assert(!!branchParent(snapshot, previous) === !!branchParent(snapshot, item),
+					"Cannot switch a provisioned Bakery task between branch and independent delivery");
+			}
+			const delegated = !previous || previous.assignedTo !== item.assignedTo || previous.parent !== item.parent || moved;
 			if (delegated && !item.bakery?.branch) {
 				if (item.assignedTo === "bakery" && item.parent) (item.bakery ??= {}).start = delegationStart(item, snapshot, pin => pins.push(pin));
 				else if (item.bakery) delete item.bakery.start;

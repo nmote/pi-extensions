@@ -16,11 +16,15 @@ export function supervisor(snapshot: StoreSnapshot, item: BacklogItem) {
 	if (parent?.status === "open" || parent?.status === "in_progress") return parent;
 }
 
+export function branchParent(snapshot: StoreSnapshot, item: BacklogItem) {
+	const parent = assignedParent(snapshot, item);
+	if (parent?.repos[0] === item.repos[0]) return parent;
+}
+
 /** Decide under the backlog lock, before the child becomes runnable. */
 export function delegationStart(item: BacklogItem, snapshot: StoreSnapshot, defer: (pinStart: () => void) => void = run => run()): string {
-	const parent = assignedParent(snapshot, item);
-	if (!parent?.bakery?.branch || parent.repos.length !== 1 ||
-		item.repos.length !== 1 || parent.repos[0] !== item.repos[0]) return "default";
+	const parent = branchParent(snapshot, item);
+	if (!parent?.bakery?.branch) return "default";
 
 	assertAvailable(snapshot, item.id, parent.id);
 	const repo = expandHome(item.repos[0]);

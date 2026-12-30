@@ -341,4 +341,33 @@ try {
 	assert.equal(delivered.deliveries?.[0].summary, "Verified green independently");
 	assert.equal(git(first, "show", "main:bakery.txt"), "green");
 	assert.equal(git(first, "rev-list", "--count", `${base}..main`), "2");
+
+	config("bakery.json", { repositories, maxWorkers: 1 });
+	items.clear();
+	add("zzzzzz", `FIXTURE_CROSS ${JSON.stringify([second, first])}`, { repos: [first, join(root, "label")] });
+	await store.commit(items, []);
+	const beforeA = git(first, "rev-parse", "main"), beforeB = git(second, "rev-parse", "main");
+	const [parent, library] = await run(2);
+	assert.equal(parent.outcome, "suspended", JSON.stringify(parent));
+	assert.equal(library.outcome, "finished", JSON.stringify(library));
+	const partial = await store.load();
+	const child = partial.items.get(library.id)!.item;
+	assert.equal(child.parent, parent.id);
+	assert.deepEqual(child.repos, [second, first]);
+	const landedB = git(second, "rev-parse", "main");
+	assert.equal(git(second, "rev-parse", "main^"), beforeB);
+	assert.equal(child.bakery?.deliveries?.[0].commit, landedB);
+	assert.match(child.bakery!.deliveries![0].cleanup!, /local branch/);
+	assert.equal(partial.items.get(parent.id)!.item.status, "in_progress");
+	assert.equal(git(first, "rev-parse", "main"), beforeA);
+	assert.equal(git(join(first, ".worktrees/backlog", parent.id), "rev-parse", "HEAD"), beforeA);
+	const [consumer] = await run(1);
+	assert.equal(consumer.session, parent.session);
+	assert.match(prompt(consumer), new RegExp(`Child ${child.id} done:.*${landedB}`, "s"));
+	assert.equal(consumer.outcome, "finished", JSON.stringify(consumer));
+	const complete = await store.load();
+	assert.equal(complete.items.get(parent.id)!.item.bakery?.integrations, undefined);
+	assert.deepEqual(complete.items.get(child.id)!.item, child);
+	assert.equal(git(second, "rev-parse", "main"), landedB);
+	assert.equal(git(first, "rev-parse", "main^"), beforeA);
 } finally { rmSync(root, { recursive: true, force: true }); }

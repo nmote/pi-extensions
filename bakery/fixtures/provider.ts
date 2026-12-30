@@ -71,6 +71,12 @@ function nextCall({ messages }: TranscriptContext): ToolCall | string {
 			if (!step) return call("message", { to: steering[1], thread: steering[2], text: `Still working ${process.env.BAKERY_ID}` });
 			return call("suspend", { reason: "Await supervisor" });
 		}
+		const cross = prompt.match(/FIXTURE_CROSS (\[.*\])/);
+		if (cross) {
+			if (!step) return call("backlog", { operations: [{ action: "add", parent: process.env.BAKERY_ID,
+				title: "FIXTURE_OK", repos: JSON.parse(cross[1]) }] });
+			return call("suspend", { reason: "Await library delivery" });
+		}
 		if (prompt.includes("FIXTURE_STEER")) {
 			if (!step) return call("message", { to: "vvvvvv", text: "Which interface?", needsReply: true });
 			if (step > 50) throw new Error("Missing interactive steering");
