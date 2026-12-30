@@ -1,6 +1,6 @@
 # Autonomous mode
 
-Associate an item with `/backlog <id>`, then use `/autonomous` during a run or while waiting for subagents or background Bash jobs to activate autonomy without steering the agent. The first nudge delivers the guidance. If no work is outstanding, the command arms autonomy and sends the guidance alongside your next prompt. Wait for queued messages to clear before enabling autonomy.
+Associate an item with `/backlog <id>`, then use `/autonomous`. During a run or while waiting for subagents or background Bash jobs, autonomy activates immediately. Otherwise it activates on your next prompt. Activation sends no message to the agent. Wait for queued messages to clear before enabling autonomy.
 
 Autonomy grants no approvals. The footer shows whether the objective is armed or active. Use `/pause` before changing or clearing the association.
 

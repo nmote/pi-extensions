@@ -242,7 +242,16 @@ try {
 		const cwd = join(claims, run.id);
 		const file = SessionManager.findById(cwd, run.session!, join(home, "bakery/sessions"));
 		assert.ok(file);
-		assert.equal(SessionManager.open(file).getHeader()?.cwd, cwd);
+		const session = SessionManager.open(file);
+		assert.equal(session.getHeader()?.cwd, cwd);
+		const branch = session.getBranch();
+		const activations = branch.filter(entry => {
+			if (entry.type !== "custom" || entry.customType !== "autonomous") return false;
+			const state = entry.data as { id: string; armed?: boolean; stopped?: string };
+			return state.id === run.id && !state.armed && !state.stopped;
+		});
+		assert.equal(activations.length, run === supervisor ? 1 : 2);
+		assert.ok(!branch.some(entry => entry.type === "custom_message" && entry.customType === "autonomy-nudge"));
 	}
 
 	items.clear();

@@ -308,12 +308,11 @@ try {
 		assert.ok(session.isIdle && requests.length === 0, "arming does not start a turn");
 		await session.reload();
 		await settled(session.prompt("Prioritize the tests"), "autonomy waiting on a child");
-		assert.ok(sees(requests[0]!, "Prioritize the tests"));
-		assert.ok(requests[0]!.some((m) => m.role === "user" && /abc123.*suspend/.test(contentText(m.content))));
+		assert.deepEqual(requests[0]!.filter(m => m.role === "user").map(m => contentText(m.content)), ["Prioritize the tests"]);
 		assert.equal(requests.length, 3, "one nudge after a summary, none while waiting");
-		const nudges = session.sessionManager.getBranch().filter((entry) =>
-			entry.type === "custom_message" && entry.customType === "autonomy-nudge" && entry.display);
-		assert.equal(nudges.length, 2, "kickoff and continuation are visible in the transcript");
+		const nudges = session.sessionManager.getBranch().flatMap((entry) =>
+			entry.type === "custom_message" && entry.customType === "autonomy-nudge" ? [entry.display] : []);
+		assert.deepEqual(nudges, [true], "only the continuation appears in the transcript");
 		const nudge = requests[1]!.at(-1);
 		assert.ok(nudge?.role === "user");
 		assert.match(contentText(nudge.content), /abc123.*suspend/);

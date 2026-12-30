@@ -158,7 +158,6 @@ export default function autonomous(pi: ExtensionAPI) {
 		state = { id: armed.id };
 		pi.appendEntry(STATE, state);
 		refresh(ctx);
-		return { message: nudge(state.id, reminder) };
 	});
 	// Only settlement reports aborts during boundary handlers. Queued work can start first.
 	function finishErrorStop(ctx: ExtensionContext) {
