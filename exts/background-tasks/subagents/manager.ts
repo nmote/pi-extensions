@@ -255,6 +255,7 @@ class SubagentRun {
 	private launch = Promise.resolve();
 	private stopping = false;
 	private promptInFlight = false;
+	private steering?: { pending: number };
 	private readonly sessionId: string = randomUUID();
 	private readonly sessionDir = join(getAgentDir(), "subagents", this.sessionId);
 	private promptDir?: string;
@@ -378,6 +379,27 @@ class SubagentRun {
 		return needsRecovery(this.status, this.failureKind) && !this.recoveryBlockedReason();
 	}
 
+	async steer(text: string): Promise<number> {
+		const rpc = this.rpc;
+		const checkpoint = this.checkpoint;
+		if (!this.isRunning() || !this.promptInFlight || !rpc?.isAgentActive || !checkpoint) {
+			throw new Error(`Subagent ${this.id} is ${this.status} and cannot be steered. Wait for active work or use subagent_continue when idle or recoverable.`);
+		}
+		if (!text.trim()) throw new Error("Steering must not be blank");
+		const steering = this.steering ??= { pending: 0 };
+		steering.pending++;
+		const ended = () => this.checkpoint !== checkpoint || !this.isRunning() || !rpc.isAgentActive;
+		try {
+			const response = await rpc.send({ type: "steer", message: `Supervisor clarification (not permission): ${text}` });
+			steering.pending--;
+			if (response.data?.disposition !== "queued") throw new Error("Pi did not queue the steering message");
+		} catch (error) {
+			if (!ended()) throw error;
+		}
+		if (ended()) throw new Error(`Subagent ${this.id} task ended during steering; delivery uncertain. Check the result before using subagent_continue.`);
+		return this.taskNumber;
+	}
+
 	assertCanContinue(): void {
 		if (this.suspending || this.checkpoint || this.stopping) {
 			throw new Error(`Subagent ${this.id} cannot accept a task while ${this.status}${this.failureKind ? ` (${this.failureKind})` : ""}`);
@@ -498,6 +520,20 @@ class SubagentRun {
 				this.policyAcknowledged = false;
 			}
 			await verifyCanonicalDirectories([this.task.cwd], this.parentCwd);
+			if (!this.isRunning()) return;
+			// Pi can queue steering even after settlement. An unacknowledged RPC may
+			// still enqueue after clear_queue, so never reuse that process.
+			if (this.steering && this.rpc) {
+				if (this.steering.pending) {
+					const stale = this.rpc;
+					this.rpc = undefined;
+					await stale.stop();
+					await this.cleanupPrompt();
+				} else {
+					await this.rpc.send({ type: "clear_queue" });
+				}
+			}
+			this.steering = undefined;
 			if (!this.isRunning()) return;
 			if (!this.rpc) await this.reopen();
 			if (!this.isRunning()) return;
@@ -1098,12 +1134,27 @@ export class SubagentManager {
 		return accepted;
 	}
 
+	async steer(id: string, text: string): Promise<number> {
+		const run = this.requireRun(id);
+		if (run instanceof VibeRun) throw new Error("Vibe messaging is unsupported. Wait for completion and use subagent_continue if needed.");
+		return run.steer(text);
+	}
+
+	private continuableRun(id: string): ManagedRun {
+		const run = this.requireRun(id);
+		if (run.isActive()) {
+			const hint = run instanceof VibeRun ? "Wait for completion." : "Use message while running or wait for completion.";
+			throw new Error(`Subagent ${id} cannot accept a task while ${run.snapshot(false).status}. ${hint}`);
+		}
+		run.assertCanContinue();
+		return run;
+	}
+
 	async dispatchContinue(
 		id: string, task: string, getAutoApproveMode: () => string, ctx: ExtensionContext, signal?: AbortSignal, toolCallId: string = randomUUID(),
 	): Promise<SubagentSnapshot> {
 		this.ensureCanStart(this.dispatchSignal(signal ?? ctx.signal));
-		const run = this.requireRun(id);
-		run.assertCanContinue();
+		const run = this.continuableRun(id);
 		if (!task.trim()) throw new Error("Subagent task must not be blank");
 		const { cwd } = run.snapshot();
 		if (!statSync(cwd).isDirectory() || realpathSync(cwd) !== cwd) {
@@ -1201,9 +1252,8 @@ export class SubagentManager {
 		onUpdate?: (snapshots: SubagentSnapshot[]) => void,
 		signal?: AbortSignal,
 	): Promise<SubagentSnapshot> {
-		const run = this.requireRun(id);
 		this.ensureCanStart(this.shutdownController.signal);
-		run.assertCanContinue();
+		const run = this.continuableRun(id);
 		if (!task.trim()) throw new Error("Subagent task must not be blank");
 		if (signal?.aborted) return run.cancel();
 		const abort = () => void run.cancel();

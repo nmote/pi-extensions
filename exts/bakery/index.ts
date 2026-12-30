@@ -15,6 +15,7 @@ import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../
 import { assertStoreAvailable } from "./availability.ts";
 import { ask, messageOwner, pending, sendMessage, suspend } from "../backlog/threads.ts";
 import { runPaused, schedulerActivity } from "../shared/bakery-groups.ts";
+import { registerMessage, type Steer } from "../shared/message.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { repository } from "../worktrees/git.ts";
 import { guardSessions } from "../worktrees/guard.ts";
@@ -48,6 +49,8 @@ export default function bakery(pi: ExtensionAPI) {
 	let ready = false;
 	let stopped = false;
 	let outstanding: (() => boolean) | undefined;
+	let steer: Steer | undefined;
+	const unsubscribeSteer = pi.events.on("subagents:steer", handler => { steer = handler as Steer; });
 	const unsubscribe = pi.events.on("subagents:work-probe", probe => { outstanding = probe as () => boolean; });
 	let lastSnapshot = JSON.stringify({ type: "background_tasks", tasks: [] });
 	const unsubscribeTasks = pi.events.on("background-tasks:snapshot", event => {
@@ -57,7 +60,7 @@ export default function bakery(pi: ExtensionAPI) {
 		lastSnapshot = snapshot;
 		ctx.ui.notify(`bakery:${snapshot}`, "info");
 	});
-	pi.on("session_shutdown", () => { unsubscribe(); unsubscribeTasks(); });
+	pi.on("session_shutdown", () => { unsubscribe(); unsubscribeSteer(); unsubscribeTasks(); });
 
 	const check = (snapshot: StoreSnapshot, signal?: AbortSignal, allowPaused = false) => {
 		signal?.throwIfAborted();
@@ -130,21 +133,16 @@ export default function bakery(pi: ExtensionAPI) {
 		return result(outcome + reminder, true);
 	}
 
-	pi.registerTool({
-		...action, name: "message", label: "Message",
-		description: "Message a direct Bakery parent or child by ID. Reply in the same thread to satisfy all requests there from the other side. For session:… use the original thread and never request a reply. Set needsReply only when a response is needed (default false).",
-		parameters: Type.Object({
-			to: nonblank, text: nonblank,
-			thread: Type.Optional(Type.String()), needsReply: Type.Optional(Type.Boolean()),
-		}, { additionalProperties: false }),
-		async execute(_, { to, text, thread, needsReply }, signal) {
-			const sent = await mutateTask(store, snapshot => {
-				check(snapshot, signal);
-				assertAvailable(snapshot, to);
-				return messageOwner(snapshot, id, to);
-			}, (_, snapshot) => sendMessage(snapshot, id, to, text, thread, needsReply));
-			return result(`Message recorded in thread ${sent.id}. Continue independent work.`);
-		},
+	registerMessage(pi, (ctx, to, text) => {
+		if (!steer) throw new Error("Subagent steering unavailable");
+		return steer(ctx, to, text);
+	}, async ({ to, text, thread, needsReply }, signal) => {
+		const sent = await mutateTask(store, snapshot => {
+			check(snapshot, signal);
+			assertAvailable(snapshot, to);
+			return messageOwner(snapshot, id, to);
+		}, (_, snapshot) => sendMessage(snapshot, id, to, text, thread, needsReply));
+		return `Message recorded in thread ${sent.id}. Continue independent work.`;
 	});
 
 	pi.on("message_end", async ({ message }) => {

@@ -37,6 +37,7 @@ export class RpcProcess {
 	private requestId = 0;
 	private stderr = "";
 	private eventQueue = Promise.resolve();
+	private agentActive = false;
 	private stopping = false;
 	private stopPromise?: Promise<void>;
 	private closed?: Promise<void>;
@@ -49,6 +50,8 @@ export class RpcProcess {
 		private readonly onExit: RpcExitHandler,
 		private readonly isConcurrentEvent?: (event: Record<string, any>) => boolean,
 	) {}
+
+	get isAgentActive(): boolean { return this.agentActive; }
 
 	async start(args: string[]): Promise<void> {
 		await this.connect(args);
@@ -90,6 +93,10 @@ export class RpcProcess {
 					return;
 				}
 			}
+
+			// Steering responses bypass the event queue, which may be awaiting UI.
+			if (event.type === "agent_start") this.agentActive = true;
+			if (event.type === "agent_settled") this.agentActive = false;
 
 			// Internal policy exchanges must not wait behind an open approval dialog.
 			const concurrent = this.isConcurrentEvent?.(event);

@@ -42,6 +42,8 @@ Workers use `message(to, text, thread?, needsReply=false)` with a direct Bakery 
 
 Messages never grant permissions or resolve Inbox decisions. Relay decisions through supervisors. Only workers without an active Bakery parent use `ask` with context and a recommendation; guidance changes require a human reply in Inbox. A terminal parent cannot answer, but its status does not grant the child local landing authority. At the user's explicit request, interactive Pi can relay ordinary Inbox answers via `backlog reply`.
 
+Workers and interactive supervisors can also use `message({to, text})` to [steer a running Pi subagent](../exts/background-tasks/README.md). These clarifications do not create threads, grant permissions or wake idle subagents.
+
 Fresh messages steer running workers and wake suspended ones, even with unmet prerequisites. Only independent work is allowed until prerequisites finish; checkpoint and finish remain blocked. Pauses and holds still apply. Unread messages survive restart. Workers may defer replies, but `finish` requires all inbound and outbound requests settled.
 
 Running workers receive individual updates. Startup, resumption and tool results can group outstanding updates. Receipt means Pi emitted `message_end`, not that the worker acted or the transcript was flushed. Concurrent snapshots and interrupted delivery can replay updates.

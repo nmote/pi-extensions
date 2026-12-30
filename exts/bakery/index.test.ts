@@ -29,7 +29,13 @@ function worker() {
 	let messageEnd: (event: object) => Promise<void>;
 	bakery({
 		on(name: string, handler: typeof messageEnd) { if (name === "message_end") messageEnd = handler; },
-		events: { on(name: string, probe: (fn: () => boolean) => void) { if (name === "subagents:work-probe") probe(() => busy); } },
+		events: { on(name: string, probe: (fn: unknown) => void) {
+			if (name === "subagents:work-probe") probe(() => busy);
+			if (name === "subagents:steer") probe(async (_ctx: unknown, to: string, text: string) => {
+				assert.deepEqual([to, text], ["s12345678", "Clarification"]);
+				return 2;
+			});
+		} },
 		registerCommand() {},
 		registerTool(tool: { name: string }) { tools.set(tool.name, tool); },
 	} as unknown as ExtensionAPI);
@@ -74,6 +80,11 @@ try {
 	git("commit", "-qm", "Deliver");
 	await assert.rejects(task.call("finish", { ...input, validation: " " }), /evidence/);
 	for (const kind of ["question", "guidance_change"]) await assert.rejects(task.call("ask", { ...advice, question: "Policy?", kind }), /without a supervisor/);
+	const clarification = { to: "s12345678", text: "Clarification" };
+	for (const options of [{ thread: "" }, { needsReply: false }]) {
+		await assert.rejects(task.call("message", { ...clarification, ...options }), /only for Bakery/);
+	}
+	assert.match((await task.call("message", clarification)).content[0].text, /queued.*task 2/);
 	await task.call("message", { to: item.parent, text: "Confirm?", needsReply: true });
 	await assert.rejects(deliver(), /Outstanding/);
 	const request = (await read()).bakery!.threads![0];

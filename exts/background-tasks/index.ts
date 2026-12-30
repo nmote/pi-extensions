@@ -1,4 +1,5 @@
 import { assertWorkerPolicy, childTools } from "../auto-approve/worker.ts";
+import { registerMessage, type Steer } from "../shared/message.ts";
 import { workerId } from "../backlog/task.ts";
 import { BACKGROUND_GUIDANCE, STATUS_GUIDANCE, SUBAGENT_GUIDANCE } from "../shared/background-delivery.ts";
 import { createBestEffortUsageReporter, UsageLifecycle } from "../shared/background-usage.ts";
@@ -360,6 +361,9 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 		return history ?? openHistory(ctx);
 	}
 
+	const steer: Steer = (ctx, id, text) => requireHistory(ctx).manager.steer(id, text);
+	if (!worker) registerMessage(pi, steer);
+
 	async function stopHistory(): Promise<void> {
 		if (parkedWake) clearImmediate(parkedWake);
 		parkedWake = undefined;
@@ -405,6 +409,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 			});
 		}
 		openHistory(ctx);
+		if (worker) pi.events.emit("subagents:steer", steer);
 		pi.events.emit("subagents:work-probe", () => history?.coordinator.hasOutstandingWork() ?? false);
 		if (worker || vibeProbeInvocation === null) return;
 		void probeVibeAliases(ctx.cwd, vibeProbeInvocation, probe.signal, sandbox).then((values) => {
@@ -476,6 +481,7 @@ export function registerSubagents(pi: ExtensionAPI, vibeProbeInvocation?: VibeIn
 					"Before using subagent for review, inspect the change, identify a concrete risk, and select only skills that match it. Treat delegation as one checkpoint per logical change.",
 				"When a skill applies, explicitly instruct the subagent to use it by name in the task.",
 				"Do not use subagent to repeat a review unless later work materially changes the behavior or risk reviewed. Scope each task to the concrete question and relevant files or functions.",
+				"Use message({to: id, text}) for mid-task clarifications to a running Pi subagent. Steering grants no permissions.",
 				"Reuse an idle, failed, or cancelled subagent with a usable saved session via subagent_continue so it retains context; consider the interruption before retrying. Use subagent_cancel to end it when finished.",
 				SUBAGENT_GUIDANCE,
 				worker ? "Resolve subagent questions from context or escalate through Bakery. Relay answers via subagent_continue." :

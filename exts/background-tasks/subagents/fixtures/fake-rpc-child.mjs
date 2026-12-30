@@ -12,6 +12,7 @@ let fastBehavior = args.includes("--fake-fast") ? args[args.indexOf("--fake-fast
 // Exercise explicit off updates against an enabled child.
 let fastEnabled = true;
 let pending;
+let queuedSteer;
 let guidanceDialog;
 let mode;
 let acknowledgePolicy = process.env.FAKE_POLICY !== "no-ack";
@@ -71,6 +72,20 @@ function finish(text) {
 
 function processLine(line) {
 	const command = JSON.parse(line);
+	if (command.type === "steer") {
+		const respond = () => send({ id: command.id, type: "response", command: "steer", success: true, data: { disposition: "queued" } });
+		queuedSteer = command.message;
+		if (command.message.endsWith("late steer")) {
+			finish("Finished before steering");
+			if (!command.message.endsWith("unacknowledged late steer")) respond();
+		} else respond();
+		return;
+	}
+	if (command.type === "clear_queue") {
+		queuedSteer = undefined;
+		send({ id: command.id, type: "response", command: command.type, success: true });
+		return;
+	}
 	if (command.type === "get_state") {
 		send({ id: command.id, type: "response", command: "get_state", success: true, data: { sessionFile, sessionId, model: { provider: "fake", id: "fake-model" } } });
 		return;
@@ -139,6 +154,7 @@ function processLine(line) {
 		if (command.message.includes("no fast ack")) fastBehavior = "no-ack";
 		contextStatsAvailable = command.message !== "Task: no context stats";
 		terminalError = undefined;
+		if (queuedSteer) history.push({ role: "user", text: queuedSteer });
 		history.push({ role: "user", text: command.message });
 		persist();
 		send({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });

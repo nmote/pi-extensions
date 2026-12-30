@@ -330,6 +330,10 @@ try {
 		const blockerStatus = await rootRuntime.execute("subagent_status", "check-question", { id: blockedId });
 		check("blocking question is delivered as idle output without waiting for siblings", blocker.snapshots[0].status === "idle"
 			&& blocker.notification.includes(question) && renderDisplay(tools.get("subagent_status"), blockerStatus, ctx.cwd, true).includes(question));
+		const clarify = (to: string) => rootRuntime.execute("message", "clarify", { to, text: "Use option two" });
+		await assert.rejects(clarify(blockedId), /idle.*subagent_continue/);
+		await rootRuntime.waitForStatus(hangingId, s => s.phase === "model thinking");
+		assert.match((await clarify(hangingId)).content[0].text, /queued.*task 1/);
 		const answerTask = "recall: Use option two and continue";
 		const answered = await runTask("subagent_continue", "answer", { id: blockedId, task: answerTask });
 		const answerHistory = JSON.parse(answered.snapshots[0].output!).history;
@@ -613,6 +617,37 @@ try {
 		delete process.env.BAKERY_EXTENSIONS;
 	}
 
+	for (const text of ["late steer", "unacknowledged late steer"]) {
+		const race = makeManager();
+		let submission!: Promise<string>;
+		const [finished] = await race.start([task("hang")], process.cwd(), context(), ([s]) => {
+			if (s.phase === "model thinking") submission ??= errorMessage(race.steer(s.id, text));
+		});
+		assert.equal(finished.output, "Finished before steering");
+		const next = await race.continue(finished.id, "recall next", () => "manual", context());
+		assert.match(await submission, /ended during steering.*subagent_continue/);
+		assert.equal(next.taskNumber, 2);
+		assert.equal(next.status, "idle", next.error);
+		assert.doesNotMatch(next.output!, /late steer/);
+		await race.shutdown();
+	}
+
+	const realPi = makeManager(undefined, undefined, undefined, { invocation: {
+		command: process.execPath, argsPrefix: [join(testDir, "../../../node_modules/@earendil-works/pi-coding-agent/dist/cli.js"),
+			"-ne", "-e", join(testDir, "../index.ts"), "-e", join(testDir, "fixtures/steering.ts"), "--no-skills", "--no-context-files"],
+	} });
+	const gate = approvalGate();
+	const echo = realPi.start([{ ...task("first"), model: "steering/echo", cwd: agentDir }], agentDir, context({ confirm: gate.confirm }));
+	await Promise.race([gate.opened, echo.then(([result]) => { throw new Error(JSON.stringify(result)); })]);
+	const [{ id: echoId }] = realPi.status();
+	assert.equal(await realPi.steer(echoId, "/clarify ownership"), 1);
+	gate.respond(true);
+	const [echoed] = await echo;
+	assert.equal(echoed.status, "idle", echoed.error);
+	assert.match(echoed.output!, /Supervisor clarification.*\/clarify ownership/);
+	assert.equal(echoed.taskNumber, 1);
+	await realPi.shutdown();
+
 	const liveCounts: number[] = [];
 	const reusable = makeManager(undefined, (count) => liveCounts.push(count));
 	const firstTask = (await reusable.start([task("recall first secret")], process.cwd(), context()))[0]!;
@@ -645,7 +680,7 @@ try {
 	const busy = reusable.continue(firstTask.id, "hang", () => "manual", context(), undefined, followupAbort.signal);
 	const busyContinue = await errorMessage(reusable.continue(firstTask.id, "wrong", () => "manual", context()));
 	followupAbort.abort();
-	check("simultaneous assignment rejects without replacing active task", busyContinue.includes("while running") && (await busy).status === "cancelled");
+	check("simultaneous assignment rejects without replacing active task", busyContinue.includes("while running. Use message") && (await busy).status === "cancelled");
 	check("active cancellation removes the live count", reusable.liveCount() === 0 && liveCounts.join(",") === "1,0");
 	const resumedTask = await reusable.continue(firstTask.id, "recall after escape", () => "manual", context());
 	const resumedInfo = JSON.parse(resumedTask.output!);

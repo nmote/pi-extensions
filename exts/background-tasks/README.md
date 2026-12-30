@@ -23,6 +23,7 @@ Bash jobs share subagent delivery and shutdown rules. Aborting stops running job
 ## Agent tools
 
 - `subagent` — Dispatch one task or up to eight concurrent tasks. Each task requires exactly one configured `slot` or explicit `model`. Use `model: "inherit"` for the session model. Thinking level and cwd are optional. For specialized work, name the skill in the task, e.g. `Use the correctness-reviewer skill to check cancellation races in manager.ts. Report findings only.` Paths outside the parent's directory tree require your direct approval after resolving symlinks, before dispatch.
+- `message({to: id, text})` — Queue a clarification for a running direct Pi subagent without starting a task or granting permissions. Delivery is not guaranteed if the task finishes concurrently. Vibe does not support steering; wait for completion. Bakery workers can also message Bakery destinations; `thread` and `needsReply` apply only there. Interactive sessions use `backlog` for Bakery messages.
 - `subagent_continue` — Dispatch a related task or answer a blocking question for an eligible child with a usable saved session.
 - `subagent_status` — List children in one line each, active first, then resumable. Pass an ID for progress, latest outcome, and usage.
 - `subagent_cancel` — Stop a child and wait for cleanup, or omit the ID to stop all live children. Cancellation dismisses pending dialogs in the TUI and does not send a second failure notification. Pi's RPC protocol cannot close a client's dialog; cancellation releases the server queue and ignores late replies.

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -191,6 +192,7 @@ try {
 		return { decision: requestCtx.cwd === cwd && tool === "bash" && input.command === "printf test" ? "allow" : "reject", reason: "test verdict" };
 	});
 	const [first] = await approve.start([task()], cwd, ctx);
+	await assert.rejects(approve.steer(first.id, "clarify"), /Vibe messaging is unsupported.*subagent_continue/);
 	check("Vibe uses the selected model and effort, asks for approval, and returns output", first?.status === "idle" && first.output === "done"
 		&& outcomes().join() === "allow_once" && rows().some((row) => row.configId === "alias" && row.value === alias)
 		&& rows().some((row) => row.configId === "thinking" && row.value === "low") && first.model === `vibe/${alias}`);
