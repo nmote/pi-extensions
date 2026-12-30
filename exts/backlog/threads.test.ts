@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BacklogStore, formatItem, timestamp, type BacklogItem, type StoreSnapshot } from "./store.ts";
 import { acknowledge, briefing, mutateTask } from "./task.ts";
-import { ask, conversations, freshRecipients, pending, respond, sendMessage, suspend, takeUpdates, wakeReason } from "./threads.ts";
+import { ask, conversations, freshRecipients, messageText, pending, respond, sendMessage, suspend, takeUpdates, wakeReason } from "./threads.ts";
 
 const [root, parent, child, other] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd"];
 function task(id: string, parent?: string): BacklogItem {
@@ -32,7 +32,10 @@ try {
 	assert.throws(() => sendMessage(s, other, child, "sibling"));
 	assert.throws(() => sendMessage(s, root, parent, "wrong pair", thread.id));
 	assert.throws(() => respond(s, child, thread.id, 2, "human", "answer", "wrong tool"));
-	assert.match(takeUpdates(s, child).join(), /Choose.*Details/);
+	assert.match(takeUpdates(s, child).join(), /Choose.*Details/s);
+	assert.match(messageText(pending(s)[0]), /Deferred.*Choose.*Details/s);
+	sendMessage(s, parent, child, "More context", thread.id);
+	assert.match(takeUpdates(s, child).join(), /Context from bbbbbb .*Choose.*Unread: More context/s);
 	assert.throws(() => suspend(s, child, "Only owe a reply"), /no outstanding/);
 	sendMessage(s, child, parent, "A. Why?", thread.id, true);
 	sendMessage(s, child, parent, "When?", thread.id, true);
@@ -50,6 +53,12 @@ try {
 	}
 	respond(s, child, guidance.id, 1, "human", "answer", "No");
 	assert.equal(item.guidance, undefined);
+	const updates = takeUpdates(s, child);
+	assert.match(updates[0], /A\. Why\?.*When\?.*Unread: Because/s);
+	assert.doesNotMatch(updates[0], /Choose|Details/);
+	assert.match(updates[1], /Allow\?.*answered by human: No/s);
+	item.bakery!.seenQuestions![0].head = "ambiguous";
+	assert.match(takeUpdates(s, child).join(), /Full thread.*Choose.*Because/s);
 	assert.equal(target(), undefined);
 
 	await reset(task(root));
@@ -64,9 +73,9 @@ try {
 		ask(item, "Independent?", "question");
 		assert.equal(suspend(s, root, "Need either"), false);
 		const update = briefing(item, s, "updates");
-		assert.match(update.text, /session:interactive: First/);
+		assert.match(update.text, /Which\?\n---\n".*session:interactive: First/s);
 		acknowledge(item, s, update.receipt, "updates");
-		ask(item, "Second?", "question", question.id);
+		ask(item, question.messages[0].text, "question", question.id);
 		assert.equal(suspend(s, root, "Need either"), true);
 		return update;
 	});
@@ -150,7 +159,9 @@ try {
 	respond(migrated, child, "inbox", 2, "human", "answer", "No");
 	const saved = await reset(...Array.from(migrated.items.values(), entry => entry.item));
 	assert.deepEqual(pending(saved), []);
-	assert.match(takeUpdates(saved, child).join(), /Yes.*No/);
+	const migratedUpdates = takeUpdates(saved, child);
+	assert.match(migratedUpdates.join(), /Yes.*Choose\?.*answered by human: No/s);
+	assert.doesNotMatch(migratedUpdates.find(text => text.includes("Old reply"))!, /Apply the decision/);
 
 	const legacy = task(root);
 	legacy.bakery = { wait: { reason: "Decision", until: "question_answered" } };
@@ -164,7 +175,7 @@ try {
 	const progress = await reset(task(root), task(parent, root));
 	const supervisor = progress.items.get(root)!.item;
 	const producer = progress.items.get(parent)!.item;
-	const milestone = { ...delivery, integration: "Cherry-pick", recipient: root };
+	const milestone = { ...delivery, commit: "a".repeat(40), integration: "Cherry-pick", recipient: root };
 	const guidanceRequest = ask(supervisor, "Permit?", "guidance_change");
 	assert(suspend(progress, root, "Need progress"));
 	producer.bakery = { checkpoints: [{ ...milestone, recipient: "local" }] };
@@ -172,20 +183,27 @@ try {
 	producer.bakery.checkpoints!.push(milestone);
 	assert.equal(wakeReason(progress, root), "handoff");
 	assert.equal(suspend(progress, root, "Race"), false);
-	assert.match(takeUpdates(progress, root).join(), /checkpoint.*\n.*abc/);
+	const preview = () => briefing(supervisor, progress, "updates").text;
+	supervisor.bakery!.integrations = [{ child: parent, commit: milestone.commit, into: "combined" }];
+	assert.match(preview(), /Already integrated into combined/);
+	delete supervisor.bakery!.integrations;
+	assert.match(takeUpdates(progress, root).join(), /checkpoint.*Commit: a{40}.*tested.*Cherry-pick.*delta/s);
 	assert.equal(pending(progress)[0].recipient, "human");
 	assert(suspend(progress, root, "More progress"));
 	producer.bakery.checkpoints![1].accepted = "integrated";
 	assert.equal(wakeReason(progress, root), undefined);
 	producer.bakery.checkpoints!.push({ ...milestone, commit: "second" }, { ...milestone, commit: "third" });
 	respond(progress, root, guidanceRequest.id, 1, "human", "answer", "Denied");
+	sendMessage(progress, parent, root, "FYI");
 	producer.status = "done";
-	producer.bakery.deliveries = [{ ...delivery, commit: "final" }];
+	producer.bakery.deliveries = [{ ...delivery, commit: "f".repeat(40) }];
 	const finished = await reset(supervisor, producer);
 	const events = takeUpdates(finished, root);
-	assert.equal(events.length, 4);
-	assert.match(events.join(), /Denied.*second.*third.*final/s);
-	assert.equal(wakeReason(finished, root), "handoff");
+	assert.equal(events.length, 5);
+	assert.match(events.join(), /Denied.*second.*third.*done:.*Commit: f{40}.*FYI/s);
+	assert.match(events[3], /Verify the outcome independently/, "not a Bakery child branch");
+	assert.doesNotMatch(events[3], /delta/);
+	assert.equal(wakeReason(finished, root), "question");
 	assert.deepEqual(takeUpdates(finished, root), []);
 
 	const malformed = formatItem(first).replace(/^bakery: .*$/m, `bakery: ${JSON.stringify('{"sessions":["../elsewhere"]}')}`);

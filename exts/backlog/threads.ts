@@ -316,14 +316,75 @@ export function freshRecipients(snapshot: StoreSnapshot) {
 	return fresh;
 }
 
-export function messageText({ thread, origin, recipient }: Pending) {
-	const state = thread.closed ? `Closed: ${thread.closed}` : request(thread, thread.participants![0])?.recipient === recipient ? "Reply required" : "No reply required";
-	return `Message from ${origin} · thread ${thread.id} · ${state} (not permission): ${JSON.stringify(thread.messages)}`;
+function incoming({ thread, origin, recipient }: Pending, item?: BacklogItem) {
+	const { messages } = thread;
+	const owed = request(thread, thread.participants![0])?.recipient === recipient;
+	const state = thread.closed ? `Closed: ${thread.closed}` : owed ? "Reply required" : "No reply required";
+	const cursors = item?.bakery?.seenQuestions?.filter(s => s.thread === thread.id && s.origin === origin) ?? [];
+	const seen = cursors[0];
+	const head = seen && messages[seen.version - 1];
+	const ambiguous = messages.some(m => m.action !== "message") || cursors.length > 1 ||
+		(seen && (!head || head.author !== origin || !head.id || head.id !== seen.head));
+	const boundary = item ? seen?.version ?? 0 : messages.length;
+	let start = ambiguous ? 0 : boundary;
+	// Include the outstanding request even when only a follow-up is unread.
+	if (owed) {
+		for (let i = messages.length - 1; i >= 0 && messages[i].author === origin; i--) {
+			if (i < start && messages[i].needsReply) start = i;
+		}
+	}
+	const lines = [`Message from ${origin} · thread ${thread.id} · ${state}`];
+	if (!item) lines.push("Deferred request:");
+	else if (ambiguous) lines.push("Full thread (may include earlier messages):");
+	let asked = false, answer = false;
+	for (let i = start; i < messages.length; i++) {
+		const m = messages[i];
+		if (m.author === recipient && (m.needsReply || m.action === "ask")) asked = true;
+		if (asked && m.author === origin && i >= boundary) answer = true;
+		const label = !item || ambiguous ? m.author : i >= boundary && m.author === origin ? "Unread" : `Context from ${m.author}`;
+		lines.push(`${label}${m.needsReply || m.action === "ask" ? " (request)" : ""}: ${m.text}`);
+	}
+	if (owed) lines.push(`Decide or escalate. When ready, reply with message to ${origin} in this thread.`);
+	return { text: lines.join("\n"), priority: owed || answer };
+}
+
+export function messageText(entry: Pending) {
+	return incoming(entry).text;
+}
+
+export function nonCode(title: string): boolean {
+	return /^\[non-code\]\s+\S/i.test(title.trim());
+}
+
+type Checkpoint = NonNullable<BakeryData["checkpoints"]>[number];
+type Delivery = NonNullable<BakeryData["deliveries"]>[number];
+
+function handoff(parent: BacklogItem, child: BacklogItem, result: Checkpoint | Delivery) {
+	const { repo, branch, commit, summary, validation, integration } = result;
+	const lines = [`Repository: ${repo}`];
+	if (branch) lines.push(`Branch: ${branch}`);
+	if (commit) lines.push(`Commit: ${commit}`);
+	lines.push(`Summary: ${summary}`, `Validation: ${validation}`);
+	if (integration) lines.push(`Integration notes: ${integration}`);
+	if ("cleanup" in result && result.cleanup) lines.push(`Cleanup: ${result.cleanup}`);
+	const prior = parent.bakery?.integrations?.filter(r => r.child === child.id) ?? [];
+	const accepted = ("recipient" in result && result.accepted) || prior.find(r => r.commit === commit)?.into;
+	const eligible = !nonCode(parent.title) && child.repos[0] === parent.repos[0] && repo === parent.repos[0] &&
+		commit && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) && ("recipient" in result ? result.recipient === parent.id : branch === `bakery-${child.id}`);
+	if (accepted) lines.push(`Already integrated into ${accepted}. Verify; do not replay.`);
+	else if (!eligible) lines.push("Verify the outcome independently; do not integrate this handoff.");
+	else {
+		const last = prior.at(-1);
+		if (last) lines.push(`Prior integration: ${last.commit} into ${last.into}.`);
+		lines.push("Check prior integrations in backlog section checkpoints. Use the commit ID, not a branch tip. Merge intact ancestry; after rewrites compare ranges and apply only the remaining delta. Validate the combined result and report rewritten child IDs in integrated.");
+	}
+	return lines.join("\n");
 }
 
 function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 	const events: (string | number | undefined)[][] = [];
 	const questions: string[] = [];
+	const info: string[] = [];
 	const seenQuestions: BakeryData["seenQuestions"] = [];
 	for (const thread of conversations(snapshot, item.id)) {
 		const latest = cursor(item, thread);
@@ -331,7 +392,8 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 		seenQuestions.push(latest);
 		if (unread(item, thread)) {
 			events.push(["incoming", latest.origin, latest.thread, latest.version, latest.head, thread.closed, thread.closedBy]);
-			questions.push(messageText({ origin: latest.origin, thread, recipient: item.id }));
+			const message = incoming({ origin: latest.origin, thread, recipient: item.id }, item);
+			(message.priority ? questions : info).push(message.text);
 		}
 	}
 	const answers: string[] = [];
@@ -343,13 +405,16 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 	let unfinished = false;
 	for (const thread of item.bakery?.threads ?? []) {
 		const seen = item.bakery?.seenAnswers?.find((entry) => entry.thread === thread.id)?.version ?? 0;
-		let version = seen;
+		let version = seen, question = "";
 		for (let i = seen; i < thread.messages.length; i++) {
 			const message = thread.messages[i];
+			if (message.action === "ask") question = message.text;
 			if (message.action !== "answer") continue;
 			version = i + 1;
 			events.push(["answer", thread.id, version]);
-			answers.push(`${thread.kind} ${thread.id} answered by ${message.author}: ${message.text}`);
+			const label = thread.kind === "guidance_change" ? "Guidance request" : "Question";
+			const action = thread.participants ? "Review this reply." : "Apply the decision and relay it to affected children.";
+			answers.push(`${thread.participants ? "Reply" : "Inbox"} · thread ${thread.id}\n${label}: ${question}\nRequest answered by ${message.author}: ${message.text}\n${action}`);
 		}
 		if (version) seenAnswers.push({ thread: thread.id, version });
 	}
@@ -359,7 +424,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 		if (child.bakery?.checkpoints?.length) {
 			for (const { checkpoint, index } of unseenCheckpoints(item, child)) {
 				events.push(["checkpoint", id, index, checkpoint.commit]);
-				children.push(`Child ${id} checkpoint (not final): ${child.title}\n${JSON.stringify(checkpoint)}`);
+				children.push(`Child ${id} checkpoint (not final): ${child.title}\n${handoff(item, child, checkpoint)}`);
 			}
 			seenCheckpoints.set(id, child.bakery.checkpoints.length);
 		}
@@ -372,17 +437,20 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 		const seen = item.bakery?.seenChildren?.find((entry) => entry.id === id);
 		if (seen?.status === status && seen.deliveries === deliveries) continue;
 		const result = status === "done" ? child.bakery?.deliveries?.at(-1) : undefined;
-		events.push(["child", id, status, deliveries, result?.commit]);
-		children.push(`Child ${id} ${status}: ${child.title}${result ? `\n${JSON.stringify(result)}` : ""}`);
+		events.push(["child", id, status, deliveries, child.bakery?.deliveries?.at(-1)?.commit]);
+		const details = result ? handoff(item, child, result) : status === "dropped"
+			? "Reassess any work that depended on this child." : "No delivery recorded. Verify the outcome independently.";
+		children.push(`Child ${id} ${status}: ${child.title}\n${details}`);
 	}
-	return { events, questions, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
+	const messages = [...questions, ...answers, ...children, ...info];
+	return { events, messages, incoming: questions.length + info.length, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
 }
 
 export function suspend(snapshot: StoreSnapshot, id: string, reason: string): boolean {
 	if (!Value.Check(text, reason)) throw new Error("expected a nonblank reason");
 	const item = itemFor(snapshot, id);
 	const changes = observations(snapshot, item);
-	if (changes.questions.length || changes.answers.length || changes.children.length) return false;
+	if (changes.messages.length) return false;
 	const blocked = item.dependsOn?.some(key => snapshot.items.get(key)?.item.status !== "done");
 	if (!changes.outstanding && !changes.unfinished && !blocked) throw new Error("no outstanding questions, unfinished children or prerequisites");
 	const data = item.bakery ??= {};
@@ -393,7 +461,7 @@ export function suspend(snapshot: StoreSnapshot, id: string, reason: string): bo
 }
 
 function ready(wait: NonNullable<BakeryData["wait"]>, changes: ReturnType<typeof observations>): WakeKind | undefined {
-	if (changes.questions.length) return "question";
+	if (changes.incoming) return "question";
 	// A child handoff takes priority even if an answer arrived first.
 	if (changes.children.length) return "handoff";
 	if (wait.ready === true) return wait.until === "child_completed" ? "handoff" : "answer";
@@ -408,8 +476,8 @@ export function wakeReason(snapshot: StoreSnapshot, id: string): WakeKind | unde
 }
 
 export function preview(snapshot: StoreSnapshot, id: string) {
-	const { events, questions, answers, children } = observations(snapshot, itemFor(snapshot, id));
-	return { messages: [...questions, ...answers, ...children], events };
+	const { events, messages } = observations(snapshot, itemFor(snapshot, id));
+	return { messages, events };
 }
 
 export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {
@@ -422,5 +490,5 @@ export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {
 	data.seenAnswers = changes.seenAnswers;
 	data.seenChildren = changes.seenChildren;
 	if (changes.seenCheckpoints.size) data.seenCheckpoints = Array.from(changes.seenCheckpoints, ([id, count]) => ({ id, count }));
-	return [...changes.questions, ...changes.answers, ...changes.children];
+	return changes.messages;
 }

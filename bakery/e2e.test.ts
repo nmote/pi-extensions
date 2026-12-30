@@ -190,7 +190,7 @@ try {
 		assert.match(prompt(next[0]), new RegExp(`answered by human: ${answer}`));
 		assert.doesNotMatch(prompt(next[2]), /Wait for the next checkpoint/);
 		assert.equal(next[2].session, dispatch.session);
-		assert.match(prompt(next[2]), answer === "green" ? /Child bbbbbb checkpoint.*"commit"/s : /Child bbbbbb done.*"commit"/s);
+		assert.match(prompt(next[2]), answer === "green" ? /Child bbbbbb checkpoint.*Commit: /s : /Child bbbbbb done.*Commit: /s);
 		assert.ok(next.every(r => r.outcome === (answer === "finalize" ? "finished" : "suspended")), JSON.stringify(next));
 	}
 	await mutateTask(store, "aaaaaa", (item, snapshot) => {
@@ -364,7 +364,7 @@ try {
 	assert.equal(git(join(first, ".worktrees/backlog", parent.id), "rev-parse", "HEAD"), beforeA);
 	const [consumer] = await run(1);
 	assert.equal(consumer.session, parent.session);
-	assert.match(prompt(consumer), new RegExp(`Child ${child.id} done:.*${landedB}`, "s"));
+	assert.match(prompt(consumer), new RegExp(`Child ${child.id} done:.*${landedB}.*do not integrate`, "s"));
 	assert.equal(consumer.outcome, "finished", JSON.stringify(consumer));
 	const complete = await store.load();
 	assert.equal(complete.items.get(parent.id)!.item.bakery?.integrations, undefined);

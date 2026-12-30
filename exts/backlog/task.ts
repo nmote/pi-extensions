@@ -9,9 +9,7 @@ export function workerId(): string | undefined {
 	return id;
 }
 
-export function nonCode(title: string): boolean {
-	return /^\[non-code\]\s+\S/i.test(title.trim());
-}
+export { nonCode } from "./threads.ts";
 
 export function descriptionKey(item: BacklogItem): string {
 	return createHash("sha256").update(JSON.stringify([item.title, item.body])).digest("hex");
@@ -19,24 +17,26 @@ export function descriptionKey(item: BacklogItem): string {
 
 type Scope = "full" | "updates";
 
-export function briefing(item: BacklogItem, snapshot: StoreSnapshot, scope: Scope = "full"): { text: string; receipt?: string } {
+export function briefing(item: BacklogItem, snapshot: StoreSnapshot, scope: Scope = "full") {
 	const { messages, events } = preview(snapshot, item.id);
+	let description, recovery;
 	if (scope === "full") {
-		const description = descriptionKey(item);
-		if (item.bakery?.reviewed !== description) {
-			events.push(["description", description]);
-			messages.unshift(`Current description of ${item.id}; reconcile any external edits:\n${item.title}\n${item.body}`.trimEnd());
+		const revision = descriptionKey(item);
+		if (item.bakery?.reviewed !== revision) {
+			events.push(["description", revision]);
+			description = `Reconcile external edits before continuing:\n## ${item.title}\n${item.body}`;
 		}
-		const recovery = item.bakery?.recovery;
-		if (recovery && !recovery.seen) {
-			events.push(["recovery", recovery.reason]);
-			messages.unshift(recovery.reason);
+		const interrupted = item.bakery?.recovery;
+		if (interrupted && !interrupted.seen) {
+			recovery = interrupted.reason;
+			events.push(["recovery", recovery]);
 		}
 	}
 	if (!events.length) return { text: "" };
 	const identity = [item.id, scope, events.map(event => JSON.stringify(event)).sort()];
 	const receipt = createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 32);
-	return { text: messages.join("\n"), receipt };
+	const updates = messages.join("\n\n");
+	return { text: [recovery, description, updates].filter(Boolean).join("\n\n"), receipt, recovery, description, updates };
 }
 
 /** Only acknowledge a briefing Pi actually included in the conversation. */

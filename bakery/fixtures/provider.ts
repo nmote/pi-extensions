@@ -28,7 +28,7 @@ function nextCall({ messages }: TranscriptContext): ToolCall | string {
 			const fixture = JSON.stringify(messages.slice(0, i)).match(/FIXTURE_\w+/)?.[0];
 			if (fixture) prompt += ` ${fixture}`;
 		}
-		const steering = prompt.match(/Message from (session:operator) · thread (\S+).*Report progress/);
+		const steering = prompt.match(/Message from (session:operator) · thread (\S+).*Report progress/s);
 		if (!prompt.includes("FIXTURE_") && !steering) continue;
 		const call = (name: string, args: ToolCall["arguments"]): ToolCall => ({
 			type: "toolCall", id: `bakery-${i}-${step}`, name, arguments: args,
@@ -113,7 +113,7 @@ function nextCall({ messages }: TranscriptContext): ToolCall | string {
 			} else {
 				if (step === 0) {
 					if (leaf) return call("bash", { command: commit(prompt.includes("answered by human: green") ? "green" : "blue") });
-					const child = prompt.match(/"commit":"([a-f0-9]+)"/)?.[1];
+					const child = prompt.match(/Commit: ([a-f0-9]+)/)?.[1];
 					if (!child) throw new Error("Missing child checkpoint commit");
 					return call("bash", { command: `git merge --ff-only ${child}` });
 				}
