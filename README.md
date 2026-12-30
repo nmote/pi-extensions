@@ -100,6 +100,16 @@ rerun `npm ci --ignore-scripts` and restart. Local dependency installation and
 updates are the checkout owner's responsibility. Limit tests/checks with
 `./scripts/test exts/auto-approve` or `./scripts/check exts/background-tasks`.
 
+Optionally, put `bakery` on PATH by linking this checkout instead of installing
+from Git. `--ignore-scripts` leaves Pi's registration alone.
+
+```sh
+npm install -g . --ignore-scripts
+```
+
+Restart Bakery to pick up edits. To remove the link, run
+`npm uninstall -g pi-extensions`.
+
 In interactive Pi, use [`/skill:bakery`](exts/backlog/bakery/SKILL.md) to assign work, message workers and handle replies.
 
 Use `/skill:thorough` for an independently reviewed Markdown spec. Approval
