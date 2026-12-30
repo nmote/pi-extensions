@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -26,11 +26,15 @@ test("PR evidence, review, and interactive acceptance retain cumulative ownershi
 	for (const invalid of ["org/repo#0", "org/repo#9007199254740992", "https://github.com.evil/org/repo/pull/1"]) {
 		assert.throws(() => pullRequestUrl(invalid));
 	}
+	const complete = { action: "update", id, status: "done" };
+	owner.bakery = { branch: `bakery-${id}` };
+	await save();
+	writeFileSync(join(cwd, "bakery.json"), JSON.stringify({ repositories: { [owner.repos[0]]: { delivery: "pr" } } }));
+	await assert.rejects(run({ ...complete, assignedTo: "", title: "[non-code] Skip" }), /requires Bakery finish/);
 	const record = { at, repo: owner.repos[0], branch: "topic", commit: "tip", summary: "PR", validation: "tested", integration: "merge" };
 	const first = recordPullRequests(owner, snapshot, [pr(1)]);
 	owner.bakery!.checkpoints = [{ ...record, recipient: "pr", pullRequests: first }];
 	await save();
-	const complete = { action: "update", id, status: "done" };
 	await assert.rejects(run(complete), /from in_review/);
 	await assert.rejects(run({ ...complete, status: "in_review" }), /Only Bakery finish/);
 	recordPullRequests(owner, snapshot, [pr(1), pr(2)]);

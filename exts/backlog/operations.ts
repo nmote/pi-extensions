@@ -1,3 +1,4 @@
+import { policy } from "../../bakery/policy.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { branchParent, delegationStart } from "../bakery/start.ts";
 import { bakeryGuard, sessionOrigin } from "./protection.ts";
@@ -741,6 +742,11 @@ export async function runBacklogOperations(
 							!worker && !process.env[SUBAGENT_TOKEN_ENV], "PR owners require interactive completion from in_review after merge verification");
 						assert(!item.bakery?.followUp && !item.bakery?.wait && !item.bakery?.pausedAt && !freshRecipients(snapshot).has(item.id),
 							"Outstanding PR follow-up");
+					}
+					const prior = stored.item;
+					if (item.status === "done" && prior.status !== "done" && !ownsPublication(prior) && prior.assignedTo === "bakery" &&
+						prior.bakery?.branch && !nonCode(prior.title) && !branchParent(snapshot, prior)) {
+						assert(policy(prior.repos[0]) !== "pr", "PR delivery requires Bakery finish before interactive completion");
 					}
 					if (item.status === "done" && !isTerminal(stored.item)) {
 						assert(!pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id), "Outstanding questions or message replies");
