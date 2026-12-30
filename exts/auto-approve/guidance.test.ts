@@ -256,7 +256,8 @@ try {
 		const task: BacklogItem = { id, title: "Deliver", status: "in_review", parent: supervisor, assignedTo: "bakery",
 			created: "now", updated: "now", repos: [root], body: "untrusted plan", guidance: "Never push release branches",
 			bakery: { sessions: [session], followUp: true, pullRequests: [{ repository: "org/project", number: 3, url: "https://github.com/org/project/pull/3" }] } };
-		const save = (home = literal) => store.commit(new Map([[id, formatItem(task)], [supervisor, formatItem({
+		const save = (home = literal) => store.commit(new Map([[id, formatItem(home === root
+			? { ...task, status: "in_progress", bakery: { sessions: [session] } } : task)], [supervisor, formatItem({
 			...task, id: supervisor, parent: undefined, status: "in_progress", repos: [home], guidance: undefined, bakery: undefined,
 		})]]), []);
 		const policy = (delivery: string) => writeFileSync(join(temp, "bakery.json"), JSON.stringify({ repositories: { [root]: { delivery }, [literal]: { delivery: "local" } } }));
