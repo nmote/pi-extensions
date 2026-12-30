@@ -381,23 +381,86 @@ function handoff(parent: BacklogItem, child: BacklogItem, result: Checkpoint | D
 	return lines.join("\n");
 }
 
-function observations(snapshot: StoreSnapshot, item: BacklogItem) {
-	const events: (string | number | undefined)[][] = [];
-	const questions: string[] = [];
-	const info: string[] = [];
+export interface Update {
+	identity: (string | number | undefined)[];
+	text: string;
+	// Only the first outstanding position on each cursor may advance it.
+	accept?: (data: BakeryData) => void;
+	latest?: string;
+}
+
+type Position = NonNullable<BakeryData["seenQuestions"]>[number];
+
+function incomingEvents(item: BacklogItem, thread: Thread, latest: Position): Update[] {
+	const { origin, thread: id } = latest;
+	const seen = item.bakery?.seenQuestions?.filter(s => s.thread === id && s.origin === origin) ?? [];
+	const previous = seen[0];
+	const head = previous && thread.messages[previous.version - 1];
+	const events: Update[] = [];
+	function add(position: Position, text: string, identity: Update["identity"] = ["incoming", origin, id, position.version, position.head]) {
+		events.push({ identity, text,
+			accept: events.length ? undefined : data => {
+				data.seenQuestions = [...(data.seenQuestions ?? []).filter(s => s.thread !== id || s.origin !== origin), position];
+			} });
+	}
+	// Only ambiguous history needs a full replay. A migrated thread may have new, individually identified sends.
+	if (seen.length > 1 || (previous && (!head || head.author !== origin || head.id !== previous.head))) {
+		add(latest, incoming({ origin, recipient: item.id, thread }, item).text,
+			["replay", origin, id, JSON.stringify(thread.messages), thread.closed, thread.closedBy]);
+		return events;
+	}
+	const messages = thread.messages;
+	let legacyEnd = 0;
+	while (legacyEnd < messages.length && messages[legacyEnd].action !== "message") legacyEnd++;
+	if (legacyEnd > (previous?.version ?? 0)) {
+		const legacy = { ...thread, messages: messages.slice(0, legacyEnd), closedBy: undefined };
+		const position = cursor(item, legacy);
+		if (position) add(position, incoming({ origin, recipient: item.id, thread: legacy }, item).text);
+	}
+	let lastSend = messages.length - 1;
+	while (lastSend >= 0 && messages[lastSend].author === origin) lastSend--;
+	const owed = request(thread, thread.participants![0])?.recipient === item.id;
+	let context: string[] = [];
+	if (legacyEnd && messages[legacyEnd - 1].action === "ask" && item.id === thread.participants![0] && !previous) {
+		context.push(`You asked: ${messages[legacyEnd - 1].text}`);
+	}
+	for (let i = Math.max(legacyEnd, previous?.version ?? 0); i < messages.length; i++) {
+		const message = messages[i];
+		if (message.author !== origin) {
+			if (message.needsReply) context.push(`You asked: ${message.text}`);
+			continue;
+		}
+		const required = owed && i > lastSend && message.needsReply;
+		const state = thread.closed ? `Closed: ${thread.closed}` : required ? "Reply required" : "No reply required for this message";
+		const lines = [`Message from ${origin} · thread ${id} · ${state}`, ...context, message.text];
+		if (required) lines.push(`Decide or escalate. When ready, reply with message to ${origin} in this thread.`);
+		add({ origin, thread: id, version: i + 1, head: message.id }, lines.join("\n"));
+		context = [];
+	}
+	if (thread.closedBy === origin) add(latest, `Thread ${id} with ${origin} closed: ${thread.closed}. No reply required.`);
+	return events;
+}
+
+function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false) {
+	const questions: Update[] = [];
+	const info: Update[] = [];
 	const seenQuestions: BakeryData["seenQuestions"] = [];
 	for (const thread of conversations(snapshot, item.id)) {
 		const latest = cursor(item, thread);
 		if (!latest) continue;
 		seenQuestions.push(latest);
 		if (unread(item, thread)) {
-			events.push(["incoming", latest.origin, latest.thread, latest.version, latest.head, thread.closed, thread.closedBy]);
+			if (stream) {
+				questions.push(...incomingEvents(item, thread, latest));
+				continue;
+			}
 			const message = incoming({ origin: latest.origin, thread, recipient: item.id }, item);
-			(message.priority ? questions : info).push(message.text);
+			(message.priority ? questions : info).push({ text: message.text,
+				identity: ["incoming", latest.origin, latest.thread, latest.version, latest.head, thread.closed, thread.closedBy] });
 		}
 	}
-	const answers: string[] = [];
-	const children: string[] = [];
+	const answers: Update[] = [];
+	const children: Update[] = [];
 	const seenAnswers: BakeryData["seenAnswers"] = [];
 	const seenChildren: BakeryData["seenChildren"] = [];
 	const seenCheckpoints = new Map(item.bakery?.seenCheckpoints?.map(({ id, count }) => [id, count]));
@@ -410,11 +473,15 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 			const message = thread.messages[i];
 			if (message.action === "ask") question = message.text;
 			if (message.action !== "answer") continue;
+			const first = version === seen;
 			version = i + 1;
-			events.push(["answer", thread.id, version]);
 			const label = thread.kind === "guidance_change" ? "Guidance request" : "Question";
 			const action = thread.participants ? "Review this reply." : "Apply the decision and relay it to affected children.";
-			answers.push(`${thread.participants ? "Reply" : "Inbox"} · thread ${thread.id}\n${label}: ${question}\nRequest answered by ${message.author}: ${message.text}\n${action}`);
+			answers.push({ identity: ["answer", thread.id, version],
+				text: `${thread.participants ? "Reply" : "Inbox"} · thread ${thread.id}\n${label}: ${question}\nRequest answered by ${message.author}: ${message.text}\n${action}`,
+				accept: first ? data => {
+					data.seenAnswers = [...(data.seenAnswers ?? []).filter(s => s.thread !== thread.id), { thread: thread.id, version: i + 1 }];
+				} : undefined });
 		}
 		if (version) seenAnswers.push({ thread: thread.id, version });
 	}
@@ -422,9 +489,12 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 		if (child.parent !== item.id) continue;
 		const { id, status } = child;
 		if (child.bakery?.checkpoints?.length) {
-			for (const { checkpoint, index } of unseenCheckpoints(item, child)) {
-				events.push(["checkpoint", id, index, checkpoint.commit]);
-				children.push(`Child ${id} checkpoint (not final): ${child.title}\n${handoff(item, child, checkpoint)}`);
+			for (const [offset, { checkpoint, index }] of unseenCheckpoints(item, child).entries()) {
+				children.push({ identity: ["checkpoint", id, index, checkpoint.commit],
+					text: `Child ${id} checkpoint (not final): ${child.title}\n${handoff(item, child, checkpoint)}`,
+					accept: offset ? undefined : data => {
+						data.seenCheckpoints = [...(data.seenCheckpoints ?? []).filter(s => s.id !== id), { id, count: index + 1 }];
+					} });
 			}
 			seenCheckpoints.set(id, child.bakery.checkpoints.length);
 		}
@@ -437,20 +507,23 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem) {
 		const seen = item.bakery?.seenChildren?.find((entry) => entry.id === id);
 		if (seen?.status === status && seen.deliveries === deliveries) continue;
 		const result = status === "done" ? child.bakery?.deliveries?.at(-1) : undefined;
-		events.push(["child", id, status, deliveries, child.bakery?.deliveries?.at(-1)?.commit]);
 		const details = result ? handoff(item, child, result) : status === "dropped"
 			? "Reassess any work that depended on this child." : "No delivery recorded. Verify the outcome independently.";
-		children.push(`Child ${id} ${status}: ${child.title}\n${details}`);
+		children.push({ identity: ["child", id, status, deliveries, child.bakery?.deliveries?.at(-1)?.commit], latest: `child:${id}`,
+			text: `Child ${id} ${status}: ${child.title}\n${details}`,
+			accept: data => {
+				data.seenChildren = [...(data.seenChildren ?? []).filter(s => s.id !== id), { id, status, deliveries }];
+			} });
 	}
-	const messages = [...questions, ...answers, ...children, ...info];
-	return { events, messages, incoming: questions.length + info.length, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
+	const events = [...questions, ...answers, ...children, ...info];
+	return { events, incoming: questions.length + info.length, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
 }
 
 export function suspend(snapshot: StoreSnapshot, id: string, reason: string): boolean {
 	if (!Value.Check(text, reason)) throw new Error("expected a nonblank reason");
 	const item = itemFor(snapshot, id);
 	const changes = observations(snapshot, item);
-	if (changes.messages.length) return false;
+	if (changes.events.length) return false;
 	const blocked = item.dependsOn?.some(key => snapshot.items.get(key)?.item.status !== "done");
 	if (!changes.outstanding && !changes.unfinished && !blocked) throw new Error("no outstanding questions, unfinished children or prerequisites");
 	const data = item.bakery ??= {};
@@ -475,9 +548,8 @@ export function wakeReason(snapshot: StoreSnapshot, id: string): WakeKind | unde
 	if (item?.bakery?.wait) return ready(item.bakery.wait, observations(snapshot, item));
 }
 
-export function preview(snapshot: StoreSnapshot, id: string) {
-	const { events, messages } = observations(snapshot, itemFor(snapshot, id));
-	return { messages, events };
+export function preview(snapshot: StoreSnapshot, id: string, stream = false) {
+	return observations(snapshot, itemFor(snapshot, id), stream).events;
 }
 
 export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {
@@ -490,5 +562,5 @@ export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {
 	data.seenAnswers = changes.seenAnswers;
 	data.seenChildren = changes.seenChildren;
 	if (changes.seenCheckpoints.size) data.seenCheckpoints = Array.from(changes.seenCheckpoints, ([id, count]) => ({ id, count }));
-	return changes.messages;
+	return changes.events.map(event => event.text);
 }
