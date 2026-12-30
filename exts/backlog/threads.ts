@@ -343,14 +343,14 @@ export function unread(item: BacklogItem, thread: Thread) {
 	return !!latest && !item.bakery?.seenQuestions?.some(seen => seen.origin === latest.origin && seen.thread === latest.thread && seen.version === latest.version && seen.head === latest.head);
 }
 
-export function freshRecipients(snapshot: StoreSnapshot, steeringOnly = false) {
+export function freshRecipients(snapshot: StoreSnapshot) {
 	const fresh = new Set<string>();
 	for (const { item } of snapshot.items.values()) {
 		for (const thread of item.bakery?.threads ?? []) {
 			for (const recipient of thread.participants ?? []) {
 				const target = snapshot.items.get(recipient)?.item;
 				if (!target || !unread(target, thread)) continue;
-				if (steeringOnly) {
+				if (target.status === "in_review" && !target.bakery?.followUp) {
 					// A peer can finish after sending steering. Only the closure itself is passive.
 					const open = thread.closedBy ? { ...thread, closedBy: undefined } : thread;
 					const latest = cursor(target, open);
