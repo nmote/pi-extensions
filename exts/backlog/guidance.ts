@@ -1,9 +1,8 @@
-import { assertAvailable, type BacklogItem, type BacklogStore, formatItem, isItemId, timestamp } from "./store.ts";
+import { assertAvailable, type BacklogItem, type BacklogStore, type StoreSnapshot, formatItem, isItemId, timestamp } from "./store.ts";
 
 export type GuidanceSource = { id: string; text: string };
 
-async function ancestry(store: BacklogStore, id: string): Promise<BacklogItem[]> {
-	const snapshot = await store.load();
+function ancestry(snapshot: StoreSnapshot, id: string): BacklogItem[] {
 	const items: BacklogItem[] = [];
 	const seen = new Set<string>();
 	for (;;) {
@@ -20,8 +19,11 @@ async function ancestry(store: BacklogStore, id: string): Promise<BacklogItem[]>
 }
 
 export async function loadGuidance(store: BacklogStore, id: string): Promise<GuidanceSource[]> {
-	const items = await ancestry(store, id);
-	return items.map(item => ({ id: item.id, text: item.guidance ?? "" }));
+	return guidanceSources(await store.load(), id);
+}
+
+export function guidanceSources(snapshot: StoreSnapshot, id: string): GuidanceSource[] {
+	return ancestry(snapshot, id).map(item => ({ id: item.id, text: item.guidance ?? "" }));
 }
 
 export async function saveGuidance(store: BacklogStore, expected: GuidanceSource[], text: string, signal: AbortSignal): Promise<void> {
@@ -29,7 +31,7 @@ export async function saveGuidance(store: BacklogStore, expected: GuidanceSource
 	const target = expected.at(-1);
 	if (!target) throw new Error("missing guidance target");
 	await store.withLock(async store => {
-		const items = await ancestry(store, target.id);
+		const items = ancestry(await store.load(), target.id);
 		signal.throwIfAborted();
 		if (items.length !== expected.length || items.some((item, i) =>
 			item.id !== expected[i].id || (item.guidance ?? "") !== expected[i].text)) {

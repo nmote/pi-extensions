@@ -46,8 +46,8 @@ import {
 import { Key } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { workerId } from "../backlog/task.ts";
-import { workerActions, workerTools } from "./worker.ts";
-import { effectiveGuidance, registerBacklogGuidance } from "./backlog-guidance.ts";
+import { noPublication, workerActions, workerTools } from "./worker.ts";
+import { effectiveGuidance, registerBacklogGuidance, workerEvaluation } from "./backlog-guidance.ts";
 import { protectsBacklog } from "./backlog-protection.ts";
 import { EVALUATOR_CACHE_ENTRY, EvaluatorCache } from "./cache.ts";
 import { ApprovalQueue } from "./approval-queue.ts";
@@ -327,6 +327,17 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 			return policy;
 		}
 		return queueGuidance({ ...request }, ctx);
+	}
+
+	async function evaluationPolicy(ctx: ExtensionContext, tool: string) {
+		if (worker && !childToken && tool === "bash") {
+			assertSession(ctx);
+			const result = await workerEvaluation(ctx, worker, () => guidance);
+			assertSession(ctx);
+			return result;
+		}
+		const policy = await exchangeGuidance({ action: "effective" }, ctx);
+		return { policy, instruction: worker && tool === "bash" ? noPublication : undefined };
 	}
 
 	pi.events.on(APPROVAL_GUIDANCE_CHANNEL, (data) => {
@@ -861,8 +872,9 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		// Recheck the authoritative policy before accepting cached or in-flight verdicts.
 		try {
 			for (let attempt = 0; attempt < 3; attempt++) {
-				const policy = await exchangeGuidance({ action: "effective" }, ctx);
+				const { policy, instruction } = await evaluationPolicy(ctx, toolName);
 				const context = evaluatorContext(input, ctx.cwd);
+				if (instruction) context.instructions.push(instruction);
 				const effort = config.evaluator.reasoningEffort;
 				const chat = config.evaluator.backend === "jev" ? await ensureSmallModel(ctx, { signal: ctx.signal }) : undefined;
 				if (config.evaluator.backend === "jev" && !chat) {
@@ -890,8 +902,9 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 					result = evaluated.result;
 				}
 				// The final authoritative read is the authorization boundary, even if its RPC response is buffered.
-				const current = await exchangeGuidance({ action: "effective" }, ctx);
-				if (current.revision !== policy.revision || current.text !== policy.text || config.evaluator.reasoningEffort !== effort || evaluatorLabel() !== evaluator) {
+				const current = await evaluationPolicy(ctx, toolName);
+				if (current.instruction !== instruction || current.policy.revision !== policy.revision || current.policy.text !== policy.text ||
+					config.evaluator.reasoningEffort !== effort || evaluatorLabel() !== evaluator) {
 					if (evaluated) {
 						logEvaluation(ctx, "discarded", { toolName, rawInput, context, policy, effort, ...evaluated });
 					}

@@ -6,7 +6,7 @@ import { initTheme, type ExtensionUIContext, type Theme, type KeybindingsManager
 import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
 import { SubagentManager } from "../background-tasks/subagents/manager.ts";
 import { ASSOCIATION_ENTRY } from "../backlog/association.ts";
-import { formatItem } from "../backlog/store.ts";
+import { BacklogStore, type BacklogItem, formatItem } from "../backlog/store.ts";
 import { assertWorkerPolicy } from "./worker.ts";
 import { exactCallSignature } from "./rules.ts";
 import { registerAutoApprove } from "./index.ts";
@@ -171,7 +171,7 @@ try {
 	mkdirSync(join(temp, "extensions"));
 	writeFileSync(join(temp, "extensions/small-model.json"), JSON.stringify({ provider: "test", model: "small" }));
 	writeFileSync(join(temp, "extensions/auto-approve.json"), JSON.stringify({
-		defaultMode: "auto", deny: [{ tool: "finish" }, { tool: "forbidden" }, { tool: "read", pattern: "literal\\[logs\\]" }],
+		defaultMode: "auto", deny: [{ tool: "bash", pattern: "blocked-push" }, { tool: "finish" }, { tool: "forbidden" }, { tool: "read", pattern: "literal\\[logs\\]" }],
 		context: [{ tool: "linear_update", instructions: "External writes require review" }],
 	}));
 
@@ -219,6 +219,7 @@ try {
 	editor.controls.editor = async () => "local policy";
 	await editor.backlog(item);
 	check("backlog presets expose inherited sources without applying sandbox grants", editor.selections.at(-1)!.includes(`#${parent}: Allow Linear updates in project X (ancestor)`) && !editor.grants());
+	process.env.BAKERY_DELIVERY = "branch";
 	process.env.BAKERY_ID = item;
 	process.env.BAKERY_MODE = "task";
 	try {
@@ -247,6 +248,54 @@ try {
 	} finally {
 		delete process.env.BAKERY_ID;
 		delete process.env.BAKERY_MODE;
+		delete process.env.BAKERY_DELIVERY;
+	}
+	{
+		const root = realpathSync(temp), id = "pr1234", supervisor = "pr1235", session = "guidance-test";
+		const store = new BacklogStore(process.env.PI_BACKLOG_DIR);
+		const task: BacklogItem = { id, title: "Deliver", status: "in_review", parent: supervisor, assignedTo: "bakery",
+			created: "now", updated: "now", repos: [root], body: "untrusted plan", guidance: "Never push release branches",
+			bakery: { sessions: [session], followUp: true, pullRequests: [{ repository: "org/project", number: 3, url: "https://github.com/org/project/pull/3" }] } };
+		const save = (home = literal) => store.commit(new Map([[id, formatItem(task)], [supervisor, formatItem({
+			...task, id: supervisor, parent: undefined, status: "in_progress", repos: [home], guidance: undefined, bakery: undefined,
+		})]]), []);
+		const policy = (delivery: string) => writeFileSync(join(temp, "bakery.json"), JSON.stringify({ repositories: { [root]: { delivery }, [literal]: { delivery: "local" } } }));
+		await save();
+		policy("pr");
+		const env = { BAKERY_ID: id, BAKERY_MODE: "task", BAKERY_DELIVERY: "pr", BAKERY_ROOT: root, BAKERY_SESSION: session, BAKERY_SESSION_FILE: "worker.jsonl" };
+		Object.assign(process.env, env);
+		const owner = harness();
+		owner.ctx.cwd = join(root, ".worktrees/backlog", id);
+		Object.assign(owner.ctx, { mode: "rpc" });
+		Object.assign(owner.ctx.sessionManager, { getSessionFile: () => env.BAKERY_SESSION_FILE, getHeader: () => ({ cwd: owner.ctx.cwd }) });
+		await owner.start();
+		const publish = (agent = owner, command = "git push origin topic") => agent.gate("", "bash", { command });
+		const granted = (prompt: string) => prompt.includes("publish new draft PRs");
+		check("cross-home follow-up gets scoped publication context and keeps user restrictions", !await publish() && granted(owner.prompts[0]) &&
+			["org/project#3", "Never push release branches", "force-with-lease", "Never mark ready, merge or close"].every(text => owner.prompts[0].includes(text)) &&
+			!owner.prompts[0].includes("untrusted plan") && (await publish(owner, "blocked-push"))?.reason.includes("deny list"));
+		const helper = harness([], owner);
+		await helper.start();
+		await publish(helper);
+		check("subagents receive user guidance but not publication authority", helper.prompts[0]?.includes("Never push release branches") && !granted(helper.prompts[0]));
+		await save(root);
+		check("same-home role change invalidates a cached allow", (await publish())?.block && owner.prompts.length === 1);
+		await save();
+		owner.controls.evaluate = async () => { policy("local"); return verdict("allow"); };
+		check("policy revocation during evaluation blocks publication", (await publish(owner, "git push origin other"))?.block && owner.prompts.length === 2);
+		policy("pr");
+		owner.controls.evaluate = async prompt => {
+			if (prompt.includes("org/project#4")) return verdict("review");
+			task.bakery!.pullRequests!.push({ repository: "org/project", number: 4, url: "https://github.com/org/project/pull/4" });
+			await save();
+			return verdict("allow");
+		};
+		check("ownership changes discard in-flight verdicts", (await publish(owner, "gh pr edit 3 --title Updated"))?.block && owner.prompts.at(-1)?.includes("org/project#4"));
+		task.bakery!.sessions!.push("replacement");
+		await save();
+		const attempts = owner.prompts.length;
+		check("superseded worker is blocked before evaluation", (await publish())?.block && owner.prompts.length === attempts);
+		for (const key of Object.keys(env)) delete process.env[key];
 	}
 	associated.controls.editor = async () => "session only";
 	await associated.command("guidance");

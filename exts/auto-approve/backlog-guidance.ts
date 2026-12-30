@@ -2,10 +2,11 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { workerId } from "../backlog/task.ts";
 import { associatedItem } from "../backlog/association.ts";
 import { backlogItems, itemChoices } from "../backlog/completions.ts";
-import { loadGuidance, saveGuidance, type GuidanceSource } from "../backlog/guidance.ts";
+import { guidanceSources, loadGuidance, saveGuidance, type GuidanceSource } from "../backlog/guidance.ts";
 import { backlogDir, BacklogStore, isItemId } from "../backlog/store.ts";
 import { cancellableEditor, type ApprovalGuidance } from "../shared/approval-guidance.ts";
 import { complete } from "../shared/completions.ts";
+import { publicationInstruction } from "./worker.ts";
 import type { ApprovalQueue } from "./approval-queue.ts";
 import { pickGuidancePreset } from "./guidance-preset-picker.ts";
 import { loadGuidancePreset } from "./guidance-presets.ts";
@@ -16,7 +17,17 @@ export async function effectiveGuidance(ctx: ExtensionContext, session: () => Ap
 	if (!id) return session();
 	const sources = await loadGuidance(new BacklogStore(backlogDir()), id);
 	if (id !== (workerId() ?? associatedItem(ctx.sessionManager))) throw new Error("Backlog association changed; retry");
-	const current = session();
+	return combine(sources, session());
+}
+
+/** Only the worker's own evaluator sees delivery authority, never the guidance RPC. */
+export async function workerEvaluation(ctx: ExtensionContext, id: string, session: () => ApprovalGuidance) {
+	const snapshot = await new BacklogStore(backlogDir()).load();
+	const policy = combine(guidanceSources(snapshot, id), session());
+	return { policy, instruction: publicationInstruction(ctx, snapshot, id) };
+}
+
+function combine(sources: GuidanceSource[], current: ApprovalGuidance): ApprovalGuidance {
 	const parts = sources.map(source => source.text).filter(Boolean);
 	if (!parts.length) return current;
 	if (current.text) parts.push(current.text);
