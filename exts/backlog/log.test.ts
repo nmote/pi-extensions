@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { meta, open, write } from "./db.ts";
+import { meta, open, schema, write } from "./db.ts";
 import { exportLog } from "./log.ts";
 import { addCharges, remember, transaction } from "./persistence.ts";
 import { BacklogStore } from "./store.ts";
@@ -26,7 +26,15 @@ test("retry completes a partial append or acknowledges an already durable one", 
 				throw new Error("lost acknowledgement");
 			}), /lost acknowledgement/);
 			const complete = readFileSync(path);
-			if (entry === "partial") truncateSync(path, complete.length - 5);
+			if (entry === "partial") {
+				truncateSync(path, complete.length - 5);
+				db.exec("PRAGMA user_version=1");
+				const peer = open(dir);
+				try {
+					await Promise.all([schema(dir, db), schema(dir, peer)]);
+					assert.equal(peer.prepare("PRAGMA user_version").get()!.user_version, 2);
+				} finally { peer.close(); }
+			}
 			assert.deepEqual((await store.sync()).warnings, []);
 			assert.deepEqual(readFileSync(path), complete);
 		}

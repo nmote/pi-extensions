@@ -70,6 +70,12 @@ The backlog tool checks each operation, including inherited assignments, ancesto
 
 Items live under `<agent-dir>/backlog` by default; `PI_BACKLOG_DIR` overrides it. `<agent-dir>` defaults to `~/.pi/agent`, or `PI_CODING_AGENT_DIR`.
 
+### Compact history upgrade (SQLite v2)
+
+Before first upgraded access **even for reads**, stop all Pi and Bakery processes and transfers, then back up every backlog directory. Opening a store upgrades SQLite in place. The version check cannot fence already-open clients. Upgrade every machine before resuming sync.
+
+Existing history stays intact. New edits can reference earlier text in the same writer's log. To roll back, stop processes and transfers and restore matching pre-upgrade databases and journals on every machine with the old code. This loses subsequent changes. Never lower the SQLite version.
+
 ### Cutover and recovery
 
 Stop all Pi and Bakery processes. Back up both machines' backlog directories and reconcile legacy Markdown and `costs.sqlite` **before upgrading**. A file sync cannot merge divergent cost databases. Start upgraded Pi on one machine only. With no synced history, startup imports legacy items and costs, verifies the exported baseline and archives originals in `local/legacy/`. Fix any reported invalid input and retry. Do not run old writers against this directory.

@@ -54,18 +54,23 @@ export async function write<T>(db: DatabaseSync, fn: () => T | Promise<T>, signa
 
 export async function schema(dir: string, db: DatabaseSync) {
 	const version = db.prepare("PRAGMA user_version").get()!.user_version;
-	if (version === 1) return;
-	if (version !== 0) throw new Error(`Unknown backlog schema ${version}; upgrade Pi extensions`);
-	await acquire(db, "PRAGMA journal_mode=WAL");
+	if (version === 2) return;
+	if (version === 0) await acquire(db, "PRAGMA journal_mode=WAL");
 	await write(db, () => {
-		if (db.prepare("PRAGMA user_version").get()!.user_version === 1) return;
+		const current = db.prepare("PRAGMA user_version").get()!.user_version;
+		if (current === 2) return;
+		if (current === 1) {
+			db.exec("PRAGMA user_version=2");
+			return;
+		}
+		if (current !== 0) throw new Error(`Unknown backlog schema ${current}; upgrade Pi extensions`);
 		db.exec(`CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 			CREATE TABLE history(id TEXT PRIMARY KEY, writer TEXT, seq INTEGER, body TEXT, pending INTEGER, UNIQUE(writer,seq));
 			CREATE INDEX outbox ON history(seq) WHERE pending=1;
 			CREATE TABLE items(id TEXT PRIMARY KEY, content TEXT, heads TEXT NOT NULL);
 			CREATE TABLE charges(session TEXT, entry TEXT, item TEXT NOT NULL, cost REAL NOT NULL,
 				PRIMARY KEY(session,entry)) WITHOUT ROWID;
-			PRAGMA user_version=1`);
+			PRAGMA user_version=2`);
 		const identity = join(dir, "local", "identity");
 		if (!existsSync(identity)) {
 			const temp = `${identity}.${randomUUID()}`;
