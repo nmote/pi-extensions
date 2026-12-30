@@ -108,11 +108,12 @@ try {
 
 	await mutateTask(store, grandchild, task => {
 		task.status = "done";
+		task.assignedTo = "bakery";
 		task.bakery = { deliveries: [{ branch: `bakery-${grandchild}`, commit: "tip", repo: cwd, at: "now", summary: "result", validation: "tested" }] };
 	});
-	for (const target of [grandchild, other]) {
-		await assert.rejects(run({ action: "update", id: target, parent: planned }), /handed-off subtree/);
-	}
+	await assert.rejects(run({ action: "update", id: grandchild, parent: planned }), /handed-off subtree/);
+	await assert.rejects(run({ action: "update", id: other, parent: active }), /handed-off subtree/);
+	await run({ action: "update", id: other, parent: planned }); // Same delivery root and receipt owner.
 	await mutateTask(store, id, root => { root.bakery!.reviewed = descriptionKey(root); });
 	await run(append);
 	process.env[SUBAGENT_TOKEN_ENV] = "fixture";
@@ -129,6 +130,10 @@ try {
 	await run({ action: "read", id: outside });
 	await assert.rejects(run(append), /only list and read/);
 	process.env.BAKERY_MODE = "task";
+	delete process.env.BAKERY_ID;
+	await run({ action: "update", id: outside, repos: [elsewhere], assignedTo: "bakery" });
+	await run({ action: "update", id: outside, assignedTo: "" });
+	process.env.BAKERY_ID = id;
 	await mutateTask(store, id, root => { delete root.assignedTo; });
 	await assert.rejects(run({ ...append, id: other }), /Inactive/);
 } finally {

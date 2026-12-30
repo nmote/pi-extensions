@@ -149,31 +149,31 @@ export function messageable(item?: BacklogItem) {
 }
 
 /** Follow only uninterrupted same-home Bakery edges, never repository labels beyond the home. */
-function ownsHandoff(snapshot: StoreSnapshot, root: string, child: BacklogItem) {
+export function handoffRoot(snapshot: StoreSnapshot, child: BacklogItem, replacement?: BacklogItem) {
 	const seen = new Set<string>();
-	let current = child;
-	while (current.id !== root) {
-		if (!current.parent || seen.has(current.id) || current.assignedTo !== "bakery") return false;
+	let current = replacement?.id === child.id ? replacement : child;
+	if (current.assignedTo !== "bakery") return;
+	while (current.parent) {
+		if (seen.has(current.id)) return;
 		seen.add(current.id);
-		const parent = snapshot.items.get(current.parent)?.item;
-		if (!parent || parent.repos[0] !== child.repos[0]) return false;
+		const parent = replacement?.id === current.parent ? replacement : snapshot.items.get(current.parent)?.item;
+		if (!parent) return;
+		if (parent.assignedTo !== "bakery" || parent.repos[0] !== current.repos[0]) break;
 		current = parent;
 	}
-	const above = current.parent && snapshot.items.get(current.parent)?.item;
-	return current !== child && current.assignedTo === "bakery" && (!current.parent ||
-		!!above && (above.assignedTo !== "bakery" || above.repos[0] !== child.repos[0]));
+	if (current.id !== child.id) return current.id;
 }
 
 export function handoffParent(snapshot: StoreSnapshot, child: BacklogItem) {
 	const root = child.bakery?.handoffTo;
-	return root && ownsHandoff(snapshot, root, child) ? root : child.parent;
+	return root && handoffRoot(snapshot, child) === root ? root : child.parent;
 }
 
 /** Caller checks live PR authority and sends the steering message in the same locked mutation. */
 export function reopenHandoff(snapshot: StoreSnapshot, root: string, child: BacklogItem) {
 	const data = child.bakery;
 	const result = data?.deliveries?.at(-1);
-	if (child.status !== "done" || !ownsHandoff(snapshot, root, child) || !data || data.pullRequests?.length ||
+	if (child.status !== "done" || handoffRoot(snapshot, child) !== root || !data || data.pullRequests?.length ||
 		!result?.commit || result.repo !== child.repos[0] || result.branch !== `bakery-${child.id}` || result.pullRequests?.length) {
 		throw new Error("Expected a completed same-home Bakery handoff owned by this PR root");
 	}

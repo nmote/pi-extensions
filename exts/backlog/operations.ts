@@ -5,7 +5,7 @@ import { bakeryGuard, sessionOrigin } from "./protection.ts";
 import { pullRequestUrl } from "./pull-requests.ts";
 import { repoLabel } from "./repo.ts";
 import { descriptionKey, nonCode, workerId } from "./task.ts";
-import { acceptedAt, closeConversations, conversations, freshRecipients, pending, respond, sendMessage } from "./threads.ts";
+import { acceptedAt, closeConversations, conversations, freshRecipients, handoffRoot, pending, respond, sendMessage } from "./threads.ts";
 import {
 	assertAvailable,
 	BACKLOG_STATUSES,
@@ -474,7 +474,8 @@ function protectDelivery(snapshot: StoreSnapshot, previous: BacklogItem, item: B
 			assert(item.assignedTo !== "bakery" || child.repos[0] !== item.repos[0], "Cannot turn a PR owner into a same-home handoff");
 		}
 		if (child.bakery?.deliveries?.some(d => d.branch === `bakery-${child.id}` && !d.pullRequests?.length)) {
-			assert(!inSubtree(snapshot, child.id, item.id), "Cannot change the delivery role of a handed-off subtree");
+			assert((child.id !== item.id || previous.parent === item.parent) &&
+				handoffRoot(snapshot, child) === handoffRoot(snapshot, child, item), "Cannot change the delivery role of a handed-off subtree");
 		}
 	}
 }
