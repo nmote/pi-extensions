@@ -386,4 +386,38 @@ try {
 	assert.deepEqual(complete.items.get(child.id)!.item, child);
 	assert.equal(git(second, "rev-parse", "main"), landedB);
 	assert.equal(git(first, "rev-parse", "main^"), beforeA);
+
+	config("bakery.json", { repositories: { ...repositories, [second]: { delivery: "pr" } }, maxWorkers: 1 });
+	items.clear();
+	add("111111", "FIXTURE_PR_ROOT", { repos: [second] });
+	add("222222", "FIXTURE_PR_CHILD", { repos: [second], parent: "111111" });
+	await store.commit(items, []);
+	const published = await run(2);
+	assert.deepEqual(published.map(r => [r.id, r.outcome]), [["222222", "finished"], ["111111", "finished"]], JSON.stringify(published));
+	const owner = async () => (await store.load()).items.get("111111")!.item;
+	assert.equal((await owner()).status, "in_review");
+	for (const r of published) assert.ok(!existsSync(join(second, ".worktrees/backlog", r.id)));
+	items.clear();
+	add("333333", "FIXTURE_DEPENDENT", { title: "[non-code] Check review", dependsOn: ["111111"] });
+	await store.commit(items, []);
+	const [dependent] = await run(1);
+	assert.equal(dependent.id, "333333", "review stays idle across restart and satisfies dependencies");
+	assert.equal(dependent.outcome, "finished", JSON.stringify(dependent));
+	await runBacklogOperations(store, [{ action: "message", id: "111111", text: "Request revision" }], interactive);
+	const [revision] = await run(1);
+	assert.equal(revision.outcome, "suspended", JSON.stringify(revision));
+	assert.equal((await owner()).status, "in_review");
+	assert.equal((await store.load()).items.get("222222")!.item.status, "in_progress");
+	const revised = await run(2);
+	assert.deepEqual(revised.map(r => r.session), published.map(r => r.session), JSON.stringify(revised));
+	assert.ok(revised.every(r => r.outcome === "finished"), JSON.stringify(revised));
+	const review = await owner();
+	assert.equal(review.status, "in_review");
+	assert.equal(review.bakery!.pullRequests!.length, 1);
+	assert.equal(review.bakery!.deliveries!.length, 2);
+	assert.equal(git(second, "show", "bakery-111111:bakery.txt"), "blue");
+	assert.equal(git(second, "rev-parse", "main"), landedB);
+	await runBacklogOperations(store, [{ action: "update", id: review.id, status: "done" }], interactive);
+	const lookup = await runBacklogOperations(store, [{ action: "list", pr: "owner/repo#1" }], interactive);
+	assert.match(lookup.join("\n"), /111111.*done/);
 } finally { rmSync(root, { recursive: true, force: true }); }

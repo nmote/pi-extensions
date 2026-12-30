@@ -73,6 +73,24 @@ function nextCall({ messages }: TranscriptContext): ToolCall | string {
 			if (!step) return call("message", { to: steering[1], thread: steering[2], text: `Still working ${process.env.BAKERY_ID}` });
 			return call("suspend", { reason: "Await supervisor" });
 		}
+		if (prompt.includes("FIXTURE_PR_CHILD")) {
+			if (!step) return call("bash", { command: commit(prompt.includes("Restore blue") ? "blue" : "green") });
+			if (step === 1) return call("bash", { command: validation });
+			return call("finish", evidence);
+		}
+		if (prompt.includes("FIXTURE_PR_ROOT")) {
+			if (prompt.includes("Request revision")) {
+				if (!step) return call("message", { to: "222222", text: "Restore blue" });
+				return call("suspend", { reason: "Await revision" });
+			}
+			const child = prompt.match(/Child 222222 done:.*?Commit: ([a-f0-9]+)/s)?.[1];
+			if (!child) throw new Error("Missing PR handoff");
+			if (!step) return call("bash", { command: `git merge --ff-only ${child}` });
+			if (step === 1) return call("bash", { command: validation });
+			return call(step === 2 ? "checkpoint" : "finish", { ...evidence, integration: `Verified draft #1 against main at ${child}`,
+				pullRequests: [{ repository: "owner/repo", number: 1, url: "https://github.com/owner/repo/pull/1" }] });
+		}
+		if (prompt.includes("FIXTURE_DEPENDENT")) return call("finish", evidence);
 		const cross = prompt.match(/FIXTURE_CROSS (\[.*\])/);
 		if (cross) {
 			if (!step) return call("backlog", { operations: [{ action: "add", parent: process.env.BAKERY_ID,
