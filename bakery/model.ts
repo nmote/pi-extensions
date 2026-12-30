@@ -1,7 +1,7 @@
 import type { CompactTask } from "../exts/background-tasks/widget.ts";
 import type { Conflict } from "../exts/backlog/history.ts";
 import type { BacklogItem, BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
-import { freshRecipients, pending, type Pending, unseenCheckpoints, wakeReason } from "../exts/backlog/threads.ts";
+import { freshRecipients, handoffParent, pending, type Pending, unseenCheckpoints, wakeReason } from "../exts/backlog/threads.ts";
 import { nonCode } from "../exts/backlog/task.ts";
 import { branchParent } from "../exts/bakery/start.ts";
 import { MissingPolicy, policy } from "./policy.ts";
@@ -65,7 +65,8 @@ export function warningBanner(view: Pick<View, "warnings" | "conflicts">) {
 }
 
 export function assigned(item?: BacklogItem) {
-	return item?.assignedTo === "bakery" && (item.status === "open" || item.status === "in_progress");
+	return item?.assignedTo === "bakery" && (item.status === "open" || item.status === "in_progress" ||
+		(item.status === "in_review" && !!item.bakery?.followUp));
 }
 
 export function isExecutionRoot(snapshot: StoreSnapshot, item: BacklogItem) {
@@ -75,8 +76,14 @@ export function isExecutionRoot(snapshot: StoreSnapshot, item: BacklogItem) {
 export function deliveryMode(snapshot: StoreSnapshot, item: BacklogItem) {
 	const mode = policy(item.repos[0]);
 	const parent = branchParent(snapshot, item);
-	if (nonCode(item.title)) return "findings";
-	return parent ? "branch" : mode;
+	const delivery = nonCode(item.title) ? "findings" : parent ? "branch" : mode;
+	if (item.bakery?.handoffTo && (mode !== "pr" || parent?.id !== item.bakery.handoffTo || delivery !== "branch")) {
+		throw new Error(`PR handoff authority changed for ${item.id}`);
+	}
+	if (delivery !== "pr" && (item.status === "in_review" || item.bakery?.pullRequests?.length)) {
+		throw new Error(`PR delivery authority changed for ${item.id}`);
+	}
+	return delivery;
 }
 
 export function ancestors(snapshot: StoreSnapshot, item: BacklogItem) {
@@ -91,7 +98,10 @@ export function pausedBy(snapshot: StoreSnapshot, item: BacklogItem) {
 }
 
 export function dependencyBlock(snapshot: StoreSnapshot, item: BacklogItem, label = (id: string) => id) {
-	const blocked = item.dependsOn?.filter(id => snapshot.items.get(id)?.item.status !== "done");
+	const blocked = item.dependsOn?.filter(id => {
+		const status = snapshot.items.get(id)?.item.status;
+		return status !== "done" && status !== "in_review";
+	});
 	if (!blocked?.length) return;
 	const parents = ancestors(snapshot, item);
 	return "Depends on " + blocked.map(id => {
@@ -122,15 +132,16 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 	for (const { item } of snapshot.items.values()) {
 		const { id } = item;
 		if (snapshot.blocked?.has(id)) continue;
-		const parent = item.parent && snapshot.items.get(item.parent)?.item;
+		const parentId = handoffParent(snapshot, item);
+		const parent = parentId && snapshot.items.get(parentId)?.item;
 		if (parent && unseenCheckpoints(parent, item).length) handoffs.add(parent.id);
-		if (!assigned(item)) {
+		const requested = item.status === "in_review" && item.assignedTo === "bakery" && fresh.has(id);
+		if (!assigned(item) && !requested) {
 			if (owed.has(id)) blockers.set(id, `Cannot answer: ${item.status}`);
 			continue;
 		}
 		if (pausedBy(snapshot, item)) continue;
-		let mode;
-		try { mode = deliveryMode(snapshot, item); }
+		try { deliveryMode(snapshot, item); }
 		catch (error) {
 			if (error instanceof MissingPolicy) {
 				missingPolicies.add(item.repos[0]);
@@ -142,7 +153,6 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 			continue;
 		}
 		if (errors.has(id) || reserved.has(id)) continue;
-		if (mode === "pr") { blockers.set(id, "Draft PR delivery is not available yet"); continue; }
 		const wake = wakeReason(snapshot, id);
 		if (fresh.has(id) || wake === "question") { recipients.push(item); continue; }
 		const wait = !wake && item.bakery?.wait;
@@ -166,7 +176,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 			const stored = snapshot.items.get(id);
 			return stored ? [stored.item] : [];
 		});
-		const supervisor = participants.filter(item => owed.has(item.id) || participants.some(child => child.parent === item.id))
+		const supervisor = participants.filter(item => owed.has(item.id) || participants.some(child => handoffParent(snapshot, child) === item.id))
 			.sort((a, b) => ancestors(snapshot, a).size - ancestors(snapshot, b).size || oldest(a, b))[0];
 		const unavailable = supervisor && snapshot.blocked?.get(supervisor.id);
 		const attempt = supervisor?.bakery?.recovery;

@@ -9,15 +9,15 @@ import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { withRepoLock } from "../exts/bakery/local.ts";
 import { delegationStart } from "../exts/bakery/start.ts";
 import { dirty, git as runGit, pendingOperation, provisionLocked, provisioningSignal, repository } from "../exts/worktrees/git.ts";
-import { assigned } from "./model.ts";
+import { assigned, type deliveryMode } from "./model.ts";
 import { defaultBranchInfo } from "./policy.ts";
 
-export function workspace(store: BacklogStore, item: BacklogItem, signal: AbortSignal) {
+export function workspace(store: BacklogStore, item: BacklogItem, signal: AbortSignal, delivery?: ReturnType<typeof deliveryMode>) {
 	const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-	return provisioningSignal.run(deadline, () => prepare(store, item, deadline));
+	return provisioningSignal.run(deadline, () => prepare(store, item, deadline, delivery));
 }
 
-async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSignal) {
+async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSignal, delivery?: ReturnType<typeof deliveryMode>) {
 	signal.throwIfAborted();
 	if (!isAbsolute(expandHome(item.repos[0]))) throw new Error("Expected a local home repository");
 	if (store.dir !== backlogDir()) throw new Error("Worker backlog path mismatch");
@@ -48,6 +48,13 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 			const branch = `bakery-${item.id}`;
 			const task = `refs/heads/${branch}`;
 			const refs = (await runGit(repo, "for-each-ref", "--format=%(refname)", local, task)).split("\n");
+			if (state?.branch === branch && !refs.includes(task) && (delivery === "pr" || delivery === "branch")) {
+				const point = state.checkpoints?.at(-1), final = state.deliveries?.at(-1);
+				const last = point && (!final || point.at > final.at) ? point : final;
+				if (last?.branch === branch && last.repo === item.repos[0] && last.commit && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(last.commit)) {
+					captured = last.commit;
+				}
+			}
 			const info = await repository(repo);
 			if (info.root !== repo) throw new Error(`Expected primary checkout at ${repo}`);
 			const name = `#${item.id}`;
@@ -83,7 +90,8 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 				delete latest.bakery.start;
 			});
 		} else if (state.branch !== branch || !state.base) throw new Error(`Unexpected recorded branch for ${item.id}`);
-		if (!current && !exists && (!state?.branch || !state.sessions?.length) && (!state?.base || state.base === head)) {
+		if (!current && !exists && (captured || ((!state?.branch || !state.sessions?.length) && (!state?.base || state.base === head)))) {
+			if (state?.branch && await dirty(cwd)) throw new Error(`Expected clean checkout at ${cwd}`);
 			await git("switch", "--no-track", "-c", branch);
 		} else if (!current && exists && state?.branch) {
 			const admin = await git("rev-parse", "--absolute-git-dir");
@@ -96,7 +104,8 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 				await git("switch", "--no-overwrite-ignore", "--no-guess", branch);
 			}
 		} else if (current !== branch) throw new Error(`Expected ${branch} in ${cwd}`);
-		await git("merge-base", "--is-ancestor", state?.base ?? head, `refs/heads/${branch}`);
+		// PR restacks and squash merges can replace the entire baseline history.
+		if (delivery !== "pr") await git("merge-base", "--is-ancestor", state?.base ?? head, `refs/heads/${branch}`);
 		return state?.base ?? head;
 	}
 }

@@ -40,7 +40,7 @@ async function task(id: string, findings = false, parent?: string) {
 		const commit = git("rev-parse", "HEAD");
 		if (mode === "local") root("merge", "--ff-only", ws.branch);
 		await mutateTask(store, id, current => {
-			current.status = "done";
+			current.status = mode === "pr" ? "in_review" : "done";
 			current.bakery!.sessions = [ws.session];
 			const code = mode === "findings" ? {} : { commit, branch: mode === "local" ? "main" : ws.branch };
 			current.bakery!.deliveries = [{ ...code, repo, summary: id, validation: id, at: "1" }];
@@ -49,7 +49,7 @@ async function task(id: string, findings = false, parent?: string) {
 		return async () => {
 			await cleanup(store, item, ws, mode);
 			const latest = (await store.load()).items.get(id)!.item;
-			assert.equal(latest.status, "done");
+			assert.equal(latest.status, mode === "pr" ? "in_review" : "done");
 			return latest.bakery!.deliveries![0].cleanup!;
 		};
 	}
@@ -170,8 +170,17 @@ try {
 	assert.equal(root("show", `${unlanded.ws.branch}:jjjjjj`), "jjjjjj");
 
 	const pr = await task("dddddd");
+	const restacked = pr.git("commit-tree", "HEAD^{tree}", "-m", "restack");
+	pr.git("reset", "--hard", restacked);
+	pin(repo, "handoffs", restacked);
 	assert.equal(await (await pr.deliver("pr"))(), "released worktree; kept branch");
-	assert.equal(root("show", `${pr.ws.branch}:dddddd`), "dddddd");
+	assert.equal(root("rev-parse", pr.ws.branch), restacked);
+	root("branch", "-D", pr.ws.branch);
+	const review = (await store.load()).items.get("dddddd")!.item;
+	const followUp = await workspace(store, review, new AbortController().signal, "pr");
+	assert.equal(checkout(followUp.cwd)("rev-parse", "HEAD"), restacked);
+	assert.notEqual(followUp.session, pr.ws.session, "missing transcript starts a fresh session");
+	await followUp.release?.();
 
 	const findings = await task("kkkkkk", true);
 	assert.equal(await (await findings.deliver("findings"))(), "released worktree; kept branch");

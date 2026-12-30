@@ -1,5 +1,5 @@
 import type { StoreSnapshot } from "../exts/backlog/store.ts";
-import type { Pending } from "../exts/backlog/threads.ts";
+import { handoffParent, type Pending } from "../exts/backlog/threads.ts";
 
 interface Edge { id: string; via: string; message?: boolean }
 interface Rule { all: Edge[]; any: Edge[] }
@@ -10,7 +10,10 @@ export function stalled(snapshot: StoreSnapshot, requests: Pending[], idle: Map<
 	const rules = new Map<string, Rule>();
 	for (const [id, waiting] of idle) {
 		const item = snapshot.items.get(id)!.item;
-		const all = (item.dependsOn ?? []).filter(key => snapshot.items.get(key)?.item.status !== "done")
+		const all = (item.dependsOn ?? []).filter(key => {
+			const status = snapshot.items.get(key)?.item.status;
+			return status !== "done" && status !== "in_review";
+		})
 			.map(id => ({ id, via: "requires" }));
 		const any: Edge[] = [];
 		if (waiting) {
@@ -18,7 +21,9 @@ export function stalled(snapshot: StoreSnapshot, requests: Pending[], idle: Map<
 				any.push({ id: q.recipient, via: `needs answer to ${q.thread.id} from`, message: q.recipient !== "human" });
 			}
 			for (const { item: child } of snapshot.items.values()) {
-				if (child.parent === id && child.status !== "done" && child.status !== "dropped") any.push({ id: child.id, via: "awaits child" });
+				if (handoffParent(snapshot, child) === id && (child.status === "open" || child.status === "in_progress")) {
+					any.push({ id: child.id, via: "awaits child" });
+				}
 			}
 		}
 		rules.set(id, { all, any });

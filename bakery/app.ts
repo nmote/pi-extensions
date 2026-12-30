@@ -262,16 +262,15 @@ export class Bakery implements App {
 				return !job.pausing && sameRepo(snapshot, original, id) && schedule(snapshot, this.state.errors, others).candidates
 					.some(next => next.id === id && next.recovery === run.recovery);
 			};
-			if (delivery === "pr") return;
 			await assertTaskStopped(this.store, id);
 			await assertStoreAvailable(this.store, id, signal);
-			const ws = await workspace(this.store, stored.item, signal);
+			const ws = await workspace(this.store, stored.item, signal, delivery);
 			if (ws.release) this.held.set(id, ws.release);
 			let resume = ws.sessionFile ? resumeState(id, SessionManager.open(ws.sessionFile).getBranch()) : undefined;
 			if (resume) {
 				const prior = this.state.recent.find(run => run.session === ws.session);
 				if (prior?.outcome === "paused") resume = "paused";
-				else if (prior && !prior.suspended) resume = "interrupted";
+				else if (prior && prior.outcome !== "finished" && !prior.suspended) resume = "interrupted";
 			}
 			const changed = new Error("Assignment changed during startup");
 			if (stored.item.status === "open") {
@@ -282,12 +281,14 @@ export class Bakery implements App {
 				}).catch(error => { if (error !== changed) throw error; });
 			}
 			const start = await mutateTask(this.store, id, (item, snapshot) => {
-				if (!eligible(snapshot) || item.status !== "in_progress") return;
+				if (!eligible(snapshot) || (item.status !== "in_progress" && item.status !== "in_review")) return;
 				if (deliveryMode(snapshot, item) !== delivery) throw changed;
 				const data = item.bakery ??= {};
 				if (data.base !== ws.base || data.branch !== ws.branch || data.sessions?.at(-1) !== stored.item.bakery?.sessions?.at(-1)) {
 					throw new Error("Workspace changed during startup");
 				}
+				// Persist the wake before the worker can acknowledge its steering message.
+				if (item.status === "in_review") data.followUp = true;
 				if (data.sessions?.at(-1) !== ws.session) (data.sessions ??= []).push(ws.session);
 				const wait = data.wait && { reason: data.wait.reason, wake: wakeReason(snapshot, id) };
 				delete data.wait;
@@ -332,7 +333,8 @@ export class Bakery implements App {
 				assertAvailable(snapshot, id);
 				const current = snapshot.items.get(id);
 				if (!current || !assigned(current.item) || current.item.repos[0] !== stored.item.repos[0]) {
-					if (current?.item.status === "done" && current.item.bakery?.deliveries?.length !== stored.item.bakery?.deliveries?.length) return;
+					if ((current?.item.status === "done" || current?.item.status === "in_review") &&
+						current.item.bakery?.deliveries?.length !== stored.item.bakery?.deliveries?.length) return;
 					return this.interrupt(id);
 				}
 				if (deliveryMode(snapshot, current.item) !== delivery) throw new Error("Delivery authority changed; retry task");

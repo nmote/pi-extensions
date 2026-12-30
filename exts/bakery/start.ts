@@ -1,19 +1,21 @@
 import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, type BacklogItem, type StoreSnapshot } from "../backlog/store.ts";
+import { handoffParent } from "../backlog/threads.ts";
 import { checkout, pin } from "./local.ts";
 
 function assignedParent(snapshot: StoreSnapshot, item: BacklogItem) {
-	if (!item.parent) return;
-	assertAvailable(snapshot, item.parent);
-	const parent = snapshot.items.get(item.parent)?.item;
-	if (!parent) throw new Error(`Missing Bakery parent ${item.parent}`);
+	const id = handoffParent(snapshot, item);
+	if (!id) return;
+	assertAvailable(snapshot, id);
+	const parent = snapshot.items.get(id)?.item;
+	if (!parent) throw new Error(`Missing Bakery parent ${id}`);
 	if (parent.assignedTo === "bakery") return parent;
 }
 
 /** A terminal parent cannot handle decisions. This does not confer local landing authority. */
 export function supervisor(snapshot: StoreSnapshot, item: BacklogItem) {
 	const parent = assignedParent(snapshot, item);
-	if (parent?.status === "open" || parent?.status === "in_progress") return parent;
+	if (parent?.status === "open" || parent?.status === "in_progress" || parent?.status === "in_review") return parent;
 }
 
 export function branchParent(snapshot: StoreSnapshot, item: BacklogItem) {

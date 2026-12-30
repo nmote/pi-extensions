@@ -323,7 +323,7 @@ export class Dashboard implements Component, Focusable {
 				const { repo, choice } = this.policyPrompt;
 				const prompt = ["Choose delivery policy for all tasks in:", JSON.stringify(repo), "",
 					"1  Local — rebase and fast-forward the clean default branch after validation.",
-					"2  PR — draft PR delivery is unavailable; root code tasks stay blocked.", "",
+					"2  PR — publish draft pull requests and wait for requested follow-up.", "",
 					choice ? `Enter saves ${choice} · Esc defers` : "1/2 select · Esc defer · q quit"];
 				const body = prompt.flatMap(line => renderDetail(line, width));
 				if (body.length > height) return frame(["Resize terminal or Esc to defer"]);

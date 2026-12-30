@@ -30,12 +30,12 @@ export interface Row {
 }
 
 function taskContext(view: View, item: BacklogItem, paused: boolean): string {
-	const { id, status, assignedTo } = item;
+	const { id, assignedTo } = item;
 	const active = view.active.find(run => run.id === id);
 	const blocker = view.blockers.get(id);
 	const error = view.errors.get(id);
 	const owner = assignedTo === "bakery" ? undefined : assignedTo ?? "unassigned";
-	const queued = !paused && !owner && !active && !blocker && !error && (status === "open" || status === "in_progress");
+	const queued = !paused && !active && !blocker && !error && assigned(item);
 	return [owner, active && "running", queued && "queued", error && `held: ${error}`, blocker].filter(Boolean).join(" · ");
 }
 
@@ -69,6 +69,7 @@ function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], runn
 		if (view.active.some(run => run.id === task.id)) return "Running";
 		if (view.blockers.has(task.id)) return "Waiting";
 		if (assigned(task)) return "Queued";
+		if (task.status === "in_review") return "In review";
 		return task.status === "open" ? "Open" : "In progress";
 	}
 	const status = state(item);
@@ -91,13 +92,13 @@ function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], runn
 			const key = state(child);
 			counts.set(key, (counts.get(key) ?? 0) + 1);
 		}
-		const done = eligible.filter(child => child.status === "done").length;
+		const done = eligible.filter(child => child.status === "done" || child.status === "in_review").length;
 		const filled = Math.floor(10 * done / eligible.length);
 		field("Progress", `${"█".repeat(filled)}${"░".repeat(10 - filled)} ${done}/${eligible.length}`);
 		field("Children", [...counts.keys()].sort().map(name => `${counts.get(name)} ${name.toLowerCase()}`).join(" · "));
 	}
 	if (item.repos.length) field("Repo", item.repos.map(repo => basename(repo)).join(", "));
-	const delivery = item.status === "done" ? bakery?.deliveries?.at(-1) : undefined;
+	const delivery = item.status === "done" || item.status === "in_review" ? bakery?.deliveries?.at(-1) : undefined;
 	const branch = delivery?.branch ?? bakery?.branch;
 	if (branch) field("Branch", branch);
 	if (delivery?.commit) field("Commit", delivery.commit.slice(0, 8));
