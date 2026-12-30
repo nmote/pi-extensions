@@ -145,9 +145,11 @@ export function prerequisites(items: Map<string, Version>, writes: Record<string
 		const prior = items.get(id)?.content;
 		const old = prior ? parseItem(id, prior) : undefined;
 		for (const target of references(node)) read(target);
+		if (node.bakery?.handoffTo) read(node.bakery.handoffTo);
 		// A parent's acknowledgment depends on the child-owned message it observed.
 		for (const seen of node.bakery?.seenQuestions ?? []) {
-			if (nodes.get(seen.origin)?.parent !== id) continue;
+			const origin = nodes.get(seen.origin);
+			if (origin?.parent !== id && !origin?.bakery?.threads?.some(t => t.id === seen.thread && t.participants?.[1] === id)) continue;
 			const prior = old?.bakery?.seenQuestions?.find(s => s.thread === seen.thread && s.origin === seen.origin);
 			if (prior?.version !== seen.version || prior.head !== seen.head) read(seen.origin);
 		}

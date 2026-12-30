@@ -60,6 +60,20 @@ test("causal replay spans writers; a missing edge removal blocks deletion, not u
 	assert.equal(complete.items.get(x)?.content, item("edit"));
 });
 
+test("nested handoff steering and receipt require the respective peer histories", () => {
+	const tree = write("tree", [], { [x]: item("root"), [y]: item("middle", { parent: x }), [z]: item("child", { parent: y }) });
+	const root = write("root", [tree], { [x]: item("follow-up") });
+	const reply = write("reply", [tree, root], { [z]: item("child", { parent: y, bakery: { handoffTo: x, threads: [{
+		id: "thread", kind: "question", participants: [z, x], messages: [{ action: "message", id: "reply", author: z, at: "1", text: "Fixed" }],
+	}] } }) });
+	const receipt = write("receipt", [tree, root, reply], { [x]: item("follow-up", { bakery: {
+		seenQuestions: [{ thread: "thread", origin: z, version: 1, head: "reply" }],
+	} }) });
+	assert.deepEqual(project([tree, reply]).pending, ["reply"]);
+	assert.deepEqual(project([tree, root, receipt]).pending, ["receipt"]);
+	assert.deepEqual(project([receipt, reply, root, tree]).pending, []);
+});
+
 test("deletion cannot resurrect an edge removal on a rejected branch", () => {
 	const ref = write("ref", [base], { [x]: item("ref", { dependsOn: [y] }) });
 	const clear = write("clear", [base, ref], { [x]: item("clear") });
