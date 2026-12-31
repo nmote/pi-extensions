@@ -200,6 +200,27 @@ try {
 	Object.assign(view, schedule(snapshot, errors));
 	assert.doesNotMatch(frame(), /Toast|Choose delivery policy/);
 	{
+		const selected = await press("l", "j");
+		assert.match(await press("?"), /Tasks help[\s\S]*e +Edit evaluator guidance[\s\S]*Shift-Tab/);
+		height = 6;
+		for (let i = 0; i < 80; i++) {
+			const help = frame(20);
+			assert(help.split("\n").length <= height);
+			if (help.includes("Toggle help")) break;
+			await screen.handleInput("j");
+		}
+		assert.match(frame(20), /Toggle help/);
+		height = 24;
+		assert.equal(await press("\t", "k", "q", "?"), selected);
+		await press("k", "h");
+		for (const pattern of [/Inbox help\na \/ Enter/, /Workers help\nx +Interrupt/, /PRs help\nr +Reload/]) {
+			assert.match(await press("\t", "?"), pattern);
+			await press("\x1b");
+		}
+		await press("\t", "?", "\x03", "\x1b");
+		assert.deepEqual(actions.splice(0), ["quit"]);
+	}
+	{
 		view.snapshot = structuredClone(snapshot);
 		const task = view.snapshot.items.get(root.id)!.item;
 		const dependency = view.snapshot.items.get(child.id)!.item;
@@ -384,6 +405,7 @@ try {
 	const bottom = history(frame());
 	const previous = history(await press("\x15"));
 	assert.deepEqual(previous.slice(10), bottom.slice(0, 10));
+	assert.deepEqual(history(await press("?", "\x04", "\x1b")), previous);
 	const top = history(await press("\x15", "\x15"));
 	assert(top.includes("  │ first"));
 	assert.deepEqual(history(await press("\x15")), top);

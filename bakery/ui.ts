@@ -16,6 +16,21 @@ const tabs = ["Tasks", "Inbox", "Workers", "PRs"] as const;
 const accent = (s: string) => `\x1b[1;36m${s}\x1b[0m`;
 const warning = (s: string) => `\x1b[1;33m${s}\x1b[0m`;
 const muted = (s: string) => `\x1b[2m${s}\x1b[0m`;
+const paneHelp = {
+	Tasks: [
+		"h / Left   Collapse or select parent",
+		"l / Right   Expand branch",
+		"Enter   Toggle branch",
+		"Space   Pause or resume subtree",
+		"r   Retry failed task",
+		"p   Reopen deferred delivery policy",
+		"e   Edit evaluator guidance",
+	],
+	Inbox: ["a / Enter   Answer question", "e   Edit evaluator guidance"],
+	Workers: ["x   Interrupt active run", "r   Retry latest failed run with pending error"],
+	PRs: ["r   Reload from GitHub", "o   Open selected PR in browser"],
+};
+
 const taskTheme = {
 	fg: (color: "accent" | "warning" | "dim", text: string) => ({ accent, warning, dim: muted })[color](plain(text)),
 };
@@ -85,6 +100,7 @@ export class Dashboard implements Component, Focusable {
 	private offset = 0;
 	private positions = new WeakMap<Activity[], { anchor?: Activity; offset: number }>();
 	private page = 1;
+	private helpOffset?: number;
 	private draft?: Draft;
 	private policyPrompt?: { repo: string; choice?: Delivery };
 	private policyVisible = false;
@@ -228,6 +244,19 @@ export class Dashboard implements Component, Focusable {
 	async handleInput(data: string) {
 		if (matchesKey(data, "ctrl+c")) return this.quit();
 		if (this.busy || this.app.view().stopping) return;
+		const help = matchesKey(data, "?") || matchesKey(data, "shift+/");
+		if (this.helpOffset !== undefined) {
+			if (help || matchesKey(data, "escape")) this.helpOffset = undefined;
+			else if (matchesKey(data, "j") || matchesKey(data, "down")) this.helpOffset++;
+			else if (matchesKey(data, "k") || matchesKey(data, "up")) this.helpOffset--;
+			this.tui.requestRender();
+			return;
+		}
+		if (help && !this.draft && !this.confirm && !this.policyPrompt) {
+			this.helpOffset = 0;
+			this.tui.requestRender();
+			return;
+		}
 		this.message = "";
 		this.busy = true;
 		try {
@@ -344,9 +373,38 @@ export class Dashboard implements Component, Focusable {
 		}
 	}
 
+	private renderHelp(width: number, height: number, offset: number) {
+		if (width < 12 || height < 3) return [truncateToWidth("? / Esc close", width)];
+		const tab = tabs[this.tab];
+		const target = tab === "Tasks" ? "Move selection" : "Scroll details";
+		const lines = [
+			...paneHelp[tab],
+			`Ctrl-U / Ctrl-D   ${target} half a page up / down`,
+			`Page Up / Page Down   ${target} a page up / down`,
+			accent("All panes"),
+			"Tab / Shift-Tab   Next / previous pane",
+			"j / Down   Next row",
+			"k / Up   Previous row",
+			"g / G   First / last row",
+			"P   Pause or resume all",
+			"d   Dismiss visible warning",
+			"q   Confirm quit",
+			"Ctrl-C   Quit immediately",
+			"?   Toggle help",
+		].flatMap(line => wrapTextWithAnsi(line, width));
+		const size = height - 2;
+		const max = Math.max(0, lines.length - size);
+		const from = this.helpOffset = Math.max(0, Math.min(offset, max));
+		const hints = width < 25 ? "?/Esc  j/k" : "?/Esc close   j/k scroll";
+		return [accent(`${tab} help`), ...lines.slice(from, from + size), muted(max ? hints : "?/Esc close")];
+	}
+
 	render(width: number): string[] {
-		this.policyVisible = false;
 		const view = this.app.view();
+		if (this.helpOffset !== undefined && !view.stopping) {
+			return this.renderHelp(width, this.tui.terminal.rows, this.helpOffset);
+		}
+		this.policyVisible = false;
 		const remaining = view.active.length + view.survivors.size;
 		const notice = warningBanner(view);
 		const notifications = notice && this.dismissedWarning !== notice.key
@@ -368,8 +426,9 @@ export class Dashboard implements Component, Focusable {
 			return i === this.tab ? accent(`[${label}]`) : requests && name === "Inbox" ? warning(label) : label;
 		});
 		const running = view.active.map(run => `#${run.id}`).join(" ");
-		const lines = [accent("Bakery") + "   " + nav.join("   ") + muted(running ? `   ▶ ${running}` : "   idle")];
 		const draft = this.draft;
+		const help = draft || this.confirm ? "" : muted("   ? help");
+		const lines = [accent("Bakery") + "   " + nav.join("   ") + help + muted(running ? `   ▶ ${running}` : "   idle")];
 		const message = view.stopping ? "Stopping…" : this.busy ? "Working…" : this.message || view.notice;
 		const footer = message ? [warning(plain(message))] : [];
 		if (tab === "Tasks" && !draft && !this.confirm && !view.stopping) {
