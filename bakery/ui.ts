@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
 	Editor, matchesKey, ProcessTerminal, TuiAltScreen, truncateToWidth, wrapTextWithAnsi,
 	type Component, type Focusable, type TUI,
@@ -281,12 +281,14 @@ export class Dashboard implements Component, Focusable {
 				if (tabs[this.tab] === "PRs" && matchesKey(data, "r")) return this.refresh();
 				if (!row) return;
 				if (tabs[this.tab] === "PRs" && matchesKey(data, "o")) {
-					execFile(process.platform === "darwin" ? "open" : "xdg-open", [row.key], error => {
-						if (error) {
-							this.message = error.message;
-							this.tui.requestRender();
-						}
-					});
+					const opener = spawn(process.platform === "darwin" ? "open" : "xdg-open", [row.key], { detached: true, stdio: "ignore" });
+					const report = (message: string) => {
+						this.message = message;
+						this.tui.requestRender();
+					};
+					opener.once("error", error => report(error.message));
+					opener.once("exit", code => { if (code !== 0) report(`Could not open ${row.key}`); });
+					opener.unref();
 					return;
 				}
 				const { id } = row;
