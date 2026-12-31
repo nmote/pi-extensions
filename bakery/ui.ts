@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import {
 	Editor, matchesKey, ProcessTerminal, TuiAltScreen, truncateToWidth, wrapTextWithAnsi,
 	type Component, type Focusable, type TUI,
@@ -8,9 +9,10 @@ import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
 import { type Activity, type App, assigned, isExecutionRoot, type Run, warningBanner } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
+import { age, type Entry, github, prRows, refreshPRs } from "./prs.ts";
 import { type Detail, failedRun, inbox, plain, type Row, taskDetailHeight, tasks, workers } from "./views.ts";
 
-const tabs = ["Tasks", "Inbox", "Workers"] as const;
+const tabs = ["Tasks", "Inbox", "Workers", "PRs"] as const;
 const accent = (s: string) => `\x1b[1;36m${s}\x1b[0m`;
 const warning = (s: string) => `\x1b[1;33m${s}\x1b[0m`;
 const muted = (s: string) => `\x1b[2m${s}\x1b[0m`;
@@ -90,7 +92,29 @@ export class Dashboard implements Component, Focusable {
 	private busy = false;
 	private message = "";
 
-	constructor(private app: App, private tui: TUI, private quit: () => void) {}
+	private prs: Entry[] = [];
+	private refreshed?: number;
+	private refreshing?: AbortController;
+
+	constructor(private app: App, private tui: TUI, private quit: () => void, private fetchPage = github) {}
+
+	tick() {
+		if (tabs[this.tab] === "PRs" || this.app.view().active.length) this.tui.requestRender();
+	}
+
+	stop() { this.refreshing?.abort(); }
+
+	private refresh() {
+		if (this.refreshing) return;
+		const { signal } = this.refreshing = new AbortController();
+		void refreshPRs(this.app.view(), this.prs, this.fetchPage, signal).then(entries => {
+			if (signal.aborted) return;
+			this.prs = entries;
+			if (!entries.length || entries.some(entry => !entry.error)) this.refreshed = Date.now();
+			this.refreshing = undefined;
+			this.tui.requestRender();
+		});
+	}
 
 	invalidate() { this.draft?.editor.invalidate(); }
 
@@ -246,6 +270,7 @@ export class Dashboard implements Component, Focusable {
 				this.tab = (this.tab + (matchesKey(data, "tab") ? 1 : tabs.length - 1)) % tabs.length;
 				this.rows = [];
 				this.offset = 0;
+				if (tabs[this.tab] === "PRs") this.refresh();
 			} else {
 				const index = this.index;
 				const row = this.rows[index];
@@ -253,7 +278,17 @@ export class Dashboard implements Component, Focusable {
 					this.workerAction(matchesKey(data, "x") ? "Interrupt" : "Retry", row);
 					return;
 				}
+				if (tabs[this.tab] === "PRs" && matchesKey(data, "r")) return this.refresh();
 				if (!row) return;
+				if (tabs[this.tab] === "PRs" && matchesKey(data, "o")) {
+					execFile(process.platform === "darwin" ? "open" : "xdg-open", [row.key], error => {
+						if (error) {
+							this.message = error.message;
+							this.tui.requestRender();
+						}
+					});
+					return;
+				}
 				const { id } = row;
 				if (matchesKey(data, "j") || matchesKey(data, "down")) this.selections[this.tab] = this.rows[index + 1]?.key ?? row.key;
 				else if (matchesKey(data, "k") || matchesKey(data, "up")) this.selections[this.tab] = this.rows[index - 1]?.key ?? row.key;
@@ -306,7 +341,7 @@ export class Dashboard implements Component, Focusable {
 		}
 		const requests = view.inbox.some(q => q.thread.kind === "guidance_change");
 		const nav = tabs.map((name, i) => {
-			const label = `${name} ${counts[name]}${name === "Inbox" && requests ? " ! GUIDANCE" : ""}`;
+			const label = name === "PRs" ? name : `${name} ${counts[name]}${name === "Inbox" && requests ? " ! GUIDANCE" : ""}`;
 			return i === this.tab ? accent(`[${label}]`) : requests && name === "Inbox" ? warning(label) : label;
 		});
 		const running = view.active.map(run => `#${run.id}`).join(" ");
@@ -341,13 +376,22 @@ export class Dashboard implements Component, Focusable {
 			footer.unshift(accent(draft.guidance ? `Guidance #${draft.id} + descendants · empty clears · no sandbox grants` : `Reply to #${draft.id}`),
 				...draft.editor.render(width));
 		} else {
-			this.rows = tab === "Tasks" ? tasks(view, this.expanded) : tab === "Inbox" ? inbox(view) : workers(view);
+			this.rows = tab === "Tasks" ? tasks(view, this.expanded) : tab === "Inbox" ? inbox(view) : tab === "PRs" ? prRows(view, this.prs) : workers(view);
 			const row = this.rows[this.index];
+			if (tab === "PRs" && this.selections[this.tab] !== row?.key) this.offset = 0;
 			this.selections[this.tab] = row?.key;
 			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
 			run = row?.run;
 			const pause = view.globalPaused ? "resume" : "pause";
-			if (tab === "Tasks") {
+			if (tab === "PRs") {
+				const failed = this.prs.filter(entry => entry.error).length;
+				const spinner = "◐◓◑◒"[Math.floor(Date.now() / 1000) % 4];
+				const progress = this.refreshing ? accent(`${spinner} Refreshing GitHub…`)
+					: muted(this.refreshed ? `GitHub snapshot ${age(this.refreshed)}` : "No GitHub snapshot");
+				lines.push(progress + (failed ? warning(` · ${failed} failed · stale or unknown`) : ""));
+				if (!row) detail = this.refreshing ? [] : ["No open pull requests."];
+				hints = "Tab views  j/k move  r reload  o open in browser  ^U/D details  q quit";
+			} else if (tab === "Tasks") {
 				const action = view.missingPolicies.size ? "p policy" : "r retry";
 				hints = `Tab views  j/k  ^U/D half  PgUp/Dn page  h/l fold  Space ${row?.explicitPause ? "resume" : "pause"}  ${action}  P ${pause} all  q quit`;
 			} else {
@@ -368,6 +412,7 @@ export class Dashboard implements Component, Focusable {
 		if (!draft) {
 			const available = height - lines.length - footer.length - 1; // Divider.
 			let size = Math.max(1, Math.floor(height / 3));
+			if (tab === "PRs") size = Math.min(size, Math.max(0, available - 1));
 			if (tab === "Tasks") {
 				const minimum = Math.max(1, Math.min(3, Math.floor(available / 2)));
 				size = this.page = Math.max(minimum, available - taskDetailHeight);
@@ -425,13 +470,14 @@ export async function runUI(app: App): Promise<void> {
 	tui.addChild(screen);
 	tui.setFocus(screen);
 	const unsubscribe = app.subscribe(() => app.view().stopping ? finish() : tui.requestRender());
-	const clock = setInterval(() => { if (app.view().active.length) tui.requestRender(); }, 1000);
+	const clock = setInterval(() => screen.tick(), 1000);
 	try {
 		tui.start();
 		if (!app.view().stopping) await done;
 		await app.quit();
 		await tui.terminal.drainInput(150);
 	} finally {
+		screen.stop();
 		clearInterval(clock);
 		unsubscribe();
 		tui.stop();

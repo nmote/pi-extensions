@@ -100,6 +100,68 @@ try {
 		get rows() { return height; }
 	}());
 	tui.requestRender = () => {};
+	{
+		const local = { ...view, snapshot: structuredClone(snapshot), missingPolicies: new Set<string>(), blockers: new Map<string, string>() };
+		const owner = local.snapshot.items.get(root.id)!.item;
+		const ref = (number: number, repository = "org/a") => ({ number, repository, url: `https://github.com/${repository}/pull/${number}` });
+		let calls = 0, round = 0;
+		let release!: () => void;
+		const gate = new Promise<void>(resolve => { release = resolve; });
+		const screen = new Dashboard({ ...app, view: () => local }, tui, () => {}, async ({ number, repository }, _, cursor) => {
+			calls++;
+			if (round === 1) await gate;
+			if (round === 2 || (round === 1 && number === 3)) throw new Error("offline");
+			const updatedAt = round && repository === "org/b" ? "2026-03-01T00:00:00Z" : number === 3 ? "2026-02-01T00:00:00Z" : "2026-01-01T00:00:00Z";
+			const pullRequest = {
+				state: number === 4 || round === 3 && number === 3 ? "CLOSED" : number === 5 ? "MERGED" : "OPEN",
+				title: `${repository} title ${number}`, updatedAt,
+				isDraft: number === 3, reviewDecision: "CHANGES_REQUESTED", mergeable: "CONFLICTING",
+				commits: { nodes: [{ commit: { statusCheckRollup: number === 3 ? { state: "SUCCESS" } : null } }] },
+				reviewThreads: { nodes: [{ isResolved: true }, { isResolved: false }], pageInfo: { hasNextPage: number === 3 && !cursor, endCursor: "next" } },
+			};
+			return JSON.stringify({ data: { repository: { pullRequest } } });
+		});
+		const render = () => stripTerminalSequences(screen.render(110).join("\n"));
+		const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+		render();
+		await screen.handleInput("\x1b[Z");
+		await settle();
+		assert.match(render(), /No open pull requests/);
+		owner.bakery = { pullRequests: [ref(1, "org/b"), ref(2), ref(1), ref(3), ref(4), ref(5)] };
+		local.snapshot.items.set("closed", { item: { ...owner, id: "closed", status: "done", bakery: { pullRequests: [ref(9)] } }, revision: "" });
+		await screen.handleInput("r");
+		await settle();
+		const initial = render();
+		assert.match(initial, /GitHub snapshot .*ago\n› #3 draft CI:success.*\n  #1 ready CI:unknown.*org\/a.*\n  #2 .*\n  #1 .*org\/b.*\n─/);
+		assert.match(initial, /Review: changes requested · Unresolved threads: 2\nMergeability: conflicting/);
+		assert.match(initial, /Worker: running/);
+		local.active = [];
+		screen.tick();
+		assert.match(render(), /#aaaaaa queued .*\n[\s\S]*Worker: queued/);
+		assert.equal(calls, 7);
+		round++;
+		await screen.handleInput("r");
+		assert.match(render(), /[◐◓◑◒] Refreshing GitHub…\n› #3 draft/);
+		await screen.handleInput("\t");
+		assert.match(render(), /\[Tasks/);
+		await screen.handleInput("\x1b[Z");
+		assert.match(render(), /Refreshing GitHub…/);
+		release();
+		await settle();
+		assert.equal(calls, 13);
+		assert.match(render(), /1 failed.*\n  #1 .*org\/b.*\n› STALE #3 draft[\s\S]*offline/);
+		round++;
+		owner.bakery.pullRequests!.push(ref(6));
+		await screen.handleInput("r");
+		await settle();
+		assert.match(render(), /7 failed[\s\S]*STALE #3 draft[\s\S]*FAILED #6 unknown CI:\? \? T:\?/);
+		round++;
+		await screen.handleInput("\t");
+		await screen.handleInput("\x1b[Z");
+		await settle();
+		assert.match(render(), /› #1 ready[\s\S]*https:\/\/github.com\/org\/b\/pull\/1/);
+		assert.doesNotMatch(render(), /STALE|FAILED|#3 draft/);
+	}
 	const screen = new Dashboard(app, tui, () => void app.quit());
 	const frame = (width = 90) => {
 		const lines = screen.render(width);
@@ -362,7 +424,7 @@ try {
 	assert.match(await press("n", "P", "q"), /interrupts wind-down/);
 	assert.match(await press("\x1b", "\t"), /Pausing · 1 worker remaining/);
 	assert.match(await press("\t"), /Pausing · 1 worker remaining/);
-	assert.doesNotMatch(await press("P", "\t"), /workers remaining/);
+	assert.doesNotMatch(await press("P", "\t", "\t"), /workers remaining/);
 	assert.deepEqual(actions, []);
 	assert.match(await press("r"), /Cannot retry #aaaaaa: no pending error/);
 	assert.match(await press("x", "r", "\t"), /Interrupt #aaaaaa\?  y yes · n\/Esc cancel/);
