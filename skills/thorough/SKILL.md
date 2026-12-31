@@ -9,9 +9,11 @@ Complexity alone is not consent. Before starting, require an explicit request fo
 
 Reuse conversational requirements and existing artifacts. Investigate feasibility and answer what the code can. Discuss consequential ambiguities with the user, giving context and a recommendation.
 
-Draft a Markdown file covering outcome, behavior, constraints, non-goals and observable acceptance criteria. For exploration, capture objectives, constraints, progress measures and initial direction. Have an independent Pi subagent review feasibility, gaps, scope and unintended consequences. Evaluate findings and revise.
+Draft `spec.md` in a temporary directory created with `mktemp -d "${TMPDIR:-/tmp}/thorough.XXXXXXXX"`. Use a permanent repository document only if the user requests one.
 
-Present the file for approval. State the agreed next step: by default approval dispatches to Bakery with `rigor: thorough`. Reread inline feedback and revise in place until agreed. Skip human review if directed. If asked for a plan before dispatch, follow the planning step below and present it as requested.
+Cover outcome, behavior, constraints, non-goals and observable acceptance criteria. For exploration, capture objectives, constraints, progress measures and initial direction. Have an independent Pi subagent review feasibility, gaps, scope and unintended consequences. Evaluate findings and revise.
+
+Share the file path with the user for approval. State the agreed next step: by default approval dispatches to Bakery with `rigor: thorough`. Reread inline feedback and revise in place until agreed. Skip human review if directed. If asked for a plan before dispatch, follow the planning step below and present it as requested.
 
 For Bakery dispatch, once approved or if approval was waived, add or update the backlog item with the agreed spec and decisions, not just a file path. Include any reviewed plan, verification strategy, review outcome and remaining design. Set `rigor: thorough` and `assignedTo: bakery`. Preserve existing context and use the current revision for body updates. Don't add a confirmation or plan gate. Report the item ID and any pickup blockers; assignment isn't execution.
 
