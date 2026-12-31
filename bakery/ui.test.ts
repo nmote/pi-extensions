@@ -203,6 +203,10 @@ try {
 	Object.assign(view, schedule(snapshot, errors));
 	assert.doesNotMatch(frame(), /Toast|Choose delivery policy/);
 	{
+		function checkFooter() {
+			for (const width of [120, 20]) assert.match(frame(width), /  \? help$/);
+		}
+		checkFooter();
 		const selected = await press("l", "j");
 		const tasksHelp = await press("?");
 		assert.match(tasksHelp, /Tasks help[\s\S]*e +Edit evaluator guidance[\s\S]*Shift-Tab/);
@@ -219,7 +223,9 @@ try {
 		assert.equal(await press("\t", "k", "q", "?"), selected);
 		await press("k", "h");
 		for (const pattern of [/Inbox help\na \/ Enter/, /Workers help\nx +Interrupt/, /PRs help\nr +Reload/]) {
-			assert.match(await press("\t", "?"), pattern);
+			await press("\t");
+			checkFooter();
+			assert.match(await press("?"), pattern);
 			await press("\x1b");
 		}
 		await press("\t", "?", "\x03", "\x1b");

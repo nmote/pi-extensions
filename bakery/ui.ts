@@ -484,7 +484,11 @@ export class Dashboard implements Component, Focusable {
 			const question = prompt.action === "Quit" ? "Quit and stop workers"
 				: "id" in prompt ? `${prompt.action} #${prompt.id}` : prompt.action;
 			footer.push(warning(`${plain(question)}?  y yes · n/Esc cancel`));
-		} else footer.push(muted(hints));
+		} else if (draft) footer.push(muted(hints));
+		else {
+			const suffix = "  ? help";
+			footer.push(truncateToWidth(muted(hints), width - suffix.length) + muted(suffix));
+		}
 		if (!draft) {
 			const available = height - lines.length - footer.length - 1; // Divider.
 			let size = Math.max(1, Math.floor(height / 3));
