@@ -83,8 +83,10 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 	const delivered = item.status === "in_review" && !!item.bakery?.deliveries?.length;
 	if (action === "deliver" && delivered) throw new Error("Already delivered; use checkpoint for follow-up or finish when complete");
 	if (!checkpoint) {
-		for (const child of children(item, snapshot)) {
+		const required = new Set(children(item, snapshot));
+		for (const child of required) {
 			assertAvailable(snapshot, child.id);
+			if (finish) for (const descendant of children(child, snapshot)) required.add(descendant);
 			if (child.status !== "done" && child.status !== "dropped" && (finish || child.status !== "in_review")) throw new Error(`Unfinished child ${child.id}`);
 		}
 		if (pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id)) throw new Error("Outstanding questions or message replies");

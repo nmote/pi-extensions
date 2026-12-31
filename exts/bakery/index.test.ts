@@ -288,6 +288,12 @@ try {
 	assert.equal(wakeReason(reopened, id), "handoff");
 	assert.match(takeUpdates(reopened, id).join(), /CI fixed/);
 	assert.match(takeUpdates(reopened, middle).join(), /CI fixed/, "rapid re-finish wakes the direct parent too");
+	await mutateTask(store, child, item => { item.status = "in_progress"; });
+	await mutateTask(store, middle, item => { item.status = "done"; });
+	await owner.call("message", { to: child, text: "Legacy follow-up" });
+	const legacy = await store.load();
+	assert.equal(legacy.items.get(child)!.item.status, "in_review");
+	assert.equal(legacy.items.get(middle)!.item.status, "in_review");
 	await writeFile(join(store.dir, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery: "local" } } }));
 	await store.commit(new Map([[child, formatItem(nested)]]), []);
 	await assert.rejects(owner.call("message", route), /active Bakery/);

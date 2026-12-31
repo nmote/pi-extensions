@@ -43,7 +43,7 @@ const bakerySchema = Type.Object({
 	reviewed: Type.Optional(text),
 	threads: Type.Optional(Type.Array(threadSchema)),
 	wait: Type.Optional(Type.Object({
-		reason: text, blocked: Type.Optional(Type.Boolean()), until: Type.Optional(legacyUntil), ready: Type.Optional(Type.Union([wakeKind, Type.Boolean()])),
+		reason: text, review: Type.Optional(Type.Boolean()), until: Type.Optional(legacyUntil), ready: Type.Optional(Type.Union([wakeKind, Type.Boolean()])),
 	}, strict)),
 	recovery: Type.Optional(Type.Object({ reason: text, seen: Type.Boolean() }, strict)),
 	seenQuestions: Type.Optional(Type.Array(Type.Object({ origin: text, thread: text, version: count, head: Type.Optional(text) }, strict))),
@@ -516,7 +516,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 	const seenChildren: BakeryData["seenChildren"] = [];
 	const seenCheckpoints = new Map(item.bakery?.seenCheckpoints?.map(({ id, count }) => [id, count]));
 	const outstanding = pending(snapshot).some(q => q.origin === item.id);
-	let unfinished = !!item.bakery?.pullRequests?.length;
+	let unfinished = false, review = !!item.bakery?.pullRequests?.length;
 	for (const thread of item.bakery?.threads ?? []) {
 		const seen = item.bakery?.seenAnswers?.find((entry) => entry.thread === thread.id)?.version ?? 0;
 		let version = seen, question = "";
@@ -553,7 +553,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 			unfinished = true;
 			continue;
 		}
-		if (status === "in_review") unfinished = true;
+		if (status === "in_review") review = true;
 		const deliveries = child.bakery?.deliveries?.length ?? 0;
 		const completions = child.bakery?.completions?.length;
 		const position = { id, status, deliveries, ...(completions && { completions }) } as const;
@@ -570,12 +570,8 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 				data.seenChildren = [...(data.seenChildren ?? []).filter(s => s.id !== id), position];
 			} });
 	}
-	const blocked = item.dependsOn?.some(key => {
-		const status = snapshot.items.get(key)?.item.status;
-		return status !== "done" && status !== "in_review";
-	});
 	const events = [...questions, ...answers, ...children, ...info];
-	return { events, blocked, incoming: questions.length + info.length, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
+	return { events, review, incoming: questions.length + info.length, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
 }
 
 export function suspend(snapshot: StoreSnapshot, id: string, reason: string): boolean {
@@ -583,11 +579,16 @@ export function suspend(snapshot: StoreSnapshot, id: string, reason: string): bo
 	const item = itemFor(snapshot, id);
 	const changes = observations(snapshot, item);
 	if (changes.events.length) return false;
-	if (!changes.outstanding && !changes.unfinished && !changes.blocked) throw new Error("no outstanding questions, unfinished children, owned PRs or prerequisites");
+	const blocked = item.dependsOn?.some(key => {
+		const status = snapshot.items.get(key)?.item.status;
+		return status !== "done" && status !== "in_review";
+	});
+	if (!changes.outstanding && !changes.unfinished && !changes.review && !blocked) throw new Error("no outstanding questions, unfinished children, owned PRs or prerequisites");
 	const data = item.bakery ??= {};
 	// A reopened child may complete again with the same terminal status.
 	data.seenChildren = changes.seenChildren;
-	data.wait = { reason, ...(changes.blocked && { blocked: true }) };
+	// Legacy waits could only rely on implementation, answers or prerequisites.
+	data.wait = { reason, ...(changes.review && !blocked && { review: true }) };
 	return true;
 }
 
@@ -598,7 +599,7 @@ function ready(wait: NonNullable<BakeryData["wait"]>, changes: ReturnType<typeof
 	if (wait.ready === true) return wait.until === "child_completed" ? "handoff" : "answer";
 	if (wait.ready) return wait.ready;
 	if (changes.answers.length) return "answer";
-	if ((wait.blocked && !changes.blocked) || (!changes.outstanding && !changes.unfinished)) return "exhausted";
+	if (!changes.outstanding && !changes.unfinished && !(wait.review && changes.review)) return "exhausted";
 }
 
 export function wakeReason(snapshot: StoreSnapshot, id: string): WakeKind | undefined {

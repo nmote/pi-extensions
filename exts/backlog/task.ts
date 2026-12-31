@@ -74,7 +74,7 @@ export function acknowledge(item: BacklogItem, snapshot: StoreSnapshot, receipt:
 	takeUpdates(snapshot, item.id);
 }
 
-/** Apply a single-item transition to the latest snapshot, never a caller's stale copy. */
+/** Apply a transition to the latest snapshot, never a caller's stale copy. */
 export async function mutateTask<T>(store: BacklogStore, target: string | ((snapshot: StoreSnapshot) => string), fn: (item: BacklogItem, snapshot: StoreSnapshot) => T | Promise<T>,
 	restoreAncestors?: (item: BacklogItem, now: string) => void): Promise<T> {
 	return store.withLock(async store => {
@@ -92,17 +92,23 @@ export async function mutateTask<T>(store: BacklogStore, target: string | ((snap
 			item.updated = now;
 			writes.set(id, formatItem(item));
 		}
-		// Legacy parents could finish while a descendant was still in review.
-		if (restoreAncestors && item.status === "in_review") {
-			for (let key = item.parent; key; ) {
+		// A legacy supervisor may resume before the review hidden below a done child.
+		if (restoreAncestors) for (const { item: review } of snapshot.items.values()) {
+			const routed = review.status === "in_progress" && review.bakery?.handoffTo;
+			if (review.status !== "in_review" && !routed) continue;
+			const path = [review];
+			for (let key = review.parent; key; ) {
 				const parent = snapshot.items.get(key)?.item;
 				if (!parent || parent.assignedTo !== "bakery" || parent.status === "dropped") break;
-				if (parent.status === "done") {
-					assertAvailable(snapshot, key);
-					restoreAncestors(parent, now);
-					writes.set(key, formatItem(parent));
-				}
+				path.push(parent);
 				key = parent.parent;
+			}
+			if (!path.includes(item)) continue;
+			for (const task of path) {
+				if (task.status !== "done" && !(task === review && routed)) continue;
+				assertAvailable(snapshot, task.id);
+				restoreAncestors(task, now);
+				writes.set(task.id, formatItem(task));
 			}
 		}
 		if (writes.size) await store.commit(writes, []);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { restoreResponsibility } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { sendMessage, suspend, takeUpdates } from "../exts/backlog/threads.ts";
@@ -74,5 +75,17 @@ try {
 	}
 	assert.deepEqual(await ready(), []);
 	assert.equal(checkout(local)("log", "-1", "--format=%s"), "unrelated");
+
+	// Legacy roots may resume before a PR hidden below a completed handoff.
+	await mutateTask(store, root, item => { item.status = "in_review"; });
+	await mutateTask(store, owner, item => {
+		item.status = "in_review";
+		item.bakery!.wait = { reason: "Prerequisite" };
+		item.bakery!.followUp = true;
+	});
+	assert.deepEqual(await ready(), [owner], "legacy prerequisite exhaustion survives PR ownership");
+	await assert.rejects(publish(root, "finish"), /Unfinished child cccccc/);
+	await mutateTask(store, root, item => { item.bakery!.followUp = true; }, restoreResponsibility);
+	assert.equal((await read(handoff)).status, "in_review");
 
 } finally { rmSync(home, { recursive: true, force: true }); }

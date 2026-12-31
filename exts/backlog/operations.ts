@@ -467,7 +467,7 @@ export function restoreResponsibility(item: BacklogItem, now: string) {
 	const data = item.bakery;
 	const delivery = data?.deliveries?.at(-1);
 	if (!data || !delivery) throw new Error(`Missing ancestor delivery for ${item.id}`);
-	clearReopenedGuidance(item, now);
+	if (item.status === "done") clearReopenedGuidance(item, now);
 	item.updated = now;
 	item.status = "in_review";
 	data.followUp = true;
