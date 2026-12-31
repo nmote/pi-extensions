@@ -88,4 +88,19 @@ try {
 	await mutateTask(store, root, item => { item.bakery!.followUp = true; }, restoreResponsibility);
 	assert.equal((await read(handoff)).status, "in_review");
 
+	// Descendant-first recovery must also wake a resting root that saw the first finish.
+	await mutateTask(store, root, item => { delete item.bakery!.followUp; });
+	await mutateTask(store, handoff, item => { item.status = "done"; });
+	await mutateTask(store, owner, item => { delete item.bakery!.wait; }, restoreResponsibility);
+	await publish(owner, "finish");
+	await resume(handoff);
+	await publish(handoff, "finish");
+	assert.deepEqual(await ready(), [root]);
+	assert.match(await resume(root), /Completion:/);
+	assert.deepEqual(await ready(), []);
+
+	await mutateTask(store, handoff, item => { delete item.bakery; });
+	await mutateTask(store, owner, item => { item.status = "in_review"; }, restoreResponsibility);
+	assert.equal((await read(handoff)).status, "in_review");
+	assert.equal((await read(handoff)).bakery?.deliveries, undefined);
 } finally { rmSync(home, { recursive: true, force: true }); }

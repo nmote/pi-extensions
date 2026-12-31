@@ -464,14 +464,13 @@ function inSubtree(snapshot: StoreSnapshot, id: string, root: string): boolean {
 }
 
 export function restoreResponsibility(item: BacklogItem, now: string) {
-	const data = item.bakery;
-	const delivery = data?.deliveries?.at(-1);
-	if (!data || !delivery) throw new Error(`Missing ancestor delivery for ${item.id}`);
+	const data = item.bakery ??= {};
+	const delivery = data.deliveries?.at(-1);
 	if (item.status === "done") clearReopenedGuidance(item, now);
 	item.updated = now;
 	item.status = "in_review";
 	data.followUp = true;
-	if (!data.branch && delivery.commit) data.start = delivery.commit;
+	if (!data.branch && delivery?.commit) data.start = delivery.commit;
 }
 
 function ownsPublication(item: BacklogItem) {

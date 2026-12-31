@@ -142,7 +142,9 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		// Legacy review workers rested without a wait after acknowledging child delivery.
 		const completion = item.status === "in_review" && item.bakery?.seenChildren?.some(seen => {
 			const child = snapshot.items.get(seen.id)?.item;
-			return seen.status === "in_review" && child?.parent === id && (child.status === "done" || child.status === "dropped");
+			return child?.parent === id && (child.status === "done" || child.status === "dropped") &&
+				(seen.status !== child.status || seen.deliveries !== (child.bakery?.deliveries?.length ?? 0) ||
+					seen.completions !== child.bakery?.completions?.length);
 		});
 		if (!assigned(item, fresh) && !(completion && item.assignedTo === "bakery")) {
 			if (owed.has(id)) blockers.set(id, `Cannot answer: ${item.status}`);

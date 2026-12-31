@@ -90,7 +90,9 @@ export function assignment(item: BacklogItem, snapshot: StoreSnapshot, update: R
 		blocker && dependencyWarning(blocker),
 		landing && `Recover the interrupted ${landing.checkpoint ? "checkpoint" : landing.deliver ? "deliver" : "finish"} of ${landing.commit} on ${landing.target} before continuing.`,
 		rebaseHandoffs && `Revalidate and confirm retained child IDs in integrated (empty array for none): ${rebaseHandoffs.join(" ")}.`,
-		item.status === "in_review" && "Implementation delivered. Checkpoint follow-up; verify remaining responsibilities before finish.",
+		item.status === "in_review" && (item.bakery?.deliveries?.length
+			? "Implementation delivered. Checkpoint follow-up; verify remaining responsibilities before finish."
+			: "Responsibility restored without delivery evidence. Reconcile prior work and verify before delivery."),
 		update.recovery,
 	];
 	if (resume) {
