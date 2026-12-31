@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readCosts } from "../exts/backlog/costs.ts";
 import type { SyncReport } from "../exts/backlog/history.ts";
-import { runBacklogOperations } from "../exts/backlog/operations.ts";
+import { restoreResponsibility, runBacklogOperations } from "../exts/backlog/operations.ts";
 import { assertAvailable, type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { supervisor } from "../exts/bakery/start.ts";
@@ -299,7 +299,7 @@ export class Bakery implements App {
 				const text = assignment(item, snapshot, updates, delivery, resume, wait);
 				return { parent: supervisor(snapshot, item)?.id, blocker: dependencyBlock(snapshot, item),
 					prompt: envelope(id, resume ? "resume" : "assignment", text, updates.receipt) };
-			});
+			}, restoreResponsibility);
 			if (!start || job.pausing) return;
 			signal.throwIfAborted();
 			await assertStoreAvailable(this.store, id, signal);
@@ -333,8 +333,8 @@ export class Bakery implements App {
 				assertAvailable(snapshot, id);
 				const current = snapshot.items.get(id);
 				if (!current || !assigned(current.item) || current.item.repos[0] !== stored.item.repos[0]) {
-					if ((current?.item.status === "done" || current?.item.status === "in_review") &&
-						current.item.bakery?.deliveries?.length !== stored.item.bakery?.deliveries?.length) return;
+					if (current?.item.status === "done" && (current.item.bakery?.deliveries?.length !== stored.item.bakery?.deliveries?.length ||
+						current.item.bakery?.completions?.length !== stored.item.bakery?.completions?.length)) return;
 					return this.interrupt(id);
 				}
 				if (deliveryMode(snapshot, current.item) !== delivery) throw new Error("Delivery authority changed; retry task");

@@ -181,7 +181,8 @@ try {
 	const reviewing = await reset({ ...task(root), dependsOn: [parent] }, review);
 	const ownerInReview = reviewing.items.get(parent)!.item;
 	assert.match(takeUpdates(reviewing, root).join(), /in_review:.*Summary: result/s);
-	assert.throws(() => suspend(reviewing, root, "Already published"), /no outstanding/);
+	assert(suspend(reviewing, root, "Await completion"));
+	assert.equal(wakeReason(reviewing, root), undefined);
 	const steer = sendMessage(reviewing, root, parent, "Fix CI", undefined, true);
 	assert.deepEqual(freshRecipients(reviewing), new Set([parent]));
 	const requestReceipt = briefing(ownerInReview, reviewing).receipt;

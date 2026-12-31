@@ -45,8 +45,8 @@ test("PR review, abandonment and acceptance retain cumulative ownership", async 
 	const first = recordPullRequests(owner, snapshot, [pr(1)]);
 	owner.bakery!.checkpoints = [{ ...record, recipient: "pr", pullRequests: first }];
 	await save();
-	await assert.rejects(run(complete), /from in_review/);
-	await assert.rejects(run({ ...complete, status: "in_review" }), /Only Bakery finish/);
+	await assert.rejects(run(complete), /Only Bakery finish/);
+	await assert.rejects(run({ ...complete, status: "in_review" }), /Only Bakery deliver/);
 	ask(owner, "Which target?", "question");
 	await save();
 	await assert.rejects(run(drop), /Outstanding questions/);
@@ -56,14 +56,14 @@ test("PR review, abandonment and acceptance retain cumulative ownership", async 
 	await assert.rejects(run(drop, { action: "add", title: "Child", parent: id }), /Unfinished descendant/);
 	await run(drop);
 	assert.equal((await store.load()).items.get(id)?.item.status, "dropped");
-	await assert.rejects(run(complete), /from in_review/);
+	await assert.rejects(run(complete), /Only Bakery finish/);
 	recordPullRequests(owner, snapshot, [pr(1), pr(2)]);
 	const last = recordPullRequests(owner, snapshot, [pr(2)]);
 	owner.bakery!.deliveries = [{ ...record, pullRequests: last }];
 	owner.status = "in_review";
 	owner.bakery!.followUp = true;
 	await save();
-	await assert.rejects(run(complete), /follow-up/);
+	await assert.rejects(run(complete), /Only Bakery finish/);
 	await assert.rejects(run(drop), /follow-up/);
 	delete owner.bakery!.followUp;
 	await save();
@@ -88,8 +88,10 @@ test("PR review, abandonment and acceptance retain cumulative ownership", async 
 	for (const update of [{ assignedTo: "" }, { title: "[non-code] Publish" }]) {
 		await assert.rejects(run({ action: "update", id, ...update }), /PR owner/);
 	}
-	await assert.rejects(run(complete, { action: "add", title: "Unfinished", parent: id }), /Unfinished descendant/);
-	const [, found] = await run(complete, { action: "list", pr: pr(2).url });
+	await assert.rejects(run(complete), /Only Bakery finish/);
+	owner.status = "done";
+	await save();
+	const [found] = await run({ action: "list", pr: pr(2).url });
 	assert(found.includes(`${id} [done`));
-	await assert.rejects(run({ ...complete, status: "open" }), /from in_review/);
+	await assert.rejects(run({ ...complete, status: "open" }), /Only Bakery finish/);
 });

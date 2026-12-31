@@ -134,16 +134,18 @@ async function fastForward(root: string, intent: NonNullable<Landing>) {
 
 export function landedCheckpoint(item: BacklogItem, target: string) {
 	const last = item.bakery?.checkpoints?.at(-1);
+	const delivery = item.bakery?.deliveries?.at(-1);
+	if (item.status === "in_review" && delivery?.branch === target && delivery.repo === item.repos[0] && (!last || delivery.at >= last.at)) return delivery.commit;
 	if (last?.recipient === "local" && last.repo === item.repos[0] && last.branch === target && last.accepted === last.commit) return last.commit;
 }
 
 /** Persist the exact candidate before touching the primary checkout. A retry may find it already landed. */
 export async function land(item: BacklogItem, root: string, cwd: string, target: string, commit: string,
-	intent: Pick<NonNullable<Landing>, "checkpoint" | "evidence">, prepared?: string) {
+	intent: Pick<NonNullable<Landing>, "checkpoint" | "deliver" | "evidence">, prepared?: string) {
 	const git = checkout(root);
 	const data = item.bakery!;
-	if (data.landing && (data.landing.target !== target || data.landing.commit !== commit || !!data.landing.checkpoint !== !!intent.checkpoint)) {
-		throw new Error(`Recover the interrupted ${data.landing.checkpoint ? "checkpoint" : "finish"} of ${data.landing.commit} on ${data.landing.target} first`);
+	if (data.landing && (data.landing.target !== target || data.landing.commit !== commit || !!data.landing.checkpoint !== !!intent.checkpoint || !!data.landing.deliver !== !!intent.deliver)) {
+		throw new Error(`Recover the interrupted ${data.landing.checkpoint ? "checkpoint" : data.landing.deliver ? "deliver" : "finish"} of ${data.landing.commit} on ${data.landing.target} first`);
 	}
 	const { tip } = cleanPrimary(root, target, commit, data.landing);
 	const ref = `refs/heads/${target}`;

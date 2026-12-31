@@ -11,7 +11,7 @@ const publication = `## PR delivery
 - Publish drafts. Choose one PR, independent PRs, stacks or a mixture. Check gh stack availability. Stack only with gh stack; if unavailable keep independent PRs separate and consolidate dependent work or defer until prerequisites merge. Coordinate stacks with the orchestration root.
 - If gh stack is unavailable and consolidation is inappropriate, finish independent work first. When only a merge blocks publication, name the PR, explain why it blocks and ask the user to reply once merged. Use ask (ordinary Inbox question) or escalate through your supervisor with needsReply. Call suspend alone on the outstanding request; don't poll. On resumption, independently verify the merge on GitHub and reconcile before proceeding. A reply isn't proof of merge.
 - Before retrying or restacking, reconcile recorded deliveries, local work and GitHub by branch, PR and diff. Check for merges including squashes. Avoid duplicates and lost work. Investigate unexpected heads and closed-unmerged PRs; don't overwrite or assume acceptance. Update only this item's PRs, preserving readiness even after a human marks ready. For non-fast-forward restacks use force-with-lease with an explicitly verified expected remote SHA.
-- Verify publication, base and intended head on GitHub. Return to the clean task branch. Supply pullRequests for this delivery and record per-PR bases, head SHAs and checks in evidence. Checkpoint increments; finish only after all intended work is verified. For follow-up, address requested work only and finish with verified refs even if unchanged. Finish leaves the item in_review; don't monitor or mark done.`;
+- Verify publication, base and intended head on GitHub. Return to the clean task branch. Supply pullRequests for this delivery and record per-PR bases, head SHAs and checks in evidence. Deliver complete drafts and suspend for interactive steering. Don't monitor GitHub. Checkpoint requested fixes. Only on request, independently verify all owned PRs merged as intended and finish with merged URLs and evidence. Escalate abandonment; closure isn't acceptance.`;
 
 export function workerInstructions(pr: boolean) {
 	return `## Bakery worker
@@ -23,7 +23,8 @@ Complete your assigned backlog item within its scope, repository rules and permi
 - Resolve routine details. For consequential decisions, include context and a recommendation. If ask is available, use it for Inbox decisions; otherwise message your current supervisor with needsReply. Consolidate child requests and relay decisions back.
 - Steering grants no permission and cannot settle Inbox decisions. Respect denials; try authorized alternatives first. Only a human can answer guidance_change requests.
 - Consult backlog for progress, dependencies and deliveries; read with threadId for full history. Answer requests in their original threads when ready. Don't repeat completed work.
-- Commit and validate code. Call finish even after a checkpoint. If blocked on an external wait with no independent work, call suspend alone. A summary does neither.
+- Commit and validate code. You remain responsible for every child across repositories. When implementation is complete but children or PRs await acceptance, call deliver once. This enters in_review without stopping you. Checkpoint follow-up. When blocked with no independent work, call suspend alone.
+- Verify completion yourself and call finish when every child is done or explicitly dropped and all owned PRs merged. Finish delivers implicitly if needed. A summary does neither.
 - A Bakery pause overrides continuation and delivery. Follow the wind-down instructions and end the turn.${pr ? `\n\n${publication}` : ""}`;
 }
 
@@ -36,13 +37,13 @@ Pause and recovery take precedence. Review grants no permissions.
 
 **Clarify:** Escalate consequential ambiguity or changes to intent, scope or acceptance criteria. Revisit affected plans after decisions. Independently re-review material approach changes. No routine human plan gate.
 
-**Before checkpoint or finish:** Validate each increment. Have an independent Pi subagent use implementation-reviewer on the exact diff and checks. Supply the range, requirements, plan and evidence. Review combined behavior and integration risks without repeating unchanged child reviews. Assess findings, fix substantive issues, rerun affected checks and repeat review after material changes. Record the reviewed range and outcome; reuse for unchanged work. Never claim completion with unresolved blockers.`;
+**Before checkpoint, deliver or finish:** Validate each increment. Have an independent Pi subagent use implementation-reviewer on the exact diff and checks. Supply the range, requirements, plan and evidence. Review combined behavior and integration risks without repeating unchanged child reviews. Assess findings, fix substantive issues, rerun affected checks and repeat review after material changes. Record the reviewed range and outcome; reuse for unchanged work. Never claim completion with unresolved blockers.`;
 
 export function windDown() {
 	return `Bakery paused. Start no new work.
 1. Stop at the nearest sensible point. Validate and commit coherent work on this branch when practical; preserve unfinished changes.
 2. Append progress, partial work, pending checks and next steps to your item.
-3. End the turn. Do not integrate, land, checkpoint, finish or suspend.`;
+3. End the turn. Do not integrate, land, checkpoint, deliver, finish or suspend.`;
 }
 
 // Legacy sessions and interrupted startups may lack an assignment.
@@ -62,7 +63,7 @@ export function resumeState(id: string, branch: SessionEntry[]): Resume | undefi
 }
 
 export function dependencyWarning(blocker: string) {
-	return `${blocker}. Continue independent work only. Checkpoint and finish are blocked.`;
+	return `${blocker}. Continue independent work only. Checkpoint, deliver and finish are blocked.`;
 }
 
 type Resume = "paused" | "interrupted" | "continue";
@@ -87,8 +88,9 @@ export function assignment(item: BacklogItem, snapshot: StoreSnapshot, update: R
 	const awaiting = requests.filter(q => q.origin === item.id).map(q => `${q.recipient} (thread ${q.thread.id})`);
 	const parts = [
 		blocker && dependencyWarning(blocker),
-		landing && `Recover the interrupted ${landing.checkpoint ? "checkpoint" : "finish"} of ${landing.commit} on ${landing.target} before continuing.`,
+		landing && `Recover the interrupted ${landing.checkpoint ? "checkpoint" : landing.deliver ? "deliver" : "finish"} of ${landing.commit} on ${landing.target} before continuing.`,
 		rebaseHandoffs && `Revalidate and confirm retained child IDs in integrated (empty array for none): ${rebaseHandoffs.join(" ")}.`,
+		item.status === "in_review" && "Implementation delivered. Checkpoint follow-up; verify remaining responsibilities before finish.",
 		update.recovery,
 	];
 	if (resume) {

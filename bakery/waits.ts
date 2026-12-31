@@ -15,11 +15,12 @@ export function stalled(snapshot: StoreSnapshot, requests: Pending[], idle: Map<
 			.map(id => ({ id, via: "requires" }));
 		const any: Edge[] = [];
 		if (waiting) {
+			if (item.bakery?.pullRequests?.length) any.push({ id: "human", via: "awaits PR steering from" });
 			for (const q of requests) if (q.origin === id) {
 				any.push({ id: q.recipient, via: `needs answer to ${q.thread.id} from`, message: q.recipient !== "human" });
 			}
 			for (const { item: child } of snapshot.items.values()) {
-				if (handoffParent(snapshot, child) === id && (child.status === "open" || child.status === "in_progress")) {
+				if ((child.parent === id || handoffParent(snapshot, child) === id) && child.status !== "done" && child.status !== "dropped") {
 					any.push({ id: child.id, via: "awaits child" });
 				}
 			}

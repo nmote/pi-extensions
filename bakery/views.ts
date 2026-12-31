@@ -92,13 +92,15 @@ function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], runn
 			const key = state(child);
 			counts.set(key, (counts.get(key) ?? 0) + 1);
 		}
-		const done = eligible.filter(child => child.status === "done" || child.status === "in_review").length;
+		const done = eligible.filter(child => child.status === "done").length;
 		const filled = Math.floor(10 * done / eligible.length);
 		field("Progress", `${"█".repeat(filled)}${"░".repeat(10 - filled)} ${done}/${eligible.length}`);
 		field("Children", [...counts.keys()].sort().map(name => `${counts.get(name)} ${name.toLowerCase()}`).join(" · "));
 	}
 	if (item.repos.length) field("Repo", item.repos.map(repo => basename(repo)).join(", "));
-	const delivery = item.status === "done" || item.status === "in_review" ? bakery?.deliveries?.at(-1) : undefined;
+	const published = item.status === "done" || item.status === "in_review" ? bakery?.deliveries?.at(-1) : undefined;
+	const point = bakery?.checkpoints?.at(-1);
+	const delivery = published && point && point.at > published.at ? point : published;
 	const branch = delivery?.branch ?? bakery?.branch;
 	if (branch) field("Branch", branch);
 	if (delivery?.commit) field("Commit", delivery.commit.slice(0, 8));

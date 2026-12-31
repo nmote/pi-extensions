@@ -33,7 +33,7 @@ const bakerySchema = Type.Object({
 	start: Type.Optional(Type.String({ pattern: "^(default|[a-f0-9]{40}|[a-f0-9]{64})$" })),
 	base: Type.Optional(ref), branch: Type.Optional(ref),
 	landing: Type.Optional(Type.Object({
-		target: ref, tip: ref, commit: ref, checkpoint: Type.Optional(Type.Boolean()),
+		target: ref, tip: ref, commit: ref, checkpoint: Type.Optional(Type.Boolean()), deliver: Type.Optional(Type.Boolean()),
 		evidence: Type.Optional(Type.Object({
 			summary: text, validation: text, integration: text, integrated: Type.Optional(Type.Array(ref)),
 		}, strict)),
@@ -43,13 +43,13 @@ const bakerySchema = Type.Object({
 	reviewed: Type.Optional(text),
 	threads: Type.Optional(Type.Array(threadSchema)),
 	wait: Type.Optional(Type.Object({
-		reason: text, until: Type.Optional(legacyUntil), ready: Type.Optional(Type.Union([wakeKind, Type.Boolean()])),
+		reason: text, blocked: Type.Optional(Type.Boolean()), until: Type.Optional(legacyUntil), ready: Type.Optional(Type.Union([wakeKind, Type.Boolean()])),
 	}, strict)),
 	recovery: Type.Optional(Type.Object({ reason: text, seen: Type.Boolean() }, strict)),
 	seenQuestions: Type.Optional(Type.Array(Type.Object({ origin: text, thread: text, version: count, head: Type.Optional(text) }, strict))),
 	seenAnswers: Type.Optional(Type.Array(Type.Object({ thread: text, version: count }, strict))),
 	seenChildren: Type.Optional(Type.Array(Type.Object({
-		id: text, status: Type.Enum(["in_review", "done", "dropped"]), deliveries: count,
+		id: text, status: Type.Enum(["in_review", "done", "dropped"]), deliveries: count, completions: Type.Optional(count),
 	}, strict))),
 	seenCheckpoints: Type.Optional(Type.Array(Type.Object({ id: text, count }, strict))),
 	checkpoints: Type.Optional(Type.Array(Type.Object({
@@ -57,6 +57,7 @@ const bakerySchema = Type.Object({
 		pullRequests: Type.Optional(Type.Array(pullRequestSchema)),
 		recipient: Type.String({ pattern: "^(local|pr|[0-9a-hjkmnp-tv-z]{6})$" }), accepted: Type.Optional(ref),
 	}, strict))),
+	completions: Type.Optional(Type.Array(Type.Object({ at: text, summary: text, validation: text, integration: text }, strict))),
 	deliveries: Type.Optional(Type.Array(Type.Object({
 		summary: text, validation: text, integration: Type.Optional(Type.String()), branch: Type.Optional(ref),
 		commit: Type.Optional(ref), repo: text, at: text, cleanup: Type.Optional(text),
@@ -177,7 +178,8 @@ export function reopenHandoff(snapshot: StoreSnapshot, root: string, child: Back
 		!result?.commit || result.repo !== child.repos[0] || result.branch !== `bakery-${child.id}` || result.pullRequests?.length) {
 		throw new Error("Expected a completed same-home Bakery handoff owned by this PR root");
 	}
-	child.status = "in_progress";
+	child.status = "in_review";
+	data.followUp = true;
 	data.handoffTo = root;
 }
 
@@ -418,7 +420,7 @@ function handoff(parent: BacklogItem, child: BacklogItem, result: Checkpoint | D
 	if ("cleanup" in result && result.cleanup) lines.push(`Cleanup: ${result.cleanup}`);
 	const prior = parent.bakery?.integrations?.filter(r => r.child === child.id) ?? [];
 	const accepted = ("recipient" in result && result.accepted) || prior.find(r => r.commit === commit)?.into;
-	const eligible = !nonCode(parent.title) && child.repos[0] === parent.repos[0] && repo === parent.repos[0] &&
+	const eligible = (!child.bakery?.handoffTo || child.bakery.handoffTo === parent.id) && !nonCode(parent.title) && child.repos[0] === parent.repos[0] && repo === parent.repos[0] &&
 		commit && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) && ("recipient" in result ? result.recipient === parent.id : branch === `bakery-${child.id}`);
 	if (accepted) lines.push(`Already integrated into ${accepted}. Verify; do not replay.`);
 	else if (!eligible) lines.push("Verify the outcome independently; do not integrate this handoff.");
@@ -514,7 +516,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 	const seenChildren: BakeryData["seenChildren"] = [];
 	const seenCheckpoints = new Map(item.bakery?.seenCheckpoints?.map(({ id, count }) => [id, count]));
 	const outstanding = pending(snapshot).some(q => q.origin === item.id);
-	let unfinished = false;
+	let unfinished = !!item.bakery?.pullRequests?.length;
 	for (const thread of item.bakery?.threads ?? []) {
 		const seen = item.bakery?.seenAnswers?.find((entry) => entry.thread === thread.id)?.version ?? 0;
 		let version = seen, question = "";
@@ -535,7 +537,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 		if (version) seenAnswers.push({ thread: thread.id, version });
 	}
 	for (const { item: child } of snapshot.items.values()) {
-		if (handoffParent(snapshot, child) !== item.id) continue;
+		if (child.parent !== item.id && handoffParent(snapshot, child) !== item.id) continue;
 		const { id, status } = child;
 		if (child.bakery?.checkpoints?.length) {
 			for (const [offset, { checkpoint, index }] of unseenCheckpoints(item, child).entries()) {
@@ -551,21 +553,29 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 			unfinished = true;
 			continue;
 		}
+		if (status === "in_review") unfinished = true;
 		const deliveries = child.bakery?.deliveries?.length ?? 0;
-		seenChildren.push({ id, status, deliveries });
+		const completions = child.bakery?.completions?.length;
+		const position = { id, status, deliveries, ...(completions && { completions }) } as const;
+		seenChildren.push(position);
 		const seen = item.bakery?.seenChildren?.find((entry) => entry.id === id);
-		if (seen?.status === status && seen.deliveries === deliveries) continue;
+		if (seen?.status === status && seen.deliveries === deliveries && seen.completions === completions) continue;
 		const result = status !== "dropped" ? child.bakery?.deliveries?.at(-1) : undefined;
 		const details = result ? handoff(item, child, result) : status === "dropped"
 			? "Reassess any work that depended on this child." : "No delivery recorded. Verify the outcome independently.";
-		children.push({ identity: ["child", id, status, deliveries, child.bakery?.deliveries?.at(-1)?.commit], latest: `child:${id}`,
-			text: `Child ${id} ${status}: ${child.title}\n${details}`,
+		const completion = status === "done" && child.bakery?.completions?.at(-1);
+		children.push({ identity: ["child", id, status, deliveries, completions, child.bakery?.deliveries?.at(-1)?.commit], latest: `child:${id}`,
+			text: `Child ${id} ${status}: ${child.title}\n${completion ? `Completion: ${completion.summary}\n` : ""}${details}`,
 			accept: data => {
-				data.seenChildren = [...(data.seenChildren ?? []).filter(s => s.id !== id), { id, status, deliveries }];
+				data.seenChildren = [...(data.seenChildren ?? []).filter(s => s.id !== id), position];
 			} });
 	}
+	const blocked = item.dependsOn?.some(key => {
+		const status = snapshot.items.get(key)?.item.status;
+		return status !== "done" && status !== "in_review";
+	});
 	const events = [...questions, ...answers, ...children, ...info];
-	return { events, incoming: questions.length + info.length, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
+	return { events, blocked, incoming: questions.length + info.length, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
 }
 
 export function suspend(snapshot: StoreSnapshot, id: string, reason: string): boolean {
@@ -573,15 +583,11 @@ export function suspend(snapshot: StoreSnapshot, id: string, reason: string): bo
 	const item = itemFor(snapshot, id);
 	const changes = observations(snapshot, item);
 	if (changes.events.length) return false;
-	const blocked = item.dependsOn?.some(key => {
-		const status = snapshot.items.get(key)?.item.status;
-		return status !== "done" && status !== "in_review";
-	});
-	if (!changes.outstanding && !changes.unfinished && !blocked) throw new Error("no outstanding questions, unfinished children or prerequisites");
+	if (!changes.outstanding && !changes.unfinished && !changes.blocked) throw new Error("no outstanding questions, unfinished children, owned PRs or prerequisites");
 	const data = item.bakery ??= {};
 	// A reopened child may complete again with the same terminal status.
 	data.seenChildren = changes.seenChildren;
-	data.wait = { reason };
+	data.wait = { reason, ...(changes.blocked && { blocked: true }) };
 	return true;
 }
 
@@ -592,7 +598,7 @@ function ready(wait: NonNullable<BakeryData["wait"]>, changes: ReturnType<typeof
 	if (wait.ready === true) return wait.until === "child_completed" ? "handoff" : "answer";
 	if (wait.ready) return wait.ready;
 	if (changes.answers.length) return "answer";
-	if (!changes.outstanding && !changes.unfinished) return "exhausted";
+	if ((wait.blocked && !changes.blocked) || (!changes.outstanding && !changes.unfinished)) return "exhausted";
 }
 
 export function wakeReason(snapshot: StoreSnapshot, id: string): WakeKind | undefined {

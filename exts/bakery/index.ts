@@ -9,7 +9,7 @@ import { assigned, deliveryMode, dependencyBlock, pausedBy, schedule } from "../
 import { assertWorkerPolicy, workerTools } from "../auto-approve/worker.ts";
 import type { CompactTask } from "../background-tasks/widget.ts";
 import { associatedItem, ASSOCIATION_ENTRY } from "../backlog/association.ts";
-import { clearReopenedGuidance } from "../backlog/operations.ts";
+import { clearReopenedGuidance, restoreResponsibility } from "../backlog/operations.ts";
 import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, backlogDir, BacklogStore, type StoreSnapshot, timestamp } from "../backlog/store.ts";
 import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
@@ -149,14 +149,14 @@ export default function bakery(pi: ExtensionAPI) {
 				clearReopenedGuidance(owner, timestamp(), sessionId);
 			}
 			return sendMessage(snapshot, id, to, text, thread, needsReply);
-		});
+		}, restoreResponsibility);
 		return `Message recorded in thread ${sent.id}. Continue independent work.`;
 	});
 
 	pi.on("message_end", async ({ message }) => {
 		if (stopped) return;
 		if (message.role === "toolResult") {
-			if (message.isError || !["checkpoint", "finish", "suspend"].includes(message.toolName)) return;
+			if (message.isError || !["checkpoint", "deliver", "finish", "suspend"].includes(message.toolName)) return;
 		} else if (!ready || message.role !== "user") return;
 		const header = message.role === "user" ? parseHeader(id, message.content) : undefined;
 		const receipt = message.role === "user" ? header?.receipt : (message.details as { receipt?: string } | undefined)?.receipt;
@@ -198,13 +198,13 @@ export default function bakery(pi: ExtensionAPI) {
 		if (outstanding?.() || ctx.hasPendingMessages()) throw new Error("Process queued messages first. If only background work remains, end the turn to await its result.");
 		const entry = ctx.sessionManager.getBranch().reverse().find(e => e.type === "message" && e.message.role === "assistant");
 		if (entry?.type === "message" && entry.message.role === "assistant" && entry.message.content.filter(c => c.type === "toolCall").length > 1) {
-			throw new Error("Call suspend, checkpoint or finish alone");
+			throw new Error("Call suspend, checkpoint, deliver or finish alone");
 		}
 	}
 
 	pi.registerTool({
 		...action, name: "suspend", label: "Suspend",
-		description: "Call alone when no independent authorized work remains. Give a reason. Requires an outstanding outbound needsReply, Inbox decision, unfinished child handoff or unmet prerequisite. Informational sends and replies you owe cannot wake you.",
+		description: "Call alone when no independent authorized work remains. Give a reason. Requires an outstanding outbound needsReply, Inbox decision, unfinished child (including review), owned PR or unmet prerequisite. Informational sends and replies you owe cannot wake you.",
 		parameters: Type.Object({ reason: nonblank }, { additionalProperties: false }),
 		async execute(_, { reason }, signal, _update, ctx) {
 			let reminder = "";
@@ -229,20 +229,21 @@ export default function bakery(pi: ExtensionAPI) {
 			return updates ? result(`Not suspended.${reminder}\nContinue with:\n${updates.text}`, false, updates.receipt) : complete(ctx, "suspended", reminder);
 		},
 	});
-	function deliveryInstructions(name: "checkpoint" | "finish") {
+	function deliveryInstructions(name: "checkpoint" | "deliver" | "finish") {
 		switch (process.env.BAKERY_DELIVERY) {
 			case "local": return " Bakery rebases and lands locally. Never edit the primary checkout. For an interrupted rebase inspect git status, resolve clear conflicts and continue here. Escalate unclear intent. Revalidate before retrying.";
 			case "branch": return " Deliver the committed branch to your same-home supervisor, not the default branch.";
-			case "pr": return " Supply pullRequests verified on GitHub (repository: owner/repo, number, url) and publication evidence. Finish returns the item to review.";
-			case "findings": return name === "finish" ? " For [non-code], supply findings and evidence instead of a commit. Omit integrated." : " Unavailable for [non-code] tasks.";
+			case "pr": return " Supply pullRequests for publication. For finish verify every owned PR merged on GitHub and provide merged URLs and evidence.";
+			case "findings": return name !== "checkpoint" ? " For [non-code], supply findings and evidence instead of a commit. Omit integrated." : " Unavailable for [non-code] tasks.";
 			default: return "";
 		}
 	}
 
-	for (const name of ["checkpoint", "finish"] as const) pi.registerTool({
-		...action, name, label: name === "finish" ? "Finish" : "Checkpoint",
+	for (const name of ["checkpoint", "deliver", "finish"] as const) pi.registerTool({
+		...action, name, label: name[0].toUpperCase() + name.slice(1),
 		description: (name === "finish"
-			? "Call alone for final delivery with evidence, even if HEAD was checkpointed. Requires satisfied dependencies, children done, dropped or in review and no pending replies in either direction."
+			? "Call alone when responsibility is complete. Implicitly delivers if needed. Requires children done or explicitly dropped, verified merges and no pending replies."
+			: name === "deliver" ? "Call alone to publish complete implementation and enter review. Requires children delivered, done or dropped and no pending replies. Continue, suspend or finish explicitly."
 			: "Call alone for a validated, independently useful commit. Continue on this branch. Coordinate with your parent before rebasing onto its work.") +
 			" Bakery includes the summary in automatic parent notifications; no separate message needed." + deliveryInstructions(name),
 		parameters: deliverySchema,
@@ -270,6 +271,7 @@ export default function bakery(pi: ExtensionAPI) {
 				return attempt(await defaultBranch(root, signal), first.prepare);
 			}, signal);
 			if (!next) return complete(ctx, "finished");
+			if ("delivered" in next) return result("Delivered in review. Continue independent work, suspend or finish.");
 			if ("checkpoint" in next) return result(`Checkpoint ${next.checkpoint} published. Continue working.`);
 			if ("updates" in next) return result(`Not delivered. Review:\n${next.updates.text}`, false, next.updates.receipt);
 			if (!next.rebase) throw new Error(`Target changed; retry ${name}`);

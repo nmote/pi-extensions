@@ -82,8 +82,13 @@ export function deliveryMode(snapshot: StoreSnapshot, item: BacklogItem) {
 	if (item.bakery?.handoffTo && (mode !== "pr" || parent?.id !== item.bakery.handoffTo || delivery !== "branch")) {
 		throw new Error(`PR handoff authority changed for ${item.id}`);
 	}
-	if (delivery !== "pr" && (item.status === "in_review" || item.bakery?.pullRequests?.length)) {
+	if (delivery !== "pr" && item.bakery?.pullRequests?.length) {
 		throw new Error(`PR delivery authority changed for ${item.id}`);
+	}
+	const published = item.bakery?.deliveries?.at(-1);
+	if (item.status === "in_review" && published && !item.bakery?.pullRequests?.length) {
+		const expected = !published.commit ? "findings" : published.branch === `bakery-${item.id}` ? "branch" : "local";
+		if (delivery !== expected) throw new Error(`Delivery authority changed for ${item.id}`);
 	}
 	return delivery;
 }
@@ -134,7 +139,12 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		const parentId = handoffParent(snapshot, item);
 		const parent = parentId && snapshot.items.get(parentId)?.item;
 		if (parent && unseenCheckpoints(parent, item).length) handoffs.add(parent.id);
-		if (!assigned(item, fresh)) {
+		// Legacy review workers rested without a wait after acknowledging child delivery.
+		const completion = item.status === "in_review" && item.bakery?.seenChildren?.some(seen => {
+			const child = snapshot.items.get(seen.id)?.item;
+			return seen.status === "in_review" && child?.parent === id && (child.status === "done" || child.status === "dropped");
+		});
+		if (!assigned(item, fresh) && !(completion && item.assignedTo === "bakery")) {
 			if (owed.has(id)) blockers.set(id, `Cannot answer: ${item.status}`);
 			continue;
 		}

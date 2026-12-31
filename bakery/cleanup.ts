@@ -47,8 +47,8 @@ function reason(error: unknown, cwd: string) {
 export async function cleanup(store: BacklogStore, original: BacklogItem, ws: Workspace, mode: ReturnType<typeof deliveryMode>) {
 	await withRepoLock(ws.repo, () => mutateTask(store, original.id, async (item, snapshot) => {
 		const data = item.bakery;
-		if ((item.status !== "done" && !(mode === "pr" && item.status === "in_review")) || data?.followUp ||
-			data?.deliveries?.length !== (original.bakery?.deliveries?.length ?? 0) + 1) return;
+		if (item.status !== "done" || data?.followUp || !data?.deliveries?.length ||
+			(data.deliveries.length === original.bakery?.deliveries?.length && data.completions?.length === original.bakery?.completions?.length)) return;
 		const delivery = data.deliveries.at(-1)!;
 		if (delivery.cleanup || data.pausedAt || data.wait || data.landing) return;
 		const pooled = ws.physical !== ws.cwd;

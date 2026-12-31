@@ -61,7 +61,7 @@ export function acknowledge(item: BacklogItem, snapshot: StoreSnapshot, receipt:
 		// A reopened child can reach the same terminal status again without a new delivery.
 		if (data.seenChildren) data.seenChildren = data.seenChildren.filter(({ id }) => {
 			const child = snapshot.items.get(id)?.item;
-			return child && handoffParent(snapshot, child) === item.id &&
+			return child && (child.parent === item.id || handoffParent(snapshot, child) === item.id) &&
 				(child.status === "done" || child.status === "dropped" || child.status === "in_review");
 		});
 		return;
@@ -75,7 +75,8 @@ export function acknowledge(item: BacklogItem, snapshot: StoreSnapshot, receipt:
 }
 
 /** Apply a single-item transition to the latest snapshot, never a caller's stale copy. */
-export async function mutateTask<T>(store: BacklogStore, target: string | ((snapshot: StoreSnapshot) => string), fn: (item: BacklogItem, snapshot: StoreSnapshot) => T | Promise<T>): Promise<T> {
+export async function mutateTask<T>(store: BacklogStore, target: string | ((snapshot: StoreSnapshot) => string), fn: (item: BacklogItem, snapshot: StoreSnapshot) => T | Promise<T>,
+	restoreAncestors?: (item: BacklogItem, now: string) => void): Promise<T> {
 	return store.withLock(async store => {
 		const snapshot = await store.load();
 		const id = typeof target === "string" ? target : target(snapshot);
@@ -85,10 +86,26 @@ export async function mutateTask<T>(store: BacklogStore, target: string | ((snap
 		const { item } = stored;
 		const before = formatItem(item);
 		const result = await fn(item, snapshot);
+		const writes = new Map<string, string>();
+		const now = timestamp();
 		if (formatItem(item) !== before) {
-			item.updated = timestamp();
-			await store.commit(new Map([[id, formatItem(item)]]), []);
+			item.updated = now;
+			writes.set(id, formatItem(item));
 		}
+		// Legacy parents could finish while a descendant was still in review.
+		if (restoreAncestors && item.status === "in_review") {
+			for (let key = item.parent; key; ) {
+				const parent = snapshot.items.get(key)?.item;
+				if (!parent || parent.assignedTo !== "bakery" || parent.status === "dropped") break;
+				if (parent.status === "done") {
+					assertAvailable(snapshot, key);
+					restoreAncestors(parent, now);
+					writes.set(key, formatItem(parent));
+				}
+				key = parent.parent;
+			}
+		}
+		if (writes.size) await store.commit(writes, []);
 		return result;
 	});
 }

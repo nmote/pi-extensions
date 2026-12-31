@@ -79,6 +79,8 @@ function nextCall({ messages }: TranscriptContext): ToolCall | string {
 			return call("finish", evidence);
 		}
 		if (prompt.includes("FIXTURE_PR_ROOT")) {
+			if (prompt.includes("Verify merge")) return call("finish", { ...evidence,
+				merged: ["https://github.com/owner/repo/pull/1"] });
 			if (prompt.includes("Request revision")) {
 				if (!step) return call("message", { to: "222222", text: "Restore blue" });
 				return call("suspend", { reason: "Await revision" });
@@ -87,7 +89,8 @@ function nextCall({ messages }: TranscriptContext): ToolCall | string {
 			if (!child) throw new Error("Missing PR handoff");
 			if (!step) return call("bash", { command: `git merge --ff-only ${child}` });
 			if (step === 1) return call("bash", { command: validation });
-			return call(step === 2 ? "checkpoint" : "finish", { ...evidence, integration: `Verified draft #1 against main at ${child}`,
+			if (step > 2) return call("suspend", { reason: "Await merge" });
+			return call(prompt.includes("Implementation delivered") ? "checkpoint" : "deliver", { ...evidence, integration: `Verified draft #1 against main at ${child}`,
 				pullRequests: [{ repository: "owner/repo", number: 1, url: "https://github.com/owner/repo/pull/1" }] });
 		}
 		if (prompt.includes("FIXTURE_DEPENDENT")) return call("finish", evidence);

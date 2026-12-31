@@ -66,10 +66,14 @@ try {
 	const review = await store.load();
 	const owner = review.items.get(id)!.item;
 	owner.status = "in_review";
+	owner.bakery!.pullRequests = [{ repository: "org/repo", number: 1, url: "https://github.com/org/repo/pull/1" }];
 	review.items.get(other)!.item.dependsOn = [id];
 	review.items.get(child)!.item.status = "done";
 	const readyForReview = () => schedule(review, held).candidates.map(candidate => candidate.id);
 	assert.deepEqual(readyForReview(), [other], "child delivery does not wake a resting owner");
+	owner.bakery!.seenChildren = [{ id: child, status: "in_review", deliveries: 1 }];
+	assert(readyForReview().includes(id), "completion wakes a legacy review parent without a wait");
+	delete owner.bakery!.seenChildren;
 	sendMessage(review, "session:interactive", id, "Fix CI");
 	assert.deepEqual(readyForReview(), [id, other]);
 	owner.bakery!.followUp = true;

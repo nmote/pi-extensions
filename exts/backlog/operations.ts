@@ -126,7 +126,7 @@ function validateOperation(operation: BacklogOperation): void {
 	if (operation.title !== undefined || action === "add") validateTitle(operation.title);
 	if (operation.body !== undefined) validateBody(operation.body, "body");
 	if (operation.status !== undefined) validateStatus(operation.status);
-	assert(operation.status !== "in_review", "Only Bakery finish can set in_review");
+	assert(operation.status !== "in_review", "Only Bakery deliver can set in_review");
 	if (operation.rigor !== undefined) {
 		assert(operation.rigor === "standard" || operation.rigor === "thorough", "rigor must be standard or thorough");
 	}
@@ -350,6 +350,9 @@ function readItem(snapshot: StoreSnapshot, stored: StoredItem, operation: Backlo
 					...point.pullRequests?.map(ref => ref.url) ?? [], point.summary, `validation: ${point.validation}`, `integration: ${point.integration}`);
 			}
 		} else {
+			for (const result of item.bakery?.completions?.slice().reverse() ?? []) {
+				lines.push(`completion ${result.at}`, result.summary, `validation: ${result.validation}`, `integration: ${result.integration}`);
+			}
 			for (const delivery of item.bakery?.deliveries?.slice().reverse() ?? []) {
 				lines.push(`delivery ${delivery.at} · ${[delivery.repo, delivery.branch, delivery.commit].filter(Boolean).join(" ")}`,
 					...delivery.pullRequests?.map(ref => ref.url) ?? [], delivery.summary, `validation: ${delivery.validation}`);
@@ -416,7 +419,7 @@ function readCurrent(snapshot: StoreSnapshot, { item, revision }: StoredItem, me
 	const wait = item.bakery?.wait;
 	if (wait) lines.push(`suspended: ${wait.reason}`);
 	const landing = item.bakery?.landing;
-	if (landing) lines.push(`pending ${landing.checkpoint ? "checkpoint" : "finish"}: ${landing.commit} → ${landing.target}`);
+	if (landing) lines.push(`pending ${landing.checkpoint ? "checkpoint" : landing.deliver ? "deliver" : "finish"}: ${landing.commit} → ${landing.target}`);
 	if (item.bakery?.pausedAt) lines.push(`paused: ${item.bakery.pausedAt}`);
 	lines.push(...messages);
 	return item.body ? `${lines.join("\n")}\n\n${item.body}` : lines.join("\n");
@@ -460,8 +463,19 @@ function inSubtree(snapshot: StoreSnapshot, id: string, root: string): boolean {
 	});
 }
 
+export function restoreResponsibility(item: BacklogItem, now: string) {
+	const data = item.bakery;
+	const delivery = data?.deliveries?.at(-1);
+	if (!data || !delivery) throw new Error(`Missing ancestor delivery for ${item.id}`);
+	clearReopenedGuidance(item, now);
+	item.updated = now;
+	item.status = "in_review";
+	data.followUp = true;
+	if (!data.branch && delivery.commit) data.start = delivery.commit;
+}
+
 function ownsPublication(item: BacklogItem) {
-	return item.status === "in_review" || !!item.bakery?.pullRequests?.length;
+	return !!item.bakery?.pullRequests?.length;
 }
 
 function provisionedPrRoot(snapshot: StoreSnapshot, item: BacklogItem) {
@@ -472,6 +486,7 @@ function protectDelivery(snapshot: StoreSnapshot, previous: BacklogItem, item: B
 	const changedRole = previous.parent !== item.parent || previous.repos[0] !== item.repos[0] ||
 		(previous.assignedTo === "bakery") !== (item.assignedTo === "bakery") || nonCode(previous.title) !== nonCode(item.title);
 	if (!changedRole) return;
+	assert(previous.status !== "in_review" || ownsPublication(previous), "Cannot change the delivery role of an item in review");
 	assert(!ownsPublication(previous), "Cannot change the delivery role of a PR owner");
 	if (nonCode(previous.title) !== nonCode(item.title)) {
 		assert(!provisionedPrRoot(snapshot, previous), "Cannot change the delivery role of a provisioned PR branch");
@@ -748,13 +763,16 @@ export async function runBacklogOperations(
 					const prior = stored.item;
 					const finishing = !isTerminal(prior) && isTerminal(item);
 					const prOwner = ownsPublication(prior);
-					if (prOwner && item.status !== prior.status) {
+					if ((prOwner || prior.status === "in_review") && item.status !== prior.status) {
 						assert(context.interactive && context.sessionId && !worker && !process.env[SUBAGENT_TOKEN_ENV],
 							"PR owner status changes require an interactive session");
-						assert(finishing && (item.status === "dropped" || prior.status === "in_review"),
-							"Only drop unfinished PR owners or mark them done from in_review after merge verification");
-						assert(!item.bakery?.followUp && !item.bakery?.wait && !item.bakery?.pausedAt && !freshRecipients(snapshot).has(item.id),
+						assert(finishing && item.status === "dropped", "Only Bakery finish can complete delivered work");
+						assert((!item.bakery?.followUp || item.bakery.wait) && !item.bakery?.pausedAt && !freshRecipients(snapshot).has(item.id),
 							"Outstanding PR follow-up");
+						if (item.bakery) {
+							delete item.bakery.wait;
+							delete item.bakery.followUp;
+						}
 					}
 					const assigned = item.assignedTo === "bakery";
 					const wasAssigned = prior.assignedTo === "bakery";
@@ -762,7 +780,7 @@ export async function runBacklogOperations(
 						(assigned || wasAssigned) && !prOwner && !nonCode(prior.title)) {
 						assert(!provisionedPrRoot(snapshot, prior), "PR delivery requires Bakery finish before interactive completion");
 					}
-					if (finishing && (item.status === "done" || prOwner)) {
+					if (finishing && (item.status === "done" || prOwner || prior.status === "in_review")) {
 						assert(!pending(snapshot).some(q => q.origin === item.id || q.recipient === item.id), "Outstanding questions or message replies");
 					}
 					if (stored.item.parent !== item.parent || (stored.item.assignedTo === "bakery") !== (item.assignedTo === "bakery")) {
@@ -795,7 +813,7 @@ export async function runBacklogOperations(
 					const id = operation.id as string;
 					const { item } = existing(id);
 					guard?.(item);
-					assert(!ownsPublication(item), "Cannot delete a PR owner");
+					assert(!ownsPublication(item) && item.status !== "in_review", "Cannot delete a PR owner or item in review");
 					const children = childrenOf(snapshot, id).map((child) => child.id);
 					assert(!children.length, `backlog item ${id} has children (${children.join(", ")}); delete them or clear their parent first`);
 					const dependents = dependentsOf(snapshot, id).map((dependent) => dependent.id);
@@ -842,12 +860,12 @@ export async function runBacklogOperations(
 		}
 		for (const id of terminalTransitions) {
 			const owner = snapshot.items.get(id)?.item;
-			if (!owner || !ownsPublication(owner)) continue;
+			if (!owner || !isTerminal(owner) || (!ownsPublication(owner) && owner.assignedTo !== "bakery")) continue;
 			if (owner.status === "dropped") {
 				assert(dependentsOf(snapshot, id).every(isTerminal), "Cannot drop an active prerequisite");
 			}
 			for (const { item } of snapshot.items.values()) {
-				if (isTerminal(item) || (owner.status === "done" && item.status === "in_review")) continue;
+				if (isTerminal(item)) continue;
 				assert(!inSubtree(snapshot, item.id, id), `Unfinished descendant ${item.id}`);
 			}
 		}

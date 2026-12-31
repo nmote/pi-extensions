@@ -40,7 +40,7 @@ async function task(id: string, findings = false, parent?: string) {
 		const commit = git("rev-parse", "HEAD");
 		if (mode === "local") root("merge", "--ff-only", ws.branch);
 		await mutateTask(store, id, current => {
-			current.status = mode === "pr" ? "in_review" : "done";
+			current.status = "done";
 			current.bakery!.sessions = [ws.session];
 			const code = mode === "findings" ? {} : { commit, branch: mode === "local" ? "main" : ws.branch };
 			current.bakery!.deliveries = [{ ...code, repo, summary: id, validation: id, at: "1" }];
@@ -49,7 +49,7 @@ async function task(id: string, findings = false, parent?: string) {
 		return async () => {
 			await cleanup(store, item, ws, mode);
 			const latest = (await store.load()).items.get(id)!.item;
-			assert.equal(latest.status, mode === "pr" ? "in_review" : "done");
+			assert.equal(latest.status, "done");
 			return latest.bakery!.deliveries![0].cleanup!;
 		};
 	}
@@ -177,6 +177,7 @@ try {
 	assert.equal(root("rev-parse", pr.ws.branch), restacked);
 	root("branch", "-D", pr.ws.branch);
 	const review = (await store.load()).items.get("dddddd")!.item;
+	review.status = "in_review"; // Legacy review with a released workspace.
 	const followUp = await workspace(store, review, new AbortController().signal, "pr");
 	assert.equal(checkout(followUp.cwd)("rev-parse", "HEAD"), restacked);
 	assert.notEqual(followUp.session, pr.ws.session, "missing transcript starts a fresh session");

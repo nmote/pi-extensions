@@ -192,12 +192,20 @@ try {
 	});
 	assert.match((await publisher.call("finish", verified(3))).content[0].text, /Not delivered.*Check squash/s);
 	assert.equal((await read()).bakery?.followUp, true);
-	assert.equal((await publisher.call("finish", verified(3))).terminate, true);
+	await assert.rejects(publisher.call("finish", verified(3)), /Unfinished child/);
+	assert.equal((await publisher.call("deliver", verified(3))).terminate, false);
 	const review = await read();
 	assert.equal(review.status, "in_review");
-	assert.equal(review.bakery?.followUp, undefined);
+	assert.equal(review.bakery?.followUp, true);
 	assert.deepEqual(review.bakery?.pullRequests, verified(1, 2, 3).pullRequests);
 	assert.deepEqual(review.bakery?.deliveries?.at(-1)?.pullRequests, verified(3).pullRequests);
+	await mutateTask(store, child, item => { item.status = "done"; });
+	assert.match((await publisher.call("finish", input)).content[0].text, /Child .* done/);
+	const merged = verified(1, 2, 3).pullRequests.map(p => p.url);
+	await assert.rejects(publisher.call("finish", { ...input, merged: merged.slice(1) }), /every owned PR/);
+	assert.equal((await publisher.call("finish", { ...input, merged })).terminate, true);
+	assert.equal((await read()).status, "done");
+	assert.equal((await read()).bakery?.deliveries?.length, 1);
 
 	await store.commit(new Map([[id, formatItem(item)]]), [child]);
 	process.env.BAKERY_DELIVERY = "branch";
@@ -225,7 +233,7 @@ try {
 	await mutateTask(store, id, item => { delete item.bakery!.wait; item.dependsOn = [child]; });
 	const supervisor = worker();
 	supervisor.setQueued(true);
-	for (const name of ["checkpoint", "finish", "suspend"]) {
+	for (const name of ["checkpoint", "deliver", "finish", "suspend"]) {
 		await assert.rejects(supervisor.call(name, name === "suspend" ? { reason: "Decision" } : input), /queued messages/);
 	}
 	supervisor.setQueued(false);
@@ -255,7 +263,11 @@ try {
 	const owner = worker();
 	process.env.BAKERY_DELIVERY = "pr";
 	await assert.rejects(owner.call("message", route), /same-home/);
-	await mutateTask(store, middle, item => { item.repos = [cwd]; });
+	await mutateTask(store, middle, item => {
+		item.repos = [cwd];
+		item.bakery = { deliveries: [{ ...input, commit: final, repo: cwd, branch: `bakery-${middle}`, at: "1" }],
+			seenChildren: [{ id: child, status: "done", deliveries: 1 }] };
+	});
 	await assert.rejects(owner.call("message", { ...route, thread: "missing" }), /matching open/);
 	const current = await store.load();
 	assert.equal(current.items.get(child)!.item.status, "done");
@@ -263,7 +275,8 @@ try {
 	await owner.call("message", route);
 	const reopened = await store.load();
 	const implementer = reopened.items.get(child)!.item;
-	assert.equal(implementer.status, "in_progress");
+	assert.equal(implementer.status, "in_review");
+	assert.equal(reopened.items.get(middle)!.item.status, "in_review");
 	assert.equal(implementer.guidance, undefined);
 	assert.match(implementer.body, /Local decision/);
 	assert.match(takeUpdates(reopened, child).join(), /Fix CI/);
@@ -271,10 +284,10 @@ try {
 	assert.match(takeUpdates(reopened, id).join(), /Working/);
 	assert(suspend(reopened, id, "Await nested follow-up"));
 	implementer.status = "done";
-	implementer.bakery!.deliveries!.push({ ...nested.bakery!.deliveries![0], summary: "CI fixed" });
+	implementer.bakery!.completions = [{ ...input, at: "2", summary: "CI fixed" }];
 	assert.equal(wakeReason(reopened, id), "handoff");
 	assert.match(takeUpdates(reopened, id).join(), /CI fixed/);
-	assert.deepEqual(takeUpdates(reopened, middle), []);
+	assert.match(takeUpdates(reopened, middle).join(), /CI fixed/, "rapid re-finish wakes the direct parent too");
 	await writeFile(join(store.dir, "bakery.json"), JSON.stringify({ repositories: { [cwd]: { delivery: "local" } } }));
 	await store.commit(new Map([[child, formatItem(nested)]]), []);
 	await assert.rejects(owner.call("message", route), /active Bakery/);
