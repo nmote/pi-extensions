@@ -99,7 +99,7 @@ function agentDetails(run: SubagentSnapshot, width: number, theme: Theme): strin
 function jobTiming(job: CompactJob, now: number): string {
 	const elapsed = formatDuration((job.endedAt ?? now) - job.startedAt);
 	if (job.status !== "running") return `pending delivery · ${elapsed}`;
-	return job.timeout ? `${elapsed} / ${formatDuration(job.timeout * 1_000)} timeout` : elapsed;
+	return job.timeout ? `${elapsed} / ${formatDuration(job.timeout * 1_000)} timeout` : `${elapsed} / no timeout`;
 }
 
 function compactJob(job: CompactJob, recent: string | undefined, width: number, theme: CompactTheme, now: number, summary: boolean): string[] {

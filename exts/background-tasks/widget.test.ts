@@ -137,7 +137,7 @@ await test("worker snapshots sample live activity without sending transcripts or
 	t.mock.timers.tick(1000);
 	await Promise.resolve();
 	const lines = renderWidget(updates[1], 100, 24, { fg: (_, text) => text });
-	assert.match(lines.join("\n"), /Review tests\n  1s .*checking\n◐ bash b1 — build\n  1s · progress/);
+	assert.match(lines.join("\n"), /Review tests\n  1s .*checking\n◐ bash b1 — build\n  1s \/ no timeout · progress/);
 	h.setRuns();
 	h.setJobs();
 	h.widget.update();
