@@ -129,11 +129,9 @@ export class Dashboard implements Component, Focusable {
 
 	private async edit(row: Row, guidance: boolean) {
 		const { id, question } = row;
-		if (!question) return;
 		const editor = new Editor(this.tui, editorTheme);
 		editor.disableSubmit = true;
 		const context = row.detail();
-		const version = question.thread.messages.length;
 		const store = this.app.store;
 		if (guidance) {
 			const sources = await loadGuidance(store, id);
@@ -146,6 +144,8 @@ export class Dashboard implements Component, Focusable {
 			this.draft = { editor, initial: editor.getExpandedText(), id, context, guidance: true,
 				save: value => saveGuidance(store, sources, value.trim() ? value : "", new AbortController().signal) };
 		} else {
+			if (!question) return;
+			const version = question.thread.messages.length;
 			this.draft = { editor, initial: "", id, context, save: text => mutateTask(store, id, (_, snapshot) => {
 				respond(snapshot, id, question.thread.id, version, "human", "answer", text);
 			}) };
@@ -163,7 +163,7 @@ export class Dashboard implements Component, Focusable {
 			const text = editor.getExpandedText();
 			if (!guidance && !text.trim()) throw new Error("Enter a reply first");
 			return save(text).then(() => {
-				this.message = guidance ? "Guidance saved. Reply separately." : "Reply sent.";
+				this.message = !guidance ? "Reply sent." : tabs[this.tab] === "Inbox" ? "Guidance saved. Reply separately." : "Guidance saved.";
 				this.closeDraft();
 			});
 		} else if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
@@ -179,7 +179,7 @@ export class Dashboard implements Component, Focusable {
 	}
 
 	private scroll(lines: number) {
-		if (tabs[this.tab] === "Tasks") {
+		if (!this.draft && tabs[this.tab] === "Tasks") {
 			const index = Math.max(0, Math.min(this.rows.length - 1, this.index + lines));
 			this.selections[this.tab] = this.rows[index]?.key;
 			return;
@@ -313,8 +313,11 @@ export class Dashboard implements Component, Focusable {
 				else if (matchesKey(data, "k") || matchesKey(data, "up")) this.selections[this.tab] = this.rows[index - 1]?.key ?? row.key;
 				else if (matchesKey(data, "g")) this.selections[this.tab] = undefined;
 				else if (matchesKey(data, "shift+g")) this.selections[this.tab] = this.rows.at(-1)?.key;
-				else if (row.question && (matchesKey(data, "a") || matchesKey(data, "enter") || matchesKey(data, "e"))) {
-					await this.edit(row, matchesKey(data, "e"));
+				else if ((row.question || tabs[this.tab] === "Tasks") && matchesKey(data, "e")) {
+					await this.edit(row, true);
+					return;
+				} else if (row.question && (matchesKey(data, "a") || matchesKey(data, "enter"))) {
+					await this.edit(row, false);
 					return;
 				} else if (tabs[this.tab] === "Tasks") {
 					if (matchesKey(data, "space") && row.taskStatus) this.confirm = { action: row.explicitPause ? "Resume" : "Pause", id };
@@ -369,7 +372,7 @@ export class Dashboard implements Component, Focusable {
 		const draft = this.draft;
 		const message = view.stopping ? "Stopping…" : this.busy ? "Working…" : this.message || view.notice;
 		const footer = message ? [warning(plain(message))] : [];
-		if (tab === "Tasks" && !this.confirm && !view.stopping) {
+		if (tab === "Tasks" && !draft && !this.confirm && !view.stopping) {
 			if (this.policyPrompt && !view.missingPolicies.has(this.policyPrompt.repo)) this.policyPrompt = undefined;
 			for (const repo of view.missingPolicies) {
 				if (!this.deferred.has(repo)) this.policyPrompt ??= { repo };

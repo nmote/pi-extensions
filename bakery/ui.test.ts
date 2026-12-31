@@ -329,7 +329,16 @@ try {
 		view.active = [run];
 		frame();
 	}
-	assert.match(await press("l", "j"), /Toast.*other/);
+	assert.match(await press("g", "e"), /Guidance #aaaaaa/);
+	assert.match(await press("x", "\x1b"), /Discard guidance #aaaaaa\?/);
+	assert.match(await press("y", "l", "j"), /Toast.*other/);
+	assert.match(await press("e"), /Inherited from #aaaaaa/);
+	assert.match(await press("x", "\x13"), /Guidance saved/);
+	assert.equal((await store.load()).items.get(child.id)?.item.guidance, "x");
+	await press("e", "\x7f", "\x13");
+	const cleared = (await store.load()).items.get(child.id)!.item;
+	assert.ok(!cleared.guidance);
+	assert.deepEqual(cleared.bakery?.threads, child.bakery?.threads);
 	assert.match(await press("\t", "e"), /Inherited from #aaaaaa/);
 	assert.match(await press("q", "\r", "y", "\x1b"), /Discard guidance #bbbbbb\?/);
 	assert.match(await press("n", "\x13"), /Reply separately/);
