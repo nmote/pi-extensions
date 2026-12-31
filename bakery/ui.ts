@@ -65,6 +65,7 @@ function renderDetail(entry: Detail, width: number, wrapExplanation = false): st
 
 interface Draft {
 	editor: Editor;
+	initial: string;
 	id: string;
 	context: Detail[];
 	guidance?: boolean;
@@ -72,6 +73,7 @@ interface Draft {
 }
 
 type WorkerAction = "Interrupt" | "Retry";
+type WorkerTarget = { id: string; run?: Run; error?: string };
 
 export class Dashboard implements Component, Focusable {
 	focused = false;
@@ -88,7 +90,10 @@ export class Dashboard implements Component, Focusable {
 	private policyVisible = false;
 	private deferred = new Set<string>();
 	private dismissedWarning = "";
-	private confirm?: { action: "Quit" } | { action: WorkerAction | "Pause" | "Resume"; row: Row };
+	private confirm?:
+		| { action: "Quit" | "Pause all" | "Resume all" }
+		| { action: "Discard reply" | "Discard guidance" | "Pause" | "Resume"; id: string }
+		| (WorkerTarget & { action: WorkerAction });
 	private busy = false;
 	private message = "";
 
@@ -138,24 +143,28 @@ export class Dashboard implements Component, Focusable {
 			const text = sources.at(-1)!.text;
 			if (text.split(/\r?\n|\t/).some(line => line !== plain(line))) throw new Error("Unsafe control characters in guidance");
 			editor.setText(text);
-			this.draft = { editor, id, context, guidance: true,
+			this.draft = { editor, initial: editor.getExpandedText(), id, context, guidance: true,
 				save: value => saveGuidance(store, sources, value.trim() ? value : "", new AbortController().signal) };
 		} else {
-			this.draft = { editor, id, context, save: text => mutateTask(store, id, (_, snapshot) => {
+			this.draft = { editor, initial: "", id, context, save: text => mutateTask(store, id, (_, snapshot) => {
 				respond(snapshot, id, question.thread.id, version, "human", "answer", text);
 			}) };
 		}
 		this.offset = Infinity;
 	}
 
-	private editInput({ editor, save, guidance }: Draft, data: string) {
+	private closeDraft() {
+		this.draft = undefined;
+		this.offset = 0;
+	}
+
+	private editInput({ editor, initial, id, save, guidance }: Draft, data: string) {
 		if (matchesKey(data, "ctrl+s")) {
 			const text = editor.getExpandedText();
 			if (!guidance && !text.trim()) throw new Error("Enter a reply first");
 			return save(text).then(() => {
 				this.message = guidance ? "Guidance saved. Reply separately." : "Reply sent.";
-				this.draft = undefined;
-				this.offset = 0;
+				this.closeDraft();
 			});
 		} else if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
 			const paste = data.slice(6, -6).replace(/\r\n?/g, "\n");
@@ -165,8 +174,8 @@ export class Dashboard implements Component, Focusable {
 			editor.handleInput(matchesKey(data, "enter") ? "\n" : data);
 			return;
 		}
-		this.draft = undefined;
-		this.offset = 0;
+		if (editor.getExpandedText() === initial) this.closeDraft();
+		else this.confirm = { action: guidance ? "Discard guidance" : "Discard reply", id };
 	}
 
 	private scroll(lines: number) {
@@ -200,7 +209,7 @@ export class Dashboard implements Component, Focusable {
 		return Math.min(offset, max);
 	}
 
-	private workerAction(action: WorkerAction, row: Row | undefined, confirmed = false) {
+	private workerAction(action: WorkerAction, row: WorkerTarget | undefined, confirmed = false) {
 		const view = this.app.view();
 		const { active, errors } = view;
 		if (!row) this.message = `Cannot ${action.toLowerCase()}: no worker selected.`;
@@ -210,7 +219,8 @@ export class Dashboard implements Component, Focusable {
 			this.message = `Cannot retry #${row.id}: no pending error.`;
 		} else if (action === "Retry" && (active.some(run => run.id === row.id) || failedRun(view, row.id) !== row.run)) {
 			this.message = `Cannot retry #${row.id}: selected run is not the latest failed run.`;
-		} else if (!confirmed) this.confirm = { action, row };
+		} else if (!confirmed) this.confirm = { action, id: row.id, run: row.run, error: errors.get(row.id) };
+		else if (action === "Retry" && errors.get(row.id) !== row.error) this.message = `Cannot retry #${row.id}: error changed.`;
 		else if (action === "Interrupt") this.app.interrupt(row.id);
 		else this.app.retry(row.id);
 	}
@@ -230,10 +240,17 @@ export class Dashboard implements Component, Focusable {
 				const prompt = this.confirm;
 				if (matchesKey(data, "y")) {
 					this.confirm = undefined;
-					if (prompt.action === "Quit") this.quit();
-					else if (prompt.action === "Pause" || prompt.action === "Resume") {
-						await this.app.setPaused(prompt.row.id, prompt.action === "Pause");
-					} else this.workerAction(prompt.action, prompt.row, true);
+					switch (prompt.action) {
+						case "Quit": return this.quit();
+						case "Discard reply": case "Discard guidance": return this.closeDraft();
+						case "Pause all": case "Resume all":
+							if (this.app.view().globalPaused !== (prompt.action === "Pause all")) this.app.toggleGlobalPause();
+							break;
+						case "Pause": case "Resume":
+							await this.app.setPaused(prompt.id, prompt.action === "Pause");
+							break;
+						case "Interrupt": case "Retry": this.workerAction(prompt.action, prompt, true);
+					}
 				} else if (matchesKey(data, "n") || matchesKey(data, "escape")) this.confirm = undefined;
 			} else if (this.policyPrompt) {
 				const prompt = this.policyPrompt;
@@ -263,7 +280,7 @@ export class Dashboard implements Component, Focusable {
 				const saving = this.editInput(this.draft, data);
 				if (saving) await saving;
 			} else if (matchesKey(data, "shift+p")) {
-				this.app.toggleGlobalPause();
+				this.confirm = { action: this.app.view().globalPaused ? "Resume all" : "Pause all" };
 			} else if (matchesKey(data, "q")) {
 				this.confirm = { action: "Quit" };
 			} else if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
@@ -300,9 +317,10 @@ export class Dashboard implements Component, Focusable {
 					await this.edit(row, matchesKey(data, "e"));
 					return;
 				} else if (tabs[this.tab] === "Tasks") {
-					if (matchesKey(data, "space") && row.taskStatus) this.confirm = { action: row.explicitPause ? "Resume" : "Pause", row };
-					else if (matchesKey(data, "r") && this.app.view().errors.has(id)) this.app.retry(id);
-					else if (matchesKey(data, "p")) {
+					if (matchesKey(data, "space") && row.taskStatus) this.confirm = { action: row.explicitPause ? "Resume" : "Pause", id };
+					else if (matchesKey(data, "r") && this.app.view().errors.has(id)) {
+						this.workerAction("Retry", { id, run: failedRun(this.app.view(), id) });
+					} else if (matchesKey(data, "p")) {
 						const view = this.app.view();
 						const repo = view.snapshot.items.get(id)?.item.repos[0];
 						if (repo && view.missingPolicies.has(repo)) this.deferred.delete(repo);
@@ -408,7 +426,8 @@ export class Dashboard implements Component, Focusable {
 				const text = view.globalPaused ? "Quitting interrupts wind-down." : "Quitting interrupts work. Cancel and press P first to pause all.";
 				footer.push(...wrapTextWithAnsi(warning(text), width));
 			}
-			const question = prompt.action === "Quit" ? "Quit and stop workers" : `${prompt.action} #${prompt.row.id}`;
+			const question = prompt.action === "Quit" ? "Quit and stop workers"
+				: "id" in prompt ? `${prompt.action} #${prompt.id}` : prompt.action;
 			footer.push(warning(`${plain(question)}?  y yes · n/Esc cancel`));
 		} else footer.push(muted(hints));
 		if (!draft) {

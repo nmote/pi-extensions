@@ -213,6 +213,18 @@ try {
 		errors.set(root.id, "rebase failed");
 		Object.assign(view, schedule(view.snapshot, errors));
 		assert.match(frame(), /Status +Error\nError +rebase failed/);
+		assert.match(await press("r"), /Retry #aaaaaa\?  y yes · n\/Esc cancel/);
+		await press("n", "y", "r");
+		errors.set(root.id, "another failure");
+		await press("y", "r");
+		view.recent = [{ ...run, outcome: "another failure" }];
+		await press("y", "r");
+		view.recent.unshift({ ...view.recent[0], started: run.started + 1 });
+		await press("y", "r");
+		assert.deepEqual(actions, []);
+		await press("y");
+		assert.deepEqual(actions.splice(0), ["retry aaaaaa"]);
+		view.recent = [];
 		errors.clear();
 		task.status = "done";
 		task.updated = new Date(Date.now() - 3.5 * 3600000).toISOString();
@@ -319,9 +331,14 @@ try {
 	}
 	assert.match(await press("l", "j"), /Toast.*other/);
 	assert.match(await press("\t", "e"), /Inherited from #aaaaaa/);
-	assert.match(await press("q", "\r", "y", "\x13"), /Reply separately/);
+	assert.match(await press("q", "\r", "y", "\x1b"), /Discard guidance #bbbbbb\?/);
+	assert.match(await press("n", "\x13"), /Reply separately/);
 	assert.equal((await store.load()).items.get(child.id)?.item.guidance, "q\ny");
-	await press("a", "n");
+	assert.doesNotMatch(await press("e", "x", "\x7f", "\x1b"), /Discard|Guidance #bbbbbb/);
+	assert.doesNotMatch(await press("a", "\x1b"), /Discard|Reply to/);
+	assert.match(await press("a", "n", "\x03", "\x1b"), /Discard reply #bbbbbb\?/);
+	await press("\x03", "\x1b");
+	assert.deepEqual(actions.splice(0), ["quit", "quit"]);
 	await mutateTask(store, child.id, (item, current) => {
 		respond(current, child.id, thread.id, 1, "human", "answer", "first");
 		ask(item, "Another?", "guidance_change", thread.id);
@@ -329,7 +346,7 @@ try {
 	assert.match(await press("\x13"), /stale/);
 	view.snapshot = await store.load();
 	view.inbox = schedule(view.snapshot, errors).inbox;
-	await press("\x1b", "a", "\x1b[200~q\x1b[201~", "\x13");
+	await press("\x1b", "y", "a", "\x1b[200~q\x1b[201~", "\x13");
 	const last = (await store.load()).items.get(child.id)?.item.bakery?.threads?.[0].messages.at(-1);
 	assert.equal(last?.author, "human");
 	assert.equal(last?.text, "q");
@@ -421,10 +438,15 @@ try {
 	assert.match(truncated, /\{"path":"a{491}… \[truncated\]\n  │ b{500}… \[truncated\]/);
 	assert.match(await press("q", "P", "\r"), /interrupts work.*Cancel and press P.*\nQuit and stop/);
 	assert.equal(view.globalPaused, false);
-	assert.match(await press("n", "P", "q"), /interrupts wind-down/);
+	assert.match(await press("n", "P", "q"), /Pause all\?  y yes · n\/Esc cancel/);
+	assert.equal(view.globalPaused, false);
+	view.globalPaused = true;
+	assert.match(await press("y", "q"), /interrupts wind-down/);
 	assert.match(await press("\x1b", "\t"), /Pausing · 1 worker remaining/);
 	assert.match(await press("\t"), /Pausing · 1 worker remaining/);
-	assert.doesNotMatch(await press("P", "\t", "\t"), /workers remaining/);
+	assert.match(await press("P", "n", "P"), /Resume all\?/);
+	assert.equal(view.globalPaused, true);
+	assert.doesNotMatch(await press("y", "\t", "\t"), /worker remaining/);
 	assert.deepEqual(actions, []);
 	assert.match(await press("r"), /Cannot retry #aaaaaa: no pending error/);
 	assert.match(await press("x", "r", "\t"), /Interrupt #aaaaaa\?  y yes · n\/Esc cancel/);
@@ -461,7 +483,7 @@ try {
 	frame();
 	await press("r", "y");
 	view.survivors.set(root.id, dir);
-	assert.match(await press("P"), /Pausing · 1 worker remaining/);
+	assert.match(await press("P", "y"), /Pausing · 1 worker remaining/);
 	view.survivors.clear();
 	assert.match(frame(), /Paused · safe to quit/);
 	assert.doesNotMatch(await press("q"), /interrupts/);
