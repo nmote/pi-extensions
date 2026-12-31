@@ -143,7 +143,7 @@ export function schedule(snapshot: StoreSnapshot, errors: ReadonlyMap<string, st
 		catch (error) {
 			if (error instanceof MissingPolicy) {
 				missingPolicies.add(item.repos[0]);
-				blockers.set(id, "Choose delivery policy (p)");
+				blockers.set(id, "Missing delivery policy");
 			} else {
 				blockers.set(id, String(error));
 				policyWarnings.add(`Pickup blocked: ${error}`);

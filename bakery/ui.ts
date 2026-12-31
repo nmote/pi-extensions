@@ -23,7 +23,6 @@ const paneHelp = {
 		"Enter   Toggle branch",
 		"Space   Pause or resume subtree",
 		"r   Retry failed task",
-		"p   Reopen deferred delivery policy",
 		"e   Edit evaluator guidance",
 	],
 	Inbox: ["a / Enter   Answer question", "e   Edit evaluator guidance"],
@@ -352,11 +351,6 @@ export class Dashboard implements Component, Focusable {
 					if (matchesKey(data, "space") && row.taskStatus) this.confirm = { action: row.explicitPause ? "Resume" : "Pause", id };
 					else if (matchesKey(data, "r") && this.app.view().errors.has(id)) {
 						this.workerAction("Retry", { id, run: failedRun(this.app.view(), id) });
-					} else if (matchesKey(data, "p")) {
-						const view = this.app.view();
-						const repo = view.snapshot.items.get(id)?.item.repos[0];
-						if (repo && view.missingPolicies.has(repo)) this.deferred.delete(repo);
-						else this.deferred.clear();
 					} else if (matchesKey(data, "h") || matchesKey(data, "left") || (matchesKey(data, "enter") && this.expanded.has(id))) {
 						if (!this.expanded.delete(id) && row.parent) this.selections[this.tab] = row.parent;
 					} else if (row.branch && (matchesKey(data, "l") || matchesKey(data, "right") || matchesKey(data, "enter"))) {
@@ -474,8 +468,7 @@ export class Dashboard implements Component, Focusable {
 				if (!row) detail = this.refreshing ? [] : ["No open pull requests."];
 				hints = "Tab views  j/k move  r reload  o open in browser  ^U/D details  q quit";
 			} else if (tab === "Tasks") {
-				const action = view.missingPolicies.size ? "p policy" : "r retry";
-				hints = `Tab views  j/k  ^U/D half  PgUp/Dn page  h/l fold  Space ${row?.explicitPause ? "resume" : "pause"}  ${action}  P ${pause} all  q quit`;
+				hints = `Tab views  j/k  ^U/D half  PgUp/Dn page  h/l fold  Space ${row?.explicitPause ? "resume" : "pause"}  r retry  P ${pause} all  q quit`;
 			} else {
 				const actions = tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
 				hints = `Tab views  P ${pause} all  q quit  j/k move  ${actions}  ^U/D details`;

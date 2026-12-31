@@ -4,7 +4,7 @@ Run `bakery` after the [global install](../README.md#bakery-and-extensions), or 
 
 Assign an open or in-progress item to `bakery` through `backlog`. This queues the described work across all repositories, without granting new permissions. List the home Git repository first (`repos[0]`), then optional descriptive labels. Only the home supplies a worktree and delivery policy. Labels grant no permissions. Specify scope, validation and handoff. Prefix the title with `[non-code] ` only for findings instead of code. Children inherit assignment at creation. Explicit prerequisites must be `done` or `in_review`, not dropped. Bakery prioritizes fresh messages, then child handoffs, without preempting running workers. Otherwise, ready descendants take priority over their ancestors.
 
-On startup, Bakery creates `~/.pi/agent/bakery.json` (or its equivalent in the configured Pi agent directory) with an empty `repositories` object if missing. In Tasks, Bakery prompts once per unconfigured repository. Press `1` for local or `2` for PR, then Enter to save. Escape defers; `p` reopens the prompt. You can also edit the file using canonical backlog repository paths:
+On startup, Bakery creates `~/.pi/agent/bakery.json` (or its equivalent in the configured Pi agent directory) with an empty `repositories` object if missing. In Tasks, Bakery prompts once per unconfigured repository. Press `1` for local or `2` for PR, then Enter to save. Escape defers the prompt for this process. Restart Bakery to see it again, or edit `bakery.json` using canonical backlog repository paths:
 
 ```json
 {"maxWorkers":2,"repositories":{"~/repos/pi-extensions":{"delivery":"local","maxWorkers":1},"~/repos/work":{"delivery":"pr"}}}

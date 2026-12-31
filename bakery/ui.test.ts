@@ -162,7 +162,7 @@ try {
 		assert.match(render(), /› #1 ready[\s\S]*https:\/\/github.com\/org\/b\/pull\/1/);
 		assert.doesNotMatch(render(), /STALE|FAILED|#3 draft/);
 	}
-	const screen = new Dashboard(app, tui, () => void app.quit());
+	let screen = new Dashboard(app, tui, () => void app.quit());
 	const frame = (width = 90) => {
 		const lines = screen.render(width);
 		assert(lines.every(s => visibleWidth(s) <= width && !s.includes("\x1b]52")));
@@ -193,15 +193,20 @@ try {
 	assert.match(frame(), /Choose delivery policy/);
 	assert(frame().includes(dir));
 	assert.match(await press("2"), /Enter saves pr/);
-	assert.match(await press("\x1b"), /p policy/);
+	assert.match(await press("\x1b"), /r retry/);
+	assert.doesNotMatch(await press("p"), /Choose delivery policy|p policy/);
 	assert.throws(() => policy(dir), /Missing delivery policy/);
-	assert.match(await press("p", "1", "\r"), /Saved local policy/);
+	screen = new Dashboard(app, tui, () => void app.quit());
+	assert.match(frame(), /Choose delivery policy/);
+	assert.match(await press("1", "\r"), /Saved local policy/);
 	assert.equal(policy(dir), "local");
 	Object.assign(view, schedule(snapshot, errors));
 	assert.doesNotMatch(frame(), /Toast|Choose delivery policy/);
 	{
 		const selected = await press("l", "j");
-		assert.match(await press("?"), /Tasks help[\s\S]*e +Edit evaluator guidance[\s\S]*Shift-Tab/);
+		const tasksHelp = await press("?");
+		assert.match(tasksHelp, /Tasks help[\s\S]*e +Edit evaluator guidance[\s\S]*Shift-Tab/);
+		assert.doesNotMatch(tasksHelp, /delivery policy/);
 		height = 6;
 		for (let i = 0; i < 80; i++) {
 			const help = frame(20);
