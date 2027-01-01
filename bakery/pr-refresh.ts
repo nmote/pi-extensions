@@ -46,8 +46,13 @@ export function mergedPRs(snapshot: StoreSnapshot) {
 	for (const { item } of snapshot.items.values()) {
 		if (snapshot.blocked?.has(item.id) || item.status === "dropped") continue;
 		for (const pr of item.bakery?.supervision ?? []) {
-			if (pr.observed?.state === "MERGED") merged.set(pr.url, pr.observed);
-			else if (item.status === "done" && pr.verified) merged.set(pr.url, pr.verified);
+			const { observed, verified } = pr;
+			if (observed?.state === "MERGED") merged.set(pr.url, observed);
+			else if (item.status === "done" && verified) {
+				// Contradictory branch evidence proves too little to transfer signoff.
+				const conflict = observed && verified !== true && (observed.headRef !== verified.headRef || observed.target !== verified.target);
+				merged.set(pr.url, conflict ? true : verified);
+			}
 		}
 	}
 	return merged;

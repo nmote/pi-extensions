@@ -78,6 +78,21 @@ test("a verified finish between refreshes wakes only the recorded stack and resp
 	assert.equal((await read(upper)).pending, undefined);
 });
 
+test("conflicting finish evidence wakes the dependent without transferring signoff", async t => {
+	const { store, refresh, read, ack } = await fixture(t);
+	await confirmPR(store, upper, url(upper), await read(upper), "merge");
+	await refresh(result(lower, { headRef: "unexpected" }), result(upper, { target: "main" }));
+	await ack(upper);
+	await mutateTask(store, lower, item => {
+		ownedPR(item, url(lower)).verified = { headRef: lower, target: "main" };
+		item.status = "done";
+	});
+	await schedulerSnapshot(store);
+	const pr = await read(upper);
+	assert(pr.prerequisite?.merged && pr.pending);
+	assert(mergeHeld(pr));
+});
+
 test("only a recorded merged base preserves signoff across retargeting; closure isn't completion", async t => {
 	const { store, refresh, read, ack } = await fixture(t);
 	const grant = async () => confirmPR(store, upper, url(upper), await read(upper), "merge");
