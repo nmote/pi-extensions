@@ -13,7 +13,9 @@ import { clearReopenedGuidance, restoreResponsibility } from "../backlog/operati
 import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, backlogDir, BacklogStore, type StoreSnapshot, timestamp } from "../backlog/store.ts";
 import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
+import { describePRs, ownedPR } from "../backlog/supervision.ts";
 import { assertStoreAvailable } from "./availability.ts";
+import { changeFeedback, maintain, maintenanceSchema, requestSchema, startWait } from "./supervision.ts";
 import { ask, messageOwner, pending, reopenHandoff, sendMessage, suspend } from "../backlog/threads.ts";
 import { runPaused, schedulerActivity } from "../shared/bakery-groups.ts";
 import { registerMessage, type Steer } from "../shared/message.ts";
@@ -194,6 +196,37 @@ export default function bakery(pi: ExtensionAPI) {
 		},
 	});
 
+	function checkPR(snapshot: StoreSnapshot, signal: AbortSignal | undefined, url: string) {
+		const item = check(snapshot, signal);
+		if (process.env.BAKERY_DELIVERY !== "pr" || deliveryMode(snapshot, item) !== "pr" || item.bakery?.landing) {
+			throw new Error("PR delivery authority required");
+		}
+		return ownedPR(item, url);
+	}
+
+	pi.registerTool({
+		...action, name: "request_feedback_authorization", label: "Request feedback authorization",
+		description: "Request authorization for exact human feedback on an owned PR. Supply comment/review links, authors, versions and applicable thread IDs. Continue independent work.",
+		parameters: requestSchema,
+		async execute(_, { pr, feedback }, signal) {
+			return mutateTask(store, id, (item, snapshot) => {
+				changeFeedback(checkPR(snapshot, signal, pr), feedback);
+				return result(describePRs(item));
+			});
+		},
+	});
+	pi.registerTool({
+		...action, name: "maintain_pr", label: "Maintain PR",
+		description: "Retire exact feedback, invalidate ready/merge grants, record a stack prerequisite and destination branch, or start (true) or retire (false) a bottom PR's two-hour stack CI wait. Does not suspend.",
+		parameters: maintenanceSchema,
+		async execute(_, input, signal) {
+			return mutateTask(store, id, (item, snapshot) => {
+				maintain(checkPR(snapshot, signal, input.pr), snapshot, input);
+				return result(describePRs(item));
+			});
+		},
+	});
+
 	function canStop(ctx: ExtensionContext) {
 		if (outstanding?.() || ctx.hasPendingMessages()) throw new Error("Process queued messages first. If only background work remains, end the turn to await its result.");
 		const entry = ctx.sessionManager.getBranch().reverse().find(e => e.type === "message" && e.message.role === "assistant");
@@ -205,16 +238,19 @@ export default function bakery(pi: ExtensionAPI) {
 	pi.registerTool({
 		...action, name: "suspend", label: "Suspend",
 		description: "Call alone when no independent authorized work remains. Give a reason. Requires an outstanding outbound needsReply, Inbox decision, unfinished child (including review), owned PR or unmet prerequisite. Informational sends and replies you owe cannot wake you.",
-		parameters: Type.Object({ reason: nonblank }, { additionalProperties: false }),
-		async execute(_, { reason }, signal, _update, ctx) {
+		parameters: Type.Object({ reason: nonblank, stackCiWait: Type.Optional(Type.String({ description: "Owned bottom PR URL deferred for CI above it; preserves the first deadline." })) }, { additionalProperties: false }),
+		async execute(_, { reason, stackCiWait }, signal, _update, ctx) {
 			let reminder = "";
 			const updates = await mutateTask(store, id, (item, snapshot) => {
 				check(snapshot, signal);
 				canStop(ctx);
 				const owed = pending(snapshot).filter(q => q.recipient === id).map(q => `${q.origin} (thread ${q.thread.id})`);
 				if (owed.length) reminder = `\nYou still owe replies to ${owed.join(", ")}.`;
+				const bottom = stackCiWait === undefined ? undefined : checkPR(snapshot, signal, stackCiWait);
+				if (bottom) startWait(bottom);
 				const unseen = briefing(item, snapshot);
 				if (unseen.receipt) return unseen;
+				if (bottom?.deadline !== undefined && bottom.deadline <= Date.now()) throw new Error("Stack CI wait expired; reassess before suspending");
 				suspend(snapshot, id, reason);
 				const { active, failed } = schedulerActivity(store);
 				// A worker shutting down after suspend is not a live escape.

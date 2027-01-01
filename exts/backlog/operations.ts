@@ -4,6 +4,7 @@ import { branchParent, delegationStart } from "../bakery/start.ts";
 import { bakeryGuard, sessionOrigin } from "./protection.ts";
 import { pullRequestUrl } from "./pull-requests.ts";
 import { repoLabel } from "./repo.ts";
+import { describePRs } from "./supervision.ts";
 import { descriptionKey, nonCode, workerId } from "./task.ts";
 import { acceptedAt, closeConversations, conversations, freshRecipients, handoffRoot, pending, respond, sendMessage } from "./threads.ts";
 import {
@@ -407,6 +408,8 @@ function readCurrent(snapshot: StoreSnapshot, { item, revision }: StoredItem, me
 	if (item.createdInSession) lines.push(`created in session: ${item.createdInSession}`);
 	lines.push(`revision: ${revision}`);
 	for (const ref of item.bakery?.pullRequests ?? []) lines.push(`PR: ${ref.url}`);
+	const supervision = describePRs(item);
+	if (supervision) lines.push(supervision);
 	const ids = (items: BacklogItem[]) => items.sort(compareItems).map((found) => found.id);
 	const sections: [string, readonly string[]][] = [
 		["children", ids(childrenOf(snapshot, item.id))],

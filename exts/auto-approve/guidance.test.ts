@@ -309,12 +309,14 @@ try {
 		const publish = (agent = owner, command = "git push origin topic") => agent.gate("", "bash", { command });
 		const granted = (prompt: string) => prompt.includes("publish new draft PRs");
 		check("cross-home follow-up gets scoped publication context and keeps user restrictions", !await publish() && granted(owner.prompts[0]) &&
-			["org/project#3", "Never push release branches", "force-with-lease", "Never mark ready, merge or close"].every(text => owner.prompts[0].includes(text)) &&
+			["org/project#3", "Never push release branches", "force-with-lease", "Never close PRs", "read-only gh inspection",
+				"CI retries", "feedback replies and thread resolution", "protective dequeue", "every affected PR", "gh stack"].every(text => owner.prompts[0].includes(text)) &&
 			!owner.prompts[0].includes("untrusted plan") && (await publish(owner, "blocked-push"))?.reason.includes("deny list"));
 		const helper = harness([], owner);
 		await helper.start();
 		await publish(helper);
-		check("subagents receive user guidance but not publication authority", helper.prompts[0]?.includes("Never push release branches") && !granted(helper.prompts[0]));
+		check("subagents receive user guidance but not publication authority", helper.prompts[0]?.includes("Never push release branches") &&
+			helper.prompts[0].includes("no remote pushes") && !granted(helper.prompts[0]));
 		await save(root);
 		check("same-home role change invalidates a cached allow", (await publish())?.block && owner.prompts.length === 1);
 		await save();
@@ -328,6 +330,33 @@ try {
 			return verdict("allow");
 		};
 		check("ownership changes discard in-flight verdicts", (await publish(owner, "gh pr edit 3 --title Updated"))?.block && owner.prompts.at(-1)?.includes("org/project#4"));
+		const foreign = { repository: "org/project", number: 5, url: "https://github.com/org/project/pull/5" };
+		await store.commit(new Map([["pr1236", formatItem({ ...task, id: "pr1236", parent: undefined,
+			bakery: { pullRequests: [foreign], supervision: [{ url: foreign.url, ready: true, merge: "main" }] },
+		})]]), []);
+		const [bottom, top] = task.bakery!.pullRequests!;
+		task.bakery!.supervision = [{ url: top.url, ready: true }, { url: bottom.url, merge: "main" }];
+		await save();
+		const grants = (prompt: string, number: number, ready: boolean, mergeTarget: string | null) =>
+			prompt.replaceAll('\\"', '"').includes(JSON.stringify({ pr: `org/project#${number}`, ready, mergeTarget }).slice(0, -1));
+		const enqueue = () => publish(owner, "gh pr merge 3 --auto --squash");
+		owner.controls.evaluate = async prompt => verdict(grants(prompt, 3, false, "main") ? "allow" : "review");
+		check("default evaluator excludes foreign grants and matches owned PRs by URL", !await enqueue() &&
+			grants(owner.prompts.at(-1)!, 4, true, null) && !owner.prompts.at(-1)!.includes("org/project#5"));
+		const cached = owner.prompts.length;
+		check("unchanged merge authority permits a cache hit", !await enqueue() && owner.prompts.length === cached);
+		delete task.bakery!.supervision[1].merge;
+		await save();
+		check("merge revocation invalidates cached enqueue", (await enqueue())?.block && owner.prompts.length === cached + 1 &&
+			grants(owner.prompts.at(-1)!, 3, false, null));
+		owner.controls.evaluate = async prompt => {
+			if (!grants(prompt, 4, true, null)) return verdict("review");
+			delete task.bakery!.supervision![0].ready;
+			await save();
+			return verdict("allow");
+		};
+		check("ready revocation discards in-flight allow", (await publish(owner, "gh pr ready 4"))?.block &&
+			grants(owner.prompts.at(-1)!, 4, false, null));
 		task.bakery!.sessions!.push("replacement");
 		await save();
 		const attempts = owner.prompts.length;

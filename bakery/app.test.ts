@@ -8,7 +8,7 @@ import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/stor
 import { acknowledge, briefing, mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond, sendMessage, suspend } from "../exts/backlog/threads.ts";
 import { assignment as dispatch } from "./prompt.ts";
-import { activity, Bakery, endSession, startSession } from "./app.ts";
+import { activity, Bakery, endSession, schedulerSnapshot, startSession } from "./app.ts";
 import { deliveryMode, type Run, schedule } from "./model.ts";
 
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "bakery-monitor-")));
@@ -253,4 +253,25 @@ try {
 	delete root.parent;
 	ask(root, "Permission?", "guidance_change");
 	assert.deepEqual(ready(), ["ffffff"], "human input breaks the cycle");
+
+	config("pr");
+	const timers = new BacklogStore(join(cwd, "timers"));
+	const pullRequests = [1, 2].map(number => ({ repository: "org/repo", number, url: `https://github.com/org/repo/pull/${number}` }));
+	const supervision = pullRequests.map(({ url }, i) => ({ url, deadline: 100 + i }));
+	await timers.commit(new Map([[id, formatItem({ ...item, status: "in_review", bakery: { pullRequests, supervision, wait: { reason: "CI", review: true } } })]]), []);
+	assert.deepEqual(schedule(await schedulerSnapshot(timers, 99), held).candidates, []);
+	const due = await schedulerSnapshot(new BacklogStore(timers.dir), 100);
+	assert.equal(schedule(due, held).candidates[0].id, id);
+	const waitingOwner = due.items.get(id)!.item;
+	waitingOwner.dependsOn = [other];
+	assert.deepEqual(schedule(due, held).candidates, [], "PR updates don't bypass prerequisites");
+	delete waitingOwner.dependsOn;
+	const update = briefing(waitingOwner, due);
+	assert.match(update.text, /pull\/1.*stack CI wait expired/);
+	assert.doesNotMatch(update.text, /pull\/2/);
+	await mutateTask(timers, id, (item, snapshot) => acknowledge(item, snapshot, update.receipt));
+	const later = await schedulerSnapshot(new BacklogStore(timers.dir), 200);
+	const replay = briefing(later.items.get(id)!.item, later);
+	assert.match(replay.text, /pull\/2.*stack CI wait expired/);
+	assert.doesNotMatch(replay.text, /pull\/1/);
 } finally { rmSync(cwd, { recursive: true, force: true }); }

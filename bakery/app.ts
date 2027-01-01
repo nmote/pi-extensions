@@ -3,7 +3,8 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readCosts } from "../exts/backlog/costs.ts";
 import type { SyncReport } from "../exts/backlog/history.ts";
 import { restoreResponsibility, runBacklogOperations } from "../exts/backlog/operations.ts";
-import { assertAvailable, type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
+import { assertAvailable, type BacklogStore, formatItem, type StoreSnapshot, timestamp } from "../exts/backlog/store.ts";
+import { notifyPR } from "../exts/backlog/supervision.ts";
 import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { supervisor } from "../exts/bakery/start.ts";
 import { briefing, mutateTask, steering } from "../exts/backlog/task.ts";
@@ -94,6 +95,30 @@ interface Job {
 	pausing?: boolean;
 	monitor?: (snapshot: StoreSnapshot) => void;
 	done?: Promise<void>;
+}
+
+export async function schedulerSnapshot(store: BacklogStore, now = Date.now()) {
+	function* expired(snapshot: StoreSnapshot) {
+		for (const { item } of snapshot.items.values()) {
+			if (item.assignedTo !== "bakery" || item.status === "done" || item.status === "dropped" || snapshot.blocked?.has(item.id)) continue;
+			for (const pr of item.bakery?.supervision ?? []) {
+				if (!pr.expired && pr.deadline !== undefined && pr.deadline <= now) yield { item, pr };
+			}
+		}
+	}
+	const snapshot = await store.load();
+	if (expired(snapshot).next().done) return snapshot;
+	return store.withLock(async locked => {
+		const writes = new Map<string, string>();
+		for (const { item, pr } of expired(await locked.load())) {
+			pr.expired = true;
+			notifyPR(pr, "stack CI wait expired");
+			item.updated = timestamp();
+			writes.set(item.id, formatItem(item));
+		}
+		if (writes.size) await locked.commit(writes, []);
+		return locked.load();
+	});
 }
 
 // Bound the ordinary Pi queue so a burst can't indefinitely delay control messages.
@@ -196,7 +221,7 @@ export class Bakery implements App {
 					} catch (error) { this.state.errors.set(id, String(error)); }
 				}
 				const [snapshot, costs] = await Promise.all([
-					this.store.load(),
+					schedulerSnapshot(this.store),
 					readCosts(this.store).catch(() => this.state.costs),
 				]);
 				if (this.state.stopping || this.wake.signal.aborted) continue;
