@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { type BacklogItem, type BacklogStore, formatItem, timestamp } from "../exts/backlog/store.ts";
+import { type BacklogItem, type BacklogStore, formatItem, type StoreSnapshot, timestamp } from "../exts/backlog/store.ts";
 import { getPR, notifyPR, ownedPR, type Supervision } from "../exts/backlog/supervision.ts";
 import type { Status } from "./github.ts";
 import type { View } from "./model.ts";
@@ -9,6 +9,10 @@ function observe(pr: Supervision, status: Status) {
 	const old = pr.observed;
 	const { state, isDraft: draft, head, headRef, target, decision, feedback, conflict, queued, queueFailed, ciSettled: ci } = status;
 	if (old && old.state === state && state !== "OPEN") return;
+	if (pr.merge && old && old.target !== target && old.target !== pr.merge) {
+		delete pr.merge;
+		notifyPR(pr, "merge revoked (target changed while held)");
+	}
 	const current = { ...old, state, draft, head, headRef, target, generation: old?.generation ?? "" };
 	const changes: string[] = [];
 	if (!old) changes.push("first observation");
@@ -37,16 +41,30 @@ function observe(pr: Supervision, status: Status) {
 	if (changes.length) notifyPR(pr, ...changes);
 }
 
-function reconcile(pr: Supervision, all: Map<string, Supervision>) {
+export function mergedPRs(snapshot: StoreSnapshot) {
+	const merged = new Map<string, NonNullable<Supervision["verified"]>>();
+	for (const { item } of snapshot.items.values()) {
+		if (snapshot.blocked?.has(item.id) || item.status === "dropped") continue;
+		for (const pr of item.bakery?.supervision ?? []) {
+			if (pr.observed?.state === "MERGED") merged.set(pr.url, pr.observed);
+			else if (item.status === "done" && pr.verified) merged.set(pr.url, pr.verified);
+		}
+	}
+	return merged;
+}
+
+export function reconcile(pr: Supervision, merged: ReturnType<typeof mergedPRs>) {
 	const edge = pr.prerequisite;
-	const base = edge && all.get(edge.url)?.observed;
-	if (edge && !edge.merged && base?.state === "MERGED") {
+	const base = edge && merged.get(edge.url);
+	if (edge && !edge.merged && base) {
 		edge.merged = true;
 		notifyPR(pr, `prerequisite merged: ${edge.url}`);
 	}
 	const target = pr.observed?.target;
 	if (!pr.merge || !target || pr.merge === target) return;
-	if (edge?.merged && base?.state === "MERGED" && base.headRef === pr.merge && base.target === target && edge.destination === target) {
+	// Hold the old grant, unusable but revocable, until the lower merge is verified.
+	if (edge?.destination === target && (!base || base === true)) return;
+	if (edge?.destination === target && base && base !== true && base.headRef === pr.merge && base.target === target) {
 		pr.merge = target;
 	} else {
 		delete pr.merge;
@@ -74,16 +92,12 @@ export async function persistRefresh(store: BacklogStore, view: Pick<View, "snap
 			if (!before.has(item)) before.set(item, formatItem(item));
 			observe(ownedPR(item, url), status);
 		}
-		const all = new Map<string, Supervision>();
-		for (const { item } of snapshot.items.values()) {
-			if (snapshot.blocked?.has(item.id)) continue;
-			for (const pr of item.bakery?.supervision ?? []) all.set(pr.url, pr);
-		}
+		const merged = mergedPRs(snapshot);
 		const writes = new Map<string, string>();
 		for (const { item } of snapshot.items.values()) {
 			if (!active(item) || !item.bakery?.supervision) continue;
 			const original = before.get(item) ?? formatItem(item);
-			for (const pr of item.bakery.supervision) reconcile(pr, all);
+			for (const pr of item.bakery.supervision) reconcile(pr, merged);
 			if (original === formatItem(item)) continue;
 			item.updated = timestamp();
 			writes.set(item.id, formatItem(item));

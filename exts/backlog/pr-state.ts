@@ -8,6 +8,7 @@ export const feedbackSchema = Type.Object({ url: text, author: text, version: te
 export const supervisionSchema = Type.Object({
 	url: text, ready: flag, merge: optional, revision: optional,
 	feedback: Type.Optional(Type.Array(Type.Object({ ...feedbackSchema.properties, granted: flag }, strict))),
+	verified: Type.Optional(Type.Union([Type.Literal(true), Type.Object({ headRef: text, target: text }, strict)])),
 	deadline: Type.Optional(Type.Integer({ minimum: 0 })), expired: flag,
 	prerequisite: Type.Optional(Type.Object({ url: text, destination: text, merged: flag }, strict)),
 	observed: Type.Optional(Type.Object({

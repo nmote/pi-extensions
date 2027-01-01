@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
-import { confirmPR, getPR, ownedPR } from "../exts/backlog/supervision.ts";
+import { confirmPR, getPR, mergeHeld, ownedPR } from "../exts/backlog/supervision.ts";
 import { acknowledge, briefing, mutateTask, steering } from "../exts/backlog/task.ts";
 import type { Status } from "./github.ts";
+import { schedulerSnapshot } from "./app.ts";
 import { persistRefresh } from "./pr-refresh.ts";
 
 const lower = "aaaaaa", upper = "bbbbbb";
@@ -59,12 +60,32 @@ test("PR receipts survive restart, duplicate refresh, ABA and superseded writes"
 	assert.equal((await read(lower)).pending, undefined);
 });
 
+test("a verified finish between refreshes wakes only the recorded stack and respects held revocation", async t => {
+	const { store, refresh, read, ack } = await fixture(t);
+	await confirmPR(store, upper, url(upper), await read(upper), "merge");
+	await refresh(result(upper, { target: "main" }));
+	await confirmPR(store, upper, url(upper), await read(upper), "merge");
+	await ack(upper);
+	await mutateTask(store, lower, item => {
+		ownedPR(item, url(lower)).verified = { headRef: lower, target: "main" };
+		item.status = "done";
+	});
+	await schedulerSnapshot(new BacklogStore(store.dir));
+	assert.deepEqual((await read(upper)).pending?.categories, [`prerequisite merged: ${url(lower)}`]);
+	assert.equal((await read(upper)).merge, undefined);
+	await ack(upper);
+	await schedulerSnapshot(store);
+	assert.equal((await read(upper)).pending, undefined);
+});
+
 test("only a recorded merged base preserves signoff across retargeting; closure isn't completion", async t => {
 	const { store, refresh, read, ack } = await fixture(t);
 	const grant = async () => confirmPR(store, upper, url(upper), await read(upper), "merge");
 	await grant();
 	await ack(upper);
-	await refresh(result(upper, { target: "main", head: "restacked" }), result(lower, { state: "MERGED" }));
+	await refresh(result(upper, { target: "main", head: "restacked" }));
+	assert(mergeHeld(await read(upper)), "missing lower result holds, not revokes, signoff");
+	await refresh(result(lower, { state: "MERGED" }));
 	const pr = await read(upper);
 	assert.equal(pr.merge, "main");
 	assert(pr.pending?.categories.includes(`prerequisite merged: ${url(lower)}`));

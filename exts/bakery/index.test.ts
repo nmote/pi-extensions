@@ -235,7 +235,10 @@ try {
 	assert.match((await publisher.call("finish", input)).content[0].text, /Child .* done/);
 	const merged = verified(1, 2, 3).pullRequests.map(p => p.url);
 	await assert.rejects(publisher.call("finish", { ...input, merged: merged.slice(1) }), /every owned PR/);
-	assert.equal((await publisher.call("finish", { ...input, merged })).terminate, true);
+	const branches = { headRef: "topic", target: "main" };
+	assert.equal((await publisher.call("finish", { ...input, merged, mergedBranches: [{ url: bottom, ...branches }] })).terminate, true);
+	assert.deepEqual(getPR(await read(), bottom)?.verified, branches);
+	assert.equal(getPR(await read(), pr)?.verified, true);
 	assert.equal((await read()).status, "done");
 	assert.equal((await read()).bakery?.deliveries?.length, 1);
 

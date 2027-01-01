@@ -204,6 +204,17 @@ try {
 		await settle();
 		assert.match(render(), /› #1 ready[\s\S]*https:\/\/github.com\/org\/b\/pull\/1/);
 		assert.doesNotMatch(render(), /STALE|FAILED|#3 draft/);
+		const selected = ref(1, "org/b").url;
+		await mutateTask(prs, root.id, item => {
+			ownedPR(item, selected).feedback = [1, 2].map(n => ({ url: `${selected}#issuecomment-${n}`, author: "alice", version: `v${n}` }));
+		});
+		await reload();
+		render();
+		await screen.handleInput("f");
+		assert.match(render(), /Grant.*2 pending[\s\S]*v1[\s\S]*v2/);
+		await screen.handleInput("y");
+		await reload();
+		assert.match(render(), /› #1 ready .*F!0\/✓2/);
 	}
 	let screen = new Dashboard(app, tui, () => void app.quit());
 	const frame = (width = 90) => {

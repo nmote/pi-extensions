@@ -7,11 +7,14 @@ import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, type BacklogItem, type StoreSnapshot } from "../backlog/store.ts";
 import { deliveryMode } from "../../bakery/model.ts";
 import { pullRequestUrl, recordPullRequests } from "../backlog/pull-requests.ts";
+import { ownedPR } from "../backlog/supervision.ts";
 import { handoffParent, pending, pullRequestSchema } from "../backlog/threads.ts";
 import { checkout, land, landedCheckpoint, pin } from "./local.ts";
 
 export const deliverySchema = Type.Object({
 	merged: Type.Optional(Type.Array(Type.String(), { minItems: 1, description: "PR finish only: URLs of all owned PRs independently verified merged on GitHub. Include evidence in validation." })),
+	mergedBranches: Type.Optional(Type.Array(Type.Object({ url: Type.String(), headRef: Type.String({ pattern: "\\S" }), target: Type.String({ pattern: "\\S" }) }, { additionalProperties: false }),
+		{ description: "PR finish: verified head and target branch names at merge for each owned PR, for stack retargeting." })),
 	pullRequests: Type.Optional(Type.Array(pullRequestSchema, { minItems: 1, description: "Required only for PR delivery: verified references for this publication" })),
 	summary: Type.String({ description: "Concise parent-facing outcome, key caveats and recommended next steps" }),
 	validation: Type.String({ description: "Detailed verification evidence, including checks and results" }),
@@ -99,7 +102,9 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 		const owned = new Set([...item.bakery?.pullRequests ?? [], ...input.pullRequests ?? []].map(ref => pullRequestUrl(ref.url)));
 		const merged = new Set(input.merged?.map(pullRequestUrl));
 		if (!owned.size || merged.size !== owned.size || [...owned].some(url => !merged.has(url))) throw new Error("Verify merged URLs for every owned PR before finish");
-	} else if (input.merged) throw new Error("Only PR finish accepts merged URLs");
+		const branches = input.mergedBranches?.map(ref => pullRequestUrl(ref.url)) ?? [];
+		if (new Set(branches).size !== branches.length || branches.some(url => !owned.has(url))) throw new Error("Expected unique owned merged branches");
+	} else if (input.merged || input.mergedBranches) throw new Error("Only PR finish accepts merged URLs");
 	if (mode !== "pr" && input.pullRequests !== undefined) throw new Error("Only PR delivery accepts pullRequests");
 	const data = item.bakery ??= {};
 	if (data.landing && mode !== "local") throw new Error("Recover the interrupted local landing first");
@@ -161,6 +166,10 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 		if (delivered) {
 			(data.completions ??= []).push({ summary, validation, integration, at: record.at });
 			delete data.deliveries!.at(-1)!.cleanup;
+		}
+		for (const { url } of data.pullRequests ?? []) {
+			const branches = input.mergedBranches?.find(ref => pullRequestUrl(ref.url) === url);
+			ownedPR(item, url).verified = branches ? { headRef: branches.headRef, target: branches.target } : true;
 		}
 		delete data.followUp;
 		item.status = "done";

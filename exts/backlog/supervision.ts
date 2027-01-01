@@ -33,13 +33,25 @@ export function invalidatePR(pr: Supervision) {
 	notifyPR(pr, "signoff invalidated");
 }
 
+export function mergeHeld(pr: Supervision | undefined) {
+	return !!pr?.merge && !!pr.observed && pr.merge !== pr.observed.target;
+}
+
 export function describePRs(item: BacklogItem) {
-	return (item.bakery?.supervision ?? []).map(pr => [
-		`${pr.url} · ready: ${pr.ready ? "authorized" : "—"} · merge: ${pr.merge ? `authorized into ${pr.merge}` : "—"}`,
+	return (item.bakery?.pullRequests ?? []).map(({ url }) => {
+		const pr = getPR(item, url);
+		if (!pr) return `PR: ${url} · no grants`;
+		return describe(pr);
+	}).join("\n");
+}
+
+function describe(pr: Supervision) {
+	return [
+		`PR: ${pr.url} · ready: ${pr.ready ? "authorized" : "—"} · merge: ${mergeHeld(pr) ? `held for ${pr.merge}; do not merge` : pr.merge ? `authorized into ${pr.merge}` : "—"}`,
 		...pr.feedback?.map(({ granted, ...scope }) => `Feedback ${granted ? "authorized" : "pending"}: ${JSON.stringify(scope)}`) ?? [],
 		...pr.prerequisite ? [`Prerequisite: ${pr.prerequisite.url} → ${pr.prerequisite.destination}${pr.prerequisite.merged ? " (merge observed)" : ""}`] : [],
 		...pr.deadline ? [`Stack CI deadline: ${new Date(pr.deadline).toISOString()}${pr.expired ? " (expired)" : ""}`] : [],
-	].join("\n")).join("\n");
+	].join("\n");
 }
 
 // Receipts and stack timers are independent of the decision the user inspected.

@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { deliveryMode, pausedBy } from "../../bakery/model.ts";
 import { expandHome } from "../backlog/repo.ts";
 import type { StoreSnapshot } from "../backlog/store.ts";
-import { getPR } from "../backlog/supervision.ts";
+import { getPR, mergeHeld } from "../backlog/supervision.ts";
 import { runPaused } from "../shared/bakery-groups.ts";
 import { AUTO_APPROVE_STATE_CHANNEL } from "../shared/subagent-protocol.ts";
 
@@ -36,7 +36,7 @@ export function publicationInstruction(ctx: ExtensionContext, snapshot: StoreSna
 		const state = getPR(item, pr.url);
 		const feedback = state?.feedback ?? [];
 		return {
-			pr: `${pr.repository}#${pr.number}`, ready: state?.ready === true, mergeTarget: state?.merge ?? null,
+			pr: `${pr.repository}#${pr.number}`, ready: state?.ready === true, mergeTarget: mergeHeld(state) ? null : state?.merge ?? null,
 			feedbackGranted: feedback.filter(f => f.granted).length, feedbackPending: feedback.filter(f => !f.granted).length,
 			revision: state?.revision,
 		};

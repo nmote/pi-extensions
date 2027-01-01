@@ -407,7 +407,6 @@ function readCurrent(snapshot: StoreSnapshot, { item, revision }: StoredItem, me
 	lines.push(`repos: ${item.repos.join(", ")}`, `created: ${item.created} · updated: ${item.updated}`);
 	if (item.createdInSession) lines.push(`created in session: ${item.createdInSession}`);
 	lines.push(`revision: ${revision}`);
-	for (const ref of item.bakery?.pullRequests ?? []) lines.push(`PR: ${ref.url}`);
 	const supervision = describePRs(item);
 	if (supervision) lines.push(supervision);
 	const ids = (items: BacklogItem[]) => items.sort(compareItems).map((found) => found.id);

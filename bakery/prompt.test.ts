@@ -26,6 +26,7 @@ try {
 
 	// Check the scenarios available to the worker, not model compliance.
 	const policy = readFileSync(skills.find(skill => skill.name === "pr-supervision")!.filePath, "utf8");
+	assert.match(policy, /personally replies.*without another grant.*resolved.*neither.*edits A.*own authorization.*top-level comment/);
 	assert.match(policy, /26 hours old.*queued target or with its tip included.*refresh even if one job/);
 	assert.match(policy, /Two flake retries.*before restart.*Don't retry a third/);
 	assert.match(policy, /#12 still testing.*clock for #10.*expires.*merge through #11.*lacks approval.*only #10/);

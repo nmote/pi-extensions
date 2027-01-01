@@ -14,6 +14,7 @@ import { publishActivity } from "../exts/shared/bakery-groups.ts";
 import { workerLimits } from "./policy.ts";
 import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View, warningBanner } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
+import { mergedPRs, reconcile } from "./pr-refresh.ts";
 import { envelope, parseHeader } from "./protocol.ts";
 import { assignment, dependencyWarning, resumeState } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
@@ -98,21 +99,27 @@ interface Job {
 }
 
 export async function schedulerSnapshot(store: BacklogStore, now = Date.now()) {
-	function* expired(snapshot: StoreSnapshot) {
+	function* due(snapshot: StoreSnapshot) {
+		const merged = mergedPRs(snapshot);
 		for (const { item } of snapshot.items.values()) {
 			if (item.assignedTo !== "bakery" || item.status === "done" || item.status === "dropped" || snapshot.blocked?.has(item.id)) continue;
 			for (const pr of item.bakery?.supervision ?? []) {
-				if (!pr.expired && pr.deadline !== undefined && pr.deadline <= now) yield { item, pr };
+				const expired = !pr.expired && pr.deadline !== undefined && pr.deadline <= now;
+				const edge = pr.prerequisite;
+				if (expired || (edge && !edge.merged && merged.has(edge.url))) yield { item, pr, expired, merged };
 			}
 		}
 	}
 	const snapshot = await store.load();
-	if (expired(snapshot).next().done) return snapshot;
+	if (due(snapshot).next().done) return snapshot;
 	return store.withLock(async locked => {
 		const writes = new Map<string, string>();
-		for (const { item, pr } of expired(await locked.load())) {
-			pr.expired = true;
-			notifyPR(pr, "stack CI wait expired");
+		for (const { item, pr, expired, merged } of due(await locked.load())) {
+			reconcile(pr, merged);
+			if (expired) {
+				pr.expired = true;
+				notifyPR(pr, "stack CI wait expired");
+			}
 			item.updated = timestamp();
 			writes.set(item.id, formatItem(item));
 		}

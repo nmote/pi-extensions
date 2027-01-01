@@ -1,5 +1,5 @@
 import type { BacklogStore } from "../exts/backlog/store.ts";
-import { getPR, type Supervision } from "../exts/backlog/supervision.ts";
+import { getPR, mergeHeld, type Supervision } from "../exts/backlog/supervision.ts";
 import type { PullRequest } from "../exts/backlog/threads.ts";
 import { github, lookup, type Status } from "./github.ts";
 import { assigned, pausedBy, type View } from "./model.ts";
@@ -81,8 +81,11 @@ export function confirmation({ entry, displayed }: PRTarget, action: PRAction, s
 	const scope: string[] = [];
 	let permission: string;
 	if (action === "ready") permission = "mark ready";
-	else if (action === "merge") permission = `merge into ${displayed?.merge ?? target}`;
-	else {
+	else if (action === "merge") {
+		permission = `merge into ${displayed?.merge ?? target}`;
+		const edge = displayed?.prerequisite;
+		if (edge) scope.push(`Including retarget to ${edge.destination} after verified merge of ${edge.url}`);
+	} else {
 		const batch = displayed?.feedback?.filter(item => !!item.granted === revoke);
 		if (!batch?.length) throw new Error(revoke ? "No granted feedback." : "No pending feedback.");
 		permission = `act on ${batch.length} ${revoke ? "granted" : "pending"} feedback request${batch.length === 1 ? "" : "s"}`;
@@ -101,7 +104,7 @@ export function prRows(view: View, entries: Entry[]): (Row & { pr: PRTarget })[]
 		const pending = feedback.filter(item => !item.granted).length;
 		const granted = feedback.length - pending;
 		const ready = displayed?.ready ? "✓" : status?.isDraft ? "!" : "–";
-		const merge = displayed?.merge ? "✓" : status?.approvalsSatisfied && !status.isDraft ? "!" : "–";
+		const merge = mergeHeld(displayed) ? "held" : displayed?.merge ? "✓" : status?.approvalsSatisfied && !status.isDraft ? "!" : "–";
 		const counts = feedback.length ? `F!${pending}/✓${granted}` : "F–";
 		const worker = workerStatus(view, id);
 		const state = status ? status.isDraft ? "draft" : "ready" : "unknown";
@@ -113,6 +116,7 @@ export function prRows(view: View, entries: Entry[]): (Row & { pr: PRTarget })[]
 				`${repository}#${number} · ${state} · ${title}`, url,
 				...error ? [`${flag}· ${error}`] : [],
 				`Target: ${status?.target ?? "unknown"} · a ready ${ready} · m merge ${merge}${displayed?.merge ? ` into ${displayed.merge}` : ""} · ! requested / ✓ granted`,
+				...mergeHeld(displayed) ? ["Merge held pending prerequisite verification. Revoke to request fresh signoff."] : [],
 				`Feedback: f grant ${pending} pending · x revoke ${granted} granted (inspect before confirming)`,
 				...displayed?.deadline ? [`Stack CI deadline: ${new Date(displayed.deadline).toISOString()}`] : [],
 				`CI: ${status?.ci ?? "unknown"} · Review: ${status?.review ?? "unknown"} · Unresolved threads: ${status?.threads ?? "unknown"}`,
