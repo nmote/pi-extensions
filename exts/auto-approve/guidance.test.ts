@@ -219,10 +219,46 @@ try {
 	editor.controls.editor = async () => "local policy";
 	await editor.backlog(item);
 	check("backlog presets expose inherited sources without applying sandbox grants", editor.selections.at(-1)!.includes(`#${parent}: Allow Linear updates in project X (ancestor)`) && !editor.grants());
+	async function checkScope(origin: "interactive" | "bakery") {
+		const other = origin === "interactive" ? "bakery" : "interactive";
+		const main = harness();
+		for (const agent of [main, harness([], main)]) {
+			agent.ctx.hasUI = false;
+			await agent.start();
+			agent.controls.evaluate = async () => verdict("allow");
+			const label = `${origin} ${agent === main ? "parent" : "child"}`;
+			const run = (command: string) => agent.gate("", "bash", { command });
+			check(`${label} applies matching and shared allows`, !await run(`echo ok && permit-${origin}`) && !await run("permit-all") && !agent.prompts.length);
+			check(`${label} denies compound parts before allow`, (await run(`echo ok && forbid-${origin}`))?.reason.includes("deny list") &&
+				(await run("forbid-all"))?.reason.includes("deny list") && !agent.prompts.length);
+			await run(`echo ok && permit-${other}`);
+			await run(`echo ok && forbid-${other}`);
+			check(`${label} evaluates excluded allows and denies with ordered context`, agent.prompts.length === 2 && agent.prompts.every(prompt =>
+				prompt.includes("shared-first") && prompt.indexOf("shared-first") < prompt.indexOf(`only-${origin}`) && !prompt.includes(`only-${other}`)));
+		}
+	}
+	const configPath = join(temp, "extensions/auto-approve.json");
+	const original = readFileSync(configPath);
+	const scopes = ["interactive", "bakery"];
+	writeFileSync(configPath, JSON.stringify({
+		defaultMode: "auto",
+		allow: [
+			{ tool: "bash", pattern: "^permit-all$" },
+			...scopes.map(scope => ({ tool: "bash", scope, pattern: `^echo ok && (permit|forbid)-${scope}$`, allowShellOperators: true })),
+		],
+		deny: [{ tool: "bash", pattern: "^forbid-all$" }, ...scopes.map(scope => ({ tool: "bash", scope, pattern: `^forbid-${scope}$` }))],
+		context: [
+			{ tool: "bash", pattern: ".", instructions: "shared-first" },
+			...scopes.map(scope => ({ tool: "bash", scope, pattern: "^(permit|forbid)-", instructions: `only-${scope}` })),
+		],
+	}));
+	await checkScope("interactive");
 	process.env.BAKERY_DELIVERY = "branch";
 	process.env.BAKERY_ID = item;
 	process.env.BAKERY_MODE = "task";
 	try {
+		await checkScope("bakery");
+		writeFileSync(configPath, original);
 		const call = { command: "example" };
 		const bakery = harness([
 			{ type: "custom", customType: "auto-approve-mode", data: { mode: "yolo" } },

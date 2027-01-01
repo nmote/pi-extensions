@@ -172,7 +172,8 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 	const childToken = process.env[SUBAGENT_TOKEN_ENV];
 	const worker = workerId();
 	let workerError: string | undefined = "Bakery approval policy not initialized";
-	let config: AutoApproveConfig = loadConfig();
+	const origin = worker ? "bakery" : "interactive";
+	let config: AutoApproveConfig = loadConfig({ origin });
 	let mode: Mode = config.defaultMode;
 	// Session-scoped exact calls the user explicitly allowed or denied.
 	const alwaysAllow = new Set<string>();
@@ -1197,7 +1198,7 @@ export function registerAutoApprove(pi: ExtensionAPI, sandbox: GuidanceSandbox, 
 		branchGeneration++;
 		sessionId = ctx.sessionManager.getSessionId();
 		resetApprovals();
-		config = loadConfig({ seed: true });
+		config = loadConfig({ seed: true, origin });
 
 		// Restore persisted session state, then apply the CLI flag override if present.
 		const entries = ctx.sessionManager.getEntries() as Array<{

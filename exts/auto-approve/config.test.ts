@@ -116,6 +116,8 @@ try {
 			["no selector", {}],
 			["non-string selector", { toolPattern: 42 }],
 			["invalid tool regex", { toolPattern: "[" }],
+			["unknown scope", { tool: "pup_run", scope: "both" }],
+			["null scope", { tool: "pup_run", scope: null }],
 		] as const) {
 			for (const key of ["allow", "deny", "context"] as const) {
 				writeFileSync(localConfig, JSON.stringify({

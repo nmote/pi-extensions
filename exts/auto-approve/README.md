@@ -45,12 +45,15 @@ Confident Jev reviews receive a best-effort independent explanation from the sma
 
 The optional `pattern` is a separate JavaScript regex matched against the bash command, the tool's `path`, or otherwise its JSON-serialized input. The tool selector and any input pattern must both match. Bash rules require `pattern`, even when selected by `toolPattern`; allow rules reject shell operators unless `allowShellOperators` is true. Deny and context rules also inspect approximate commands within compound shell syntax.
 
-For example, add evaluator guidance for a tool family:
+Each `allow`, `deny`, or `context` rule can set `scope` to `"interactive"` or `"bakery"`. Subagents inherit their originating session's scope, even when headless. Omit `scope` for both; any other value invalidates the configuration. Roots and evaluator settings are shared.
+
+For example, add evaluator guidance only for interactive sessions and their subagents:
 
 ```json
 {
   "context": [
     {
+      "scope": "interactive",
       "toolPattern": "^pup_",
       "instructions": "Classify Datadog operations by whether they mutate remote state."
     }

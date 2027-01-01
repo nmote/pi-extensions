@@ -36,6 +36,8 @@ export function isBackend(value: unknown): value is EvaluatorBackend {
 	return typeof value === "string" && (BACKENDS as string[]).includes(value);
 }
 
+type RuleScope = "interactive" | "bakery";
+
 type ToolSelector = { tool: string; toolPattern?: never } | { tool?: never; toolPattern: string };
 
 /**
@@ -55,13 +57,14 @@ type ToolSelector = { tool: string; toolPattern?: never } | { tool?: never; tool
  *   continue matching commands with operators.
  */
 export type Matcher = ToolSelector & {
+	scope?: RuleScope;
 	pattern?: string;
 	allowShellOperators?: boolean;
 	description?: string;
 };
 
 /** A matcher that supplies trusted instructions to the safety evaluator. */
-export type ContextRule = ToolSelector & Pick<Matcher, "pattern" | "description"> & {
+export type ContextRule = ToolSelector & Pick<Matcher, "scope" | "pattern" | "description"> & {
 	instructions: string;
 };
 
@@ -172,7 +175,7 @@ function saveEvaluatorFields(fields: Record<string, unknown>, path: string): voi
 	writeFileSync(path, `${JSON.stringify({ ...raw, evaluator: { ...evaluator, ...fields } }, null, 2)}\n`);
 }
 
-function asMatchers(value: unknown): Matcher[] {
+function asMatchers(value: unknown, origin: RuleScope): Matcher[] {
 	if (!Array.isArray(value)) return [];
 	return value.filter((m): m is Matcher => {
 		if (!m || typeof m !== "object") return false;
@@ -189,7 +192,10 @@ function asMatchers(value: unknown): Matcher[] {
 				throw new ImportResolutionError('auto-approve: invalid "toolPattern" regular expression');
 			}
 		}
-		return true;
+		if (rule.scope !== undefined && rule.scope !== "interactive" && rule.scope !== "bakery") {
+			throw new ImportResolutionError('auto-approve: rule scope must be "interactive" or "bakery"');
+		}
+		return rule.scope === undefined || rule.scope === origin;
 	});
 }
 
@@ -197,8 +203,8 @@ function asStrings(value: unknown): string[] {
 	return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
-function asContextRules(value: unknown): ContextRule[] {
-	return asMatchers(value).filter(
+function asContextRules(value: unknown, origin: RuleScope): ContextRule[] {
+	return asMatchers(value, origin).filter(
 		(rule): rule is ContextRule => typeof (rule as Partial<ContextRule>).instructions === "string",
 	);
 }
@@ -259,7 +265,7 @@ export function resolveConfig(rootPath: string, homeDir: string): RawConfig {
 	});
 }
 
-export function loadConfig({ seed = false } = {}): AutoApproveConfig {
+export function loadConfig({ seed = false, origin = "interactive" }: { seed?: boolean; origin?: RuleScope } = {}): AutoApproveConfig {
 	const path = configPath();
 	let raw: RawConfig;
 	let policy: Pick<AutoApproveConfig, "allow" | "deny" | "context">;
@@ -269,7 +275,11 @@ export function loadConfig({ seed = false } = {}): AutoApproveConfig {
 		defaults = engineDefaults();
 		if (seed) seedConfig(path);
 		raw = configExists(path) ? resolveConfig(path, homedir()) : {};
-		policy = { allow: asMatchers(raw.allow), deny: asMatchers(raw.deny), context: asContextRules(raw.context) };
+		policy = {
+			allow: asMatchers(raw.allow, origin),
+			deny: asMatchers(raw.deny, origin),
+			context: asContextRules(raw.context, origin),
+		};
 	} catch (error) {
 		// A partial or unavailable policy cannot grant permissions.
 		console.error(`auto-approve: configuration unavailable, failing closed to manual mode: ${error instanceof Error ? error.message : String(error)}`);
