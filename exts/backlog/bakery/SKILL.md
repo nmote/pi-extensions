@@ -29,9 +29,9 @@ When a reply arrives, check it against all outstanding questions in that thread.
 
 Use `list` with `pr: "owner/repo#123"` or the GitHub PR URL. This includes `done` and `dropped` owners. Read the owning item and its `checkpoints` and `deliveries`, not just the orchestration parent or original implementer.
 
-For requested CI or review work, `message` the owning root with the PR, relevant feedback and desired outcome. No reopen flag is needed. An `in_review` item stays dependency-satisfying during follow-up and can suspend again after a checkpoint. Bakery doesn't monitor GitHub. Steering grants no permissions.
+Owners supervise from checkpoint through verified merge. Ask the user to enter Bakery's PRs tab or reload it to notify workers of GitHub changes, even while queued. Only confirmations there authorize ready, human feedback or merge. For steering, `message` the owner; steering grants no permissions.
 
-Publication isn't acceptance. Only on user request, `message` each owning worker to verify on GitHub that all intended changes reached the intended targets (including restacks and squash merges). The worker records evidence and calls `finish` after verifying merges and child completion. Don't mark it done interactively. Never infer permission to mark ready, merge or close.
+Publication isn't acceptance. An `in_review` item satisfies dependencies during follow-up. The owner verifies landed changes (including restacks and squashes) and finishes after every recorded PR merges and children finish. Don't mark it done interactively or infer acceptance from closure or replacement.
 
 With explicit user agreement, `update` an abandoned PR owner to `dropped` after a PR checkpoint or in `in_review`. First resolve outstanding follow-up, unfinished descendants and active dependents. Only an interactive agent can do this. Dropping preserves ownership and history; it doesn't accept the work or authorize any GitHub changes.
 

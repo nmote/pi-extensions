@@ -1,5 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { BacklogItem, StoreSnapshot } from "../exts/backlog/store.ts";
+import { describePRs } from "../exts/backlog/supervision.ts";
 import type { briefing } from "../exts/backlog/task.ts";
 import { messageText, pending, unread, type wakeReason } from "../exts/backlog/threads.ts";
 import { supervisor } from "../exts/bakery/start.ts";
@@ -7,11 +8,8 @@ import { type deliveryMode, dependencyBlock } from "./model.ts";
 import { parseHeader } from "./protocol.ts";
 
 const publication = `## PR delivery
-- You own delivery and follow-up for this home repository only, including handed-off work. Before publishing, recheck assignment and delivery policy; require satisfied dependencies and validation. Respect protections and user restrictions. Respect repository templates. Never land, mark ready, merge or close PRs.
-- Publish drafts. Choose one PR, independent PRs, stacks or a mixture. Check gh stack availability. Stack only with gh stack; if unavailable keep independent PRs separate and consolidate dependent work or defer until prerequisites merge. Coordinate stacks with the orchestration root.
-- If gh stack is unavailable and consolidation is inappropriate, finish independent work first. When only a merge blocks publication, name the PR, explain why it blocks and ask the user to reply once merged. Use ask (ordinary Inbox question) or escalate through your supervisor with needsReply. Call suspend alone on the outstanding request; don't poll. On resumption, independently verify the merge on GitHub and reconcile before proceeding. A reply isn't proof of merge.
-- Before retrying or restacking, reconcile recorded deliveries, local work and GitHub by branch, PR and diff. Check for merges including squashes. Avoid duplicates and lost work. Investigate unexpected heads and closed-unmerged PRs; don't overwrite or assume acceptance. Update only this item's PRs, preserving readiness even after a human marks ready. For non-fast-forward restacks use force-with-lease with an explicitly verified expected remote SHA.
-- Verify publication, base and intended head on GitHub. Return to the clean task branch. Supply pullRequests for this delivery and record per-PR bases, head SHAs and checks in evidence. Deliver complete drafts and suspend for interactive steering. Don't monitor GitHub. Checkpoint requested fixes. Only on request, independently verify all owned PRs merged as intended and finish with merged URLs and evidence. Escalate abandonment; closure isn't acceptance.`;
+- Publish independently reviewable, mergeable drafts in this home only. Follow pr-supervision from publication (including checkpoints) through verified merge while continuing implementation.
+- Only user confirmations in Bakery's PRs tab authorize ready, actionable human feedback and merge separately. Recheck current grants and GitHub before acting. Never poll, close PRs or land locally.`;
 
 export function workerInstructions(pr: boolean) {
 	return `## Bakery worker
@@ -73,6 +71,7 @@ function wakeInstruction({ wake }: Wait) {
 	switch (wake) {
 		case "exhausted": return "Your wait ended without a new reply or child delivery. Reassess blockers and continue available work.";
 		case "question": return "Review the thread update. Continue available work, or suspend again if still waiting with nothing else to do.";
+		case "pr": return "Recheck current PR state and grants, then continue available work.";
 		case "handoff": return "Review child progress before continuing dependent work.";
 		case "answer": return "Review the answer and continue the affected work.";
 		default: return "Reassess what remains blocked and continue available work.";
@@ -94,6 +93,7 @@ export function assignment(item: BacklogItem, snapshot: StoreSnapshot, update: R
 			? "Implementation delivered. Checkpoint follow-up; verify remaining responsibilities before finish."
 			: "Responsibility restored without delivery evidence. Reconcile prior work and verify before delivery."),
 		update.recovery,
+		describePRs(item),
 	];
 	if (resume) {
 		if (resume === "paused") parts.push("Pause lifted. Read progress notes and inspect the worktree before continuing.");
