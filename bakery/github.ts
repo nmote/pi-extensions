@@ -154,6 +154,7 @@ export async function lookup(ref: PullRequest, fetch: FetchPage, signal: AbortSi
 	async function collect(page: Page, thread?: any) {
 		const nodes: any[] = [];
 		const seen = new Set<string>();
+		const ids = new Set<string>();
 		let current = pr, node = thread;
 		let total: number | undefined;
 		for (;;) {
@@ -161,9 +162,16 @@ export async function lookup(ref: PullRequest, fetch: FetchPage, signal: AbortSi
 				: page === "baseRef" ? current.baseRef?.rules : current[page];
 			const { pageInfo, totalCount } = connection ?? {};
 			if (!Array.isArray(connection?.nodes) || typeof pageInfo?.hasNextPage !== "boolean") throw new Error("Missing connection");
+			if (!Number.isSafeInteger(totalCount) || totalCount < 0) throw new Error("Missing count");
 			total ??= totalCount;
-			nodes.push(...connection.nodes);
-			if (totalCount !== total || (!pageInfo.hasNextPage && total !== undefined && nodes.length !== total)) throw new Error("Incomplete page");
+			for (const entry of connection.nodes) {
+				if (page !== "baseRef") {
+					if (!present(entry?.id) || ids.has(entry.id)) throw new Error("Missing or repeated identity");
+					ids.add(entry.id);
+				}
+				nodes.push(entry);
+			}
+			if (totalCount !== total || nodes.length > totalCount || (!pageInfo.hasNextPage && nodes.length !== total)) throw new Error("Incomplete page");
 			if (!pageInfo.hasNextPage) return nodes;
 			const cursor = pageInfo.endCursor;
 			if (!present(cursor) || seen.has(cursor)) throw new Error("Invalid cursor");

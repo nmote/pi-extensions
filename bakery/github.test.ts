@@ -4,7 +4,7 @@ import { lookup, type FetchPage } from "./github.ts";
 const ref = { repository: "org/project", number: 7, url: "https://github.com/org/project/pull/7" };
 const signal = new AbortController().signal;
 const now = "2026-12-11T00:00:00Z", later = "2026-12-11T01:00:00Z";
-const page = (nodes: unknown[] = [], endCursor?: string) => ({ nodes, pageInfo: { hasNextPage: !!endCursor, endCursor } });
+const page = (nodes: unknown[] = [], endCursor?: string, totalCount = nodes.length + (endCursor ? 1 : 0)) => ({ nodes, totalCount, pageInfo: { hasNextPage: !!endCursor, endCursor } });
 const commits = (contexts: ReturnType<typeof page>, oid = "abc") => ({ nodes: [{ commit: { oid, statusCheckRollup: { state: "FAILURE", contexts } } }] });
 const pr = {
 	state: "OPEN", title: "Patch", updatedAt: now, isDraft: false, headRefName: "patch", baseRefName: "main", headRefOid: "abc",
@@ -22,10 +22,10 @@ const once = (fields: object) => lookup(ref, async () => response(fields), signa
 	const retry = { ...check, id: "retry", startedAt: later, status: "IN_PROGRESS" };
 	const final = { ...status, createdAt: later, id: "final", state: "SUCCESS" };
 	const fetch: FetchPage = async (_, __, cursor, field) => {
-		if (!cursor) return response({ commits: commits(page([...jobs, check], "more")) });
+		if (!cursor) return response({ commits: commits(page([...jobs, check], "more", 103)) });
 		assert.equal(field, "commits");
 		assert.equal(cursor, "more");
-		return response({ commits: commits(page([retry, status, final])) });
+		return response({ commits: commits(page([retry, status, final], undefined, 103)) });
 	};
 	const running = await lookup(ref, fetch, signal);
 	assert.equal(running.ci, "failure");
@@ -45,6 +45,8 @@ const once = (fields: object) => lookup(ref, async () => response(fields), signa
 	}
 	final.state = "PENDING";
 	assert.equal((await lookup(ref, fetch, signal)).ciSettled, undefined);
+	const duplicate = await lookup(ref, async (_, __, cursor) => response({ commits: commits(page([check], cursor ? undefined : "next", 2)) }), signal);
+	assert.ok(duplicate.error && duplicate.feedback && !duplicate.ciSettled);
 	const partial = await once({ commits: commits(page([check]), "other") });
 	assert.ok(partial.error && partial.feedback && !partial.ciSettled);
 	await assert.rejects(lookup(ref, async (_, __, cursor) => cursor ? response({ headRefOid: "other" })
