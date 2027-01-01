@@ -5,16 +5,18 @@ import { join } from "node:path";
 import { restoreResponsibility } from "../exts/backlog/operations.ts";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
-import { sendMessage, suspend, takeUpdates } from "../exts/backlog/threads.ts";
+import { suspend, takeUpdates } from "../exts/backlog/threads.ts";
 import { deliver } from "../exts/bakery/delivery.ts";
 import { checkout } from "../exts/bakery/local.ts";
 import { schedule } from "./model.ts";
+import { persistRefresh } from "./pr-refresh.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-review-")));
 const store = new BacklogStore(join(home, "backlog"));
 const local = join(home, "local"), remote = join(home, "remote");
 const root = "aaaaaa", handoff = "bbbbbb", owner = "cccccc";
 const pr = { repository: "org/repo", number: 1, url: "https://github.com/org/repo/pull/1" };
+const next = { ...pr, number: 2, url: "https://github.com/org/repo/pull/2" };
 const evidence = { summary: "implemented", validation: "verified", integration: "accepted" };
 const ready = async () => schedule(await store.load(), new Map()).candidates.map(c => c.id);
 const read = async (id: string) => (await store.load()).items.get(id)!.item;
@@ -39,9 +41,9 @@ try {
 	branch("add", "result");
 	branch("commit", "-qm", "implement");
 	checkout(join(home, root))("merge", "--ff-only", `bakery-${handoff}`);
-	async function publish(id: string, action: "deliver" | "finish") {
+	async function publish(id: string, action: "checkpoint" | "deliver" | "finish") {
 		const mode = process.env.BAKERY_DELIVERY = id === root ? "local" : id === owner ? "pr" : "branch";
-		const refs = id !== owner ? {} : action === "deliver" ? { pullRequests: [pr] } : { merged: [pr.url] };
+		const refs = id !== owner ? {} : action === "finish" ? { merged: [pr.url, next.url] } : { pullRequests: [action === "checkpoint" ? pr : next] };
 		const attempt = (prepared?: string) => mutateTask(store, id, (item, snapshot) =>
 			deliver(item, snapshot, join(home, id), { ...evidence, ...refs }, action, mode === "local" ? "main" : undefined, prepared));
 		const result = await attempt();
@@ -54,6 +56,14 @@ try {
 	});
 	await sleep(root);
 	await sleep(handoff);
+	const merged = async (url: string) => persistRefresh(store, { snapshot: await store.load() }, [{ id: owner, url,
+		status: { state: "MERGED", head: "sha", headRef: "topic", target: "main", title: "PR", updatedAt: "1", isDraft: false,
+			ci: "success", review: "approved", mergeable: "unknown", threads: 0, fetched: 1, approvalsSatisfied: true } }], new AbortController().signal);
+	await publish(owner, "checkpoint");
+	await merged(pr.url);
+	assert.match(await resume(owner), /PR update .*merged/);
+	assert.equal((await read(owner)).status, "in_progress");
+	checkout(join(home, owner))("commit", "--allow-empty", "-qm", "second increment");
 	await publish(owner, "deliver");
 	assert((await ready()).includes(owner), "delivery survives restart before suspend");
 	await sleep(owner);
@@ -66,10 +76,12 @@ try {
 	}
 	assert.deepEqual(await ready(), []);
 	checkout(local)("commit", "--allow-empty", "-qm", "unrelated");
-	await mutateTask(store, owner, (_, snapshot) => sendMessage(snapshot, "session:operator", owner, "Verify merge"));
+	await merged(pr.url);
+	assert.deepEqual(await ready(), [], "acknowledged merge doesn't wake the remaining stack");
+	await merged(next.url);
 	for (const id of [owner, handoff, root]) {
 		assert.deepEqual(await ready(), [id]);
-		assert.match(await resume(id), id === owner ? /Verify merge/ : /Child .* done:/);
+		assert.match(await resume(id), id === owner ? /PR update .*merged/ : /Child .* done:/);
 		await publish(id, "finish");
 		assert.equal((await read(id)).bakery?.deliveries?.length, 1);
 	}

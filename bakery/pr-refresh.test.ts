@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
+import { confirmPR, getPR, ownedPR } from "../exts/backlog/supervision.ts";
+import { acknowledge, briefing, mutateTask, steering } from "../exts/backlog/task.ts";
+import type { Status } from "./github.ts";
+import { persistRefresh } from "./pr-refresh.ts";
+
+const lower = "aaaaaa", upper = "bbbbbb";
+const url = (id: string) => `https://github.com/org/repo/pull/${id === lower ? 1 : 2}`;
+function result(id: string, changes: Partial<Status> = {}) {
+	const status: Status = { state: "OPEN", head: "sha", headRef: id, target: id === upper ? lower : "main", title: "PR", updatedAt: "1",
+		isDraft: true, ci: "pending", review: "waiting", mergeable: "unknown", threads: 0, fetched: 1, approvalsSatisfied: false, ...changes };
+	return { id, url: url(id), status };
+}
+async function fixture(t: TestContext) {
+	const dir = mkdtempSync(join(tmpdir(), "pr-refresh-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const store = new BacklogStore(dir);
+	for (const id of [lower, upper]) {
+		const item: BacklogItem = { id, title: id, body: "", repos: [dir], assignedTo: "bakery", created: "1", updated: "1", status: "in_progress",
+			bakery: { pullRequests: [{ repository: "org/repo", number: id === lower ? 1 : 2, url: url(id) }] } };
+		if (id === upper) ownedPR(item, url(id)).prerequisite = { url: url(lower), destination: "main" };
+		await store.commit(new Map([[id, formatItem(item)]]), []);
+	}
+	const refresh = async (...results: ReturnType<typeof result>[]) => persistRefresh(store, { snapshot: await store.load() }, results, new AbortController().signal);
+	const read = async (id: string) => getPR((await store.load()).items.get(id)!.item, url(id))!;
+	const ack = (id: string) => mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, briefing(item, snapshot).receipt));
+	await refresh(result(lower), result(upper));
+	return { store, refresh, read, ack };
+}
+
+test("PR receipts survive restart, duplicate refresh, ABA and superseded writes", async t => {
+	const { store, refresh, read, ack } = await fixture(t);
+	await ack(lower);
+	const original = { snapshot: await store.load() };
+	await refresh(result(lower, { feedback: "A", queued: true }));
+	const [full, updates, steer] = await mutateTask(store, lower, (item, snapshot) => [briefing(item, snapshot).receipt,
+		briefing(item, snapshot, "updates").receipt, steering(item, snapshot)[0].receipt]);
+	await refresh(result(lower, { feedback: "B" }));
+	await refresh(result(lower, { feedback: "A" }));
+	await persistRefresh(store, original, [result(lower, { head: "stale" })], new AbortController().signal);
+	await mutateTask(new BacklogStore(store.dir), lower, (item, snapshot) => {
+		acknowledge(item, snapshot, full);
+		acknowledge(item, snapshot, updates, "updates");
+		acknowledge(item, snapshot, steer, "steer");
+	});
+	const pending = (await read(lower)).pending;
+	assert.deepEqual(pending?.categories, ["feedback"]);
+	await refresh(result(lower, { title: "edited", error: "partial" }));
+	assert.deepEqual((await read(lower)).pending, pending);
+	await refresh(result(lower, { queued: false, ciSettled: "retry" }));
+	assert.deepEqual((await read(lower)).pending?.categories, ["feedback", "queue removal", "ci"]);
+	await mutateTask(store, lower, (item, snapshot) => acknowledge(item, snapshot, steering(item, snapshot)[0].receipt, "steer"));
+	await refresh(result(lower, { queued: true, ciSettled: "retry" }));
+	assert.equal((await read(lower)).pending, undefined);
+});
+
+test("only a recorded merged base preserves signoff across retargeting; closure isn't completion", async t => {
+	const { store, refresh, read, ack } = await fixture(t);
+	const grant = async () => confirmPR(store, upper, url(upper), await read(upper), "merge");
+	await grant();
+	await ack(upper);
+	await refresh(result(upper, { target: "main", head: "restacked" }), result(lower, { state: "MERGED" }));
+	const pr = await read(upper);
+	assert.equal(pr.merge, "main");
+	assert(pr.pending?.categories.includes(`prerequisite merged: ${url(lower)}`));
+	await ack(upper);
+	await refresh(result(upper, { target: "other" }));
+	assert.equal((await read(upper)).merge, undefined);
+	await assert.rejects(confirmPR(store, upper, url(upper), pr, "merge"), /changed/);
+	await refresh(result(upper, { state: "CLOSED" }));
+	await ack(upper);
+	await refresh(result(upper, { state: "CLOSED", head: "different" }));
+	assert.equal((await read(upper)).pending, undefined);
+	await refresh(result(upper));
+	assert((await read(upper)).pending?.categories.includes("open"));
+});
