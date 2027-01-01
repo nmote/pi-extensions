@@ -15,7 +15,7 @@ export function stalled(snapshot: StoreSnapshot, requests: Pending[], idle: Map<
 			.map(id => ({ id, via: "requires" }));
 		const any: Edge[] = [];
 		if (waiting) {
-			if (item.bakery?.pullRequests?.length) any.push({ id: "human", via: "awaits PR steering from" });
+			if (item.bakery?.pullRequests?.length) any.push({ id: "human", via: "awaits PR refresh or authorization from" });
 			for (const q of requests) if (q.origin === id) {
 				any.push({ id: q.recipient, via: `needs answer to ${q.thread.id} from`, message: q.recipient !== "human" });
 			}

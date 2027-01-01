@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
+import { supervisionSchema } from "./pr-state.ts";
 import { validatePullRequests } from "./pull-requests.ts";
 import type { BacklogItem, StoreSnapshot } from "./store.ts";
 
@@ -10,7 +11,7 @@ const session = Type.String({ pattern: "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" });
 const ref = Type.String({ pattern: "^[^-\\s][^\\s\\x00-\\x1f]*$" });
 const count = Type.Integer({ minimum: 0 });
 const legacyUntil = Type.Enum(["question_answered", "child_completed"]);
-const wakeKind = Type.Enum(["answer", "handoff", "question", "exhausted"]);
+const wakeKind = Type.Enum(["answer", "handoff", "question", "pr", "exhausted"]);
 const threadKind = Type.Enum(["question", "guidance_change"]);
 const threadSchema = Type.Object({
 	id: text, kind: threadKind,
@@ -25,6 +26,7 @@ const threadSchema = Type.Object({
 export const pullRequestSchema = Type.Object({ repository: text, number: Type.Integer({ minimum: 1 }), url: text }, strict);
 export type PullRequest = Static<typeof pullRequestSchema>;
 const bakerySchema = Type.Object({
+	supervision: Type.Optional(Type.Array(supervisionSchema)),
 	pullRequests: Type.Optional(Type.Array(pullRequestSchema)),
 	followUp: Type.Optional(Type.Boolean()),
 	handoffTo: Type.Optional(Type.String({ pattern: "^[0-9a-hjkmnp-tv-z]{6}$" })),
@@ -570,8 +572,20 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 				data.seenChildren = [...(data.seenChildren ?? []).filter(s => s.id !== id), position];
 			} });
 	}
-	const events = [...questions, ...answers, ...children, ...info];
-	return { events, review, incoming: questions.length + info.length, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
+	const prs: Update[] = [];
+	for (const { url, pending } of item.bakery?.supervision ?? []) {
+		if (!pending) continue;
+		prs.push({ identity: ["pr", url, pending.version], latest: `pr:${url}`,
+			text: `PR update ${url}: ${pending.categories.join(", ")}. Check current grants and GitHub before acting.`,
+			accept: data => {
+				const pr = data.supervision?.find(p => p.url === url);
+				if (pr?.pending?.version !== pending.version) return;
+				if (data.wait) data.wait.ready ??= "pr";
+				delete pr.pending;
+			} });
+	}
+	const events = [...questions, ...answers, ...children, ...prs, ...info];
+	return { events, prs, review, incoming: questions.length + info.length, seenQuestions, answers, children, seenAnswers, seenChildren, seenCheckpoints, outstanding, unfinished };
 }
 
 export function suspend(snapshot: StoreSnapshot, id: string, reason: string): boolean {
@@ -599,6 +613,7 @@ function ready(wait: NonNullable<BakeryData["wait"]>, changes: ReturnType<typeof
 	if (wait.ready === true) return wait.until === "child_completed" ? "handoff" : "answer";
 	if (wait.ready) return wait.ready;
 	if (changes.answers.length) return "answer";
+	if (changes.prs.length) return "pr";
 	if (!changes.outstanding && !changes.unfinished && !(wait.review && changes.review)) return "exhausted";
 }
 
@@ -617,6 +632,7 @@ export function takeUpdates(snapshot: StoreSnapshot, id: string): string[] {
 	const changes = observations(snapshot, item);
 	// Reading updates must not consume a wake while a worker is shutting down.
 	if (data.wait) data.wait.ready = ready(data.wait, changes);
+	for (const event of changes.prs) event.accept!(data);
 	data.seenQuestions = changes.seenQuestions;
 	data.seenAnswers = changes.seenAnswers;
 	data.seenChildren = changes.seenChildren;

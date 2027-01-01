@@ -68,7 +68,7 @@ export function warningBanner(view: Pick<View, "warnings" | "conflicts">) {
 
 export function assigned(item?: BacklogItem, fresh?: ReadonlySet<string>) {
 	return item?.assignedTo === "bakery" && (item.status === "open" || item.status === "in_progress" ||
-		(item.status === "in_review" && (!!item.bakery?.followUp || !!fresh?.has(item.id))));
+		(item.status === "in_review" && (!!item.bakery?.followUp || !!fresh?.has(item.id) || !!item.bakery?.supervision?.some(pr => pr.pending) || item.bakery?.wait?.ready === "pr")));
 }
 
 export function isExecutionRoot(snapshot: StoreSnapshot, item: BacklogItem) {

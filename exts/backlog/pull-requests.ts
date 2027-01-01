@@ -26,6 +26,11 @@ function canonical(refs: PullRequest[]): PullRequest[] {
 export function validatePullRequests(data: BakeryData) {
 	if (data.pullRequests) data.pullRequests = canonical(data.pullRequests);
 	const owned = new Set(data.pullRequests?.map(ref => ref.url));
+	const supervised = new Set<string>();
+	for (const { url } of data.supervision ?? []) {
+		if (!owned.has(url) || supervised.has(url)) throw new Error(`Invalid supervised PR: ${url}`);
+		supervised.add(url);
+	}
 	for (const record of [...data.checkpoints ?? [], ...data.deliveries ?? []]) {
 		if (!record.pullRequests) continue;
 		record.pullRequests = canonical(record.pullRequests);
