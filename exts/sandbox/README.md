@@ -26,6 +26,8 @@ Agent Bash and Vibe use a private `$TMPDIR/pi` directory with or without sandbox
 
 - Reads are allowed except home directories, common user mounts and `denyReadRoots`. Nonstandard mounts may need explicit denials.
 - The session cwd is writable, as is a child's approved cwd for that child. Auto-approve's configured read/write roots (including `/tmp` from `builtin:defaults`) also apply here. Pi installation resources, `<agent-dir>/bin` and global skills are readable.
+- A registered linked worktree gets read/write access to the primary checkout’s entire shared `.git`, including refs, config and sibling administrative state, **not** other working files. Shared hooks remain write-denied. An overlapping `denyReadRoots` entry suppresses this automatic grant. Independent grants still apply.
+- Pi checks registration and reciprocal Git pointers at launch, including for supervised agents. Pool slots require the active logical `/wt #ID` claim and matching ownership token. A changed checkout or claim requires reload. This access appears in `/sandbox show`, not saved guidance.
 - Roots are literal files or directories, not globs. Write includes read. A grant reopens its scope inside a denied tree; a narrower denial protects that subtree. Unsupported combinations fail closed.
 - The backlog directory (`PI_BACKLOG_DIR` or `<agent-dir>/backlog`) is write-denied even under writable roots, including child working directories and guidance grants. Use the host `backlog` tool for mutations.
 - Sandbox grants don't authorize tool calls. Approval, including `/auto yolo`, doesn't bypass the sandbox. A configuration or startup error blocks covered calls. Fix and reload, or explicitly disable sandboxing.
@@ -34,7 +36,7 @@ Pi shell and filesystem results include a note when macOS reports a filesystem d
 
 ## Testing
 
-Run `npm test -- exts/sandbox` in a normal macOS terminal outside sandboxed Pi. If macOS denies nested `sandbox_apply` during the probe, only the live enforcement test skips. GitHub Actions requires the probe to succeed on macOS.
+Run `npm test -- exts/sandbox` in a normal macOS terminal outside sandboxed Pi. If macOS denies nested `sandbox_apply` during the probe, only live enforcement tests skip. GitHub Actions requires the probe to succeed on macOS.
 
 ## Requirements and limits
 

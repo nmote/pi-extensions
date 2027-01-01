@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { checkAdditions, handoffCommit, handoffFormat, withRepoLock } from "../bakery/local.ts";
 import { inUse } from "./use.ts";
+import { marker, registrations, validToken } from "./metadata.ts";
 import { releaseEligibility } from "./eligibility.ts";
 import { realPathOf } from "../auto-approve/realpath.ts";
 import { repoLabel } from "../backlog/repo.ts";
@@ -42,7 +43,6 @@ export interface Repository {
 }
 
 const validName = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/;
-const marker = "pi-worktree";
 
 async function ownership(root: string, tree: Worktree): Promise<Worktree["managed"]> {
 	const { path } = tree;
@@ -61,7 +61,7 @@ async function ownership(root: string, tree: Worktree): Promise<Worktree["manage
 		const stat = await lstat(file);
 		if (!stat.isFile() || stat.nlink !== 1) return;
 		const token = await readFile(file, "utf8");
-		if (token.startsWith(`${name}\n`) && /^[0-9a-f-]{36}$/.test(token.slice(name.length + 1))) {
+		if (validToken(name, token)) {
 			tree.recent = stat.mtimeMs;
 			return { name, token };
 		}
@@ -95,13 +95,7 @@ async function claims(root: string, trees: Worktree[]) {
 
 export async function repository(cwd: string): Promise<Repository> {
 	const current = await realpath(await git(cwd, "rev-parse", "--show-toplevel"));
-	const records = (await git(current, "worktree", "list", "--porcelain", "-z")).split("\0\0").filter(Boolean);
-	const trees: Worktree[] = records.map(record => {
-		const [first, ...fields] = record.split("\0");
-		const field = (key: string) => fields.find(f => f.startsWith(`${key} `))?.slice(key.length + 1);
-		return { path: first.slice("worktree ".length), head: field("HEAD") ?? "", branch: field("branch")?.replace(/^refs\/heads\//, ""),
-			locked: fields.includes("locked") || field("locked") !== undefined };
-	});
+	const trees: Worktree[] = registrations(await git(current, "worktree", "list", "--porcelain", "-z"));
 	const root = trees[0].path;
 	if (!trees.some(tree => tree.path === current) || await git(current, "rev-parse", "--path-format=absolute", "--git-common-dir") !== join(root, ".git")) {
 		throw new Error("Expected a repository with a primary checkout and a shared .git directory");

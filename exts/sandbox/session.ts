@@ -2,6 +2,7 @@ import { workerId } from "../backlog/task.ts";
 import { backlogDir } from "../backlog/store.ts";
 import { complete } from "../shared/completions.ts";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -15,6 +16,7 @@ import { loadSandboxConfig } from "./config.ts";
 import { buildPolicy, validatePolicy, type Policy, type Roots } from "./policy.ts";
 import { SandboxRuntime, type Wrapper } from "./runtime.ts";
 import { toolTempDir } from "./temp.ts";
+import { linkedWorktree } from "./worktree.ts";
 
 const empty: Roots = { readRoots: [], writeRoots: [] };
 const overrideEntry = "sandbox-override";
@@ -46,6 +48,7 @@ export class SandboxSession implements Supervisor {
 	private ctx?: ExtensionContext;
 	private inputs?: NonNullable<Snapshot["policy"]>;
 	private base?: Policy;
+	private worktree?: ReturnType<typeof linkedWorktree>;
 	private runtime?: SandboxRuntime;
 	private ready?: Promise<void>;
 	private error?: string;
@@ -95,7 +98,7 @@ export class SandboxSession implements Supervisor {
 	stop(): void {
 		this.revision = randomUUID();
 		this.runtime?.close();
-		this.runtime = this.ready = this.ctx = this.inputs = this.base = undefined;
+		this.runtime = this.ready = this.ctx = this.inputs = this.base = this.worktree = undefined;
 		this.state = "failed";
 	}
 
@@ -122,6 +125,10 @@ export class SandboxSession implements Supervisor {
 			if (!this.inputs) throw new Error("Invalid configuration; correct it and reload");
 			const mismatch = this.coverageError();
 			if (mismatch) throw new Error(mismatch);
+			if (process.platform === "darwin" && !("sharedGit" in this.inputs)) {
+				this.worktree = linkedWorktree(cwd);
+				this.inputs.sharedGit = this.worktree?.common;
+			}
 			this.inputs.runtime = { readRoots: trustedReads(this.pi, cwd), writeRoots: [toolTempDir()] };
 			this.base = buildPolicy({ cwd, ...this.inputs });
 			this.runtime ??= new SandboxRuntime();
@@ -174,6 +181,9 @@ export class SandboxSession implements Supervisor {
 		if (!this.enabled) return { generation: this.revision, cwd, policy: null };
 		if (!this.base || !this.inputs) throw new Error("No sandbox policy");
 		validatePolicy(this.base);
+		if (this.worktree && !isDeepStrictEqual(this.worktree, linkedWorktree(this.ctx.cwd))) {
+			throw new Error("Sandbox worktree changed. Reload to review the policy.");
+		}
 		const policy = structuredClone(this.inputs);
 		if (cwd !== this.ctx.cwd) policy.runtime.writeRoots.push(this.ctx.cwd, cwd);
 		return { generation: this.revision, cwd: this.ctx.cwd, policy };

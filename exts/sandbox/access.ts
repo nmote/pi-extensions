@@ -28,7 +28,7 @@ export interface SandboxAccess {
 export interface Snapshot {
 	generation: string;
 	cwd: string;
-	policy: { auto: Roots; config: SandboxConfig; grants: Roots; runtime: Roots; backlog: string } | null;
+	policy: { auto: Roots; config: SandboxConfig; grants: Roots; runtime: Roots; backlog: string; sharedGit?: string } | null;
 }
 
 export interface Supervisor extends SandboxAccess {

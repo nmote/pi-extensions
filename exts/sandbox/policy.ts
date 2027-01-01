@@ -20,6 +20,7 @@ interface Inputs {
 	grants: Roots;
 	runtime: Roots;
 	backlog?: string;
+	sharedGit?: string;
 	platform?: NodeJS.Platform;
 	home?: string;
 }
@@ -53,7 +54,7 @@ export function grantIdentity(cwd: string, target: string | undefined): string |
 
 const data = "/System/Volumes/Data";
 
-export function buildPolicy({ cwd, auto, config, grants, runtime, backlog = backlogDir(), platform = process.platform, home = homedir() }: Inputs): Policy {
+export function buildPolicy({ cwd, auto, config, grants, runtime, sharedGit, backlog = backlogDir(), platform = process.platform, home = homedir() }: Inputs): Policy {
 	const targets: Policy["targets"] = new Map();
 	const lists: Record<PolicyList, Map<string, Set<string>>> = {
 		denyRead: new Map(), allowRead: new Map(), allowWrite: new Map(), denyWrite: new Map(),
@@ -86,6 +87,17 @@ export function buildPolicy({ cwd, auto, config, grants, runtime, backlog = back
 	include("denyRead", platformRoots(platform), `platform:${platform}`);
 	include("denyRead", [home], "home");
 	include("denyRead", config.denyReadRoots, "config.denyReadRoots");
+	if (platform === "darwin" && sharedGit) {
+		const git = sharedGit.toLowerCase();
+		const denied = [...lists.denyRead].some(([deny, sources]) => sources.has("config.denyReadRoots") &&
+			(contains(deny.toLowerCase(), git) || contains(git, deny.toLowerCase())));
+		if (!denied) {
+			include("allowWrite", [sharedGit], "linked worktree: shared .git");
+			if (targets.get(sharedGit) !== sharedGit) throw new Error("Shared Git directory changed");
+		}
+		// SRT's mandatory hooks rule is scoped to the launch cwd.
+		include("denyWrite", [resolve(sharedGit, "hooks")], "linked worktree: Git hooks");
+	}
 	// SRT applies literal write denies after grants and pins their ancestors against moves.
 	include("denyWrite", [backlog], "backlog");
 	include("allowWrite", [cwd], "cwd");
