@@ -29,7 +29,7 @@ When a reply arrives, check it against all outstanding questions in that thread.
 
 Use `list` with `pr: "owner/repo#123"` or the GitHub PR URL. This includes `done` and `dropped` owners. Read the owning item and its `checkpoints` and `deliveries`, not just the orchestration parent or original implementer.
 
-Owners supervise from checkpoint through verified merge. Ask the user to enter Bakery's PRs tab or reload it to notify workers of GitHub changes, even while queued. Only confirmations there authorize ready, human feedback or merge. For steering, `message` the owner; steering grants no permissions.
+Owners supervise from checkpoint through verified merge. Bakery checks outstanding PRs every two minutes and notifies owners of changes. Only confirmations in Bakery's PRs tab authorize ready, human feedback or merge. For steering, `message` the owner; steering grants no permissions.
 
 Publication isn't acceptance. An `in_review` item satisfies dependencies during follow-up. The owner verifies landed changes (including restacks and squashes) and finishes after every recorded PR merges and children finish. Don't mark it done interactively or infer acceptance from closure or replacement.
 
