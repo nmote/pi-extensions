@@ -1,7 +1,7 @@
-import type { BacklogStore } from "../exts/backlog/store.ts";
+import type { BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
 import { getPR, mergeHeld, type Supervision } from "../exts/backlog/supervision.ts";
 import type { PullRequest } from "../exts/backlog/threads.ts";
-import { github, lookup, type Status } from "./github.ts";
+import type { Status } from "./github.ts";
 import { assigned, pausedBy, type View } from "./model.ts";
 import { persistRefresh } from "./pr-refresh.ts";
 import { plain, type Row } from "./views.ts";
@@ -14,15 +14,19 @@ export interface Entry extends PullRequest {
 
 export type Lookup = (ref: PullRequest, signal: AbortSignal) => Promise<Status>;
 
-export async function refreshPRs(store: BacklogStore, previous: Entry[], signal: AbortSignal,
-	fetch: Lookup = (ref, signal) => lookup(ref, github, signal)) {
-	const snapshot = await store.load();
-	const prior = new Map(previous.map(entry => [entry.url, entry.status]));
+export function outstanding(snapshot: StoreSnapshot) {
 	const pending: Entry[] = [];
 	for (const { item } of snapshot.items.values()) {
 		if (item.assignedTo !== "bakery" || item.status === "done" || item.status === "dropped") continue;
-		for (const ref of item.bakery?.pullRequests ?? []) pending.push({ ...ref, id: item.id });
+		for (const ref of item.bakery?.pullRequests ?? []) {
+			if (getPR(item, ref.url)?.observed?.state !== "MERGED") pending.push({ ...ref, id: item.id });
+		}
 	}
+	return pending;
+}
+
+export async function refreshPRs(store: BacklogStore, snapshot: StoreSnapshot, pending: Entry[], previous: Entry[], signal: AbortSignal, fetch: Lookup) {
+	const prior = new Map(previous.map(entry => [entry.url, entry.status]));
 	const entries: Entry[] = [];
 	const results: { id: string; url: string; status: Status }[] = [];
 	async function worker() {
@@ -43,7 +47,7 @@ export async function refreshPRs(store: BacklogStore, previous: Entry[], signal:
 	}
 	await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
 	if (!signal.aborted) await persistRefresh(store, { snapshot }, results, signal);
-	return entries.filter(entry => !entry.status || entry.status.state === "OPEN")
+	return entries.filter(entry => entry.error || entry.status?.state === "OPEN")
 		.sort((a, b) => (b.status ? Date.parse(b.status.updatedAt) : -Infinity) - (a.status ? Date.parse(a.status.updatedAt) : -Infinity)
 			|| a.repository.localeCompare(b.repository) || a.number - b.number);
 }

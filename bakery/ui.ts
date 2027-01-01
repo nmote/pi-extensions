@@ -10,7 +10,7 @@ import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
 import { type Activity, type App, assigned, isExecutionRoot, type Run, warningBanner } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
-import { age, confirmation, type Entry, type Lookup, type PRAction, prRows, type PRTarget, refreshPRs } from "./prs.ts";
+import { age, confirmation, type PRAction, prRows, type PRTarget } from "./prs.ts";
 import { type Detail, failedRun, inbox, plain, type Row, taskDetailHeight, tasks, workers } from "./views.ts";
 
 const tabs = ["Tasks", "Inbox", "Workers", "PRs"] as const;
@@ -32,7 +32,7 @@ const paneHelp = {
 		"a / m   Toggle ready / merge permission independently, even in advance",
 		"f / x   Inspect and grant pending / revoke granted feedback",
 		"! requested · ✓ granted · T unresolved threads",
-		"GitHub changes, including queued feedback, are only checked on entry or reload."],
+		"Bakery checks outstanding PRs every two minutes, even while paused."],
 };
 
 const taskTheme = {
@@ -118,35 +118,12 @@ export class Dashboard implements Component, Focusable {
 	private busy = false;
 	private message = "";
 
-	private prs: Entry[] = [];
-	private refreshed?: number;
-	private refreshing?: AbortController;
-	private refreshError?: string;
 	private prPrompt?: { target: PRTarget; action: PRAction; lines: string[]; offset: number; visible: boolean };
 
-	constructor(private app: App, private tui: TUI, private quit: () => void, private lookup?: Lookup) {}
+	constructor(private app: App, private tui: TUI, private quit: () => void) {}
 
 	tick() {
 		if (tabs[this.tab] === "PRs" || this.app.view().active.length) this.tui.requestRender();
-	}
-
-	stop() { this.refreshing?.abort(); }
-
-	private refresh() {
-		if (this.refreshing) return;
-		const { signal } = this.refreshing = new AbortController();
-		void refreshPRs(this.app.store, this.prs, signal, this.lookup).then(entries => {
-			if (signal.aborted) return;
-			this.prs = entries;
-			this.refreshError = undefined;
-			if (!entries.length || entries.some(entry => !entry.error)) this.refreshed = Date.now();
-		}).catch(error => {
-			this.refreshError = `Refresh failed · stale: ${plain(String(error))}`;
-		}).finally(() => {
-			if (signal.aborted) return;
-			this.refreshing = undefined;
-			this.tui.requestRender();
-		});
 	}
 
 	invalidate() { this.draft?.editor.invalidate(); }
@@ -341,7 +318,6 @@ export class Dashboard implements Component, Focusable {
 				this.tab = (this.tab + (matchesKey(data, "tab") ? 1 : tabs.length - 1)) % tabs.length;
 				this.rows = [];
 				this.offset = 0;
-				if (tabs[this.tab] === "PRs") this.refresh();
 			} else {
 				const index = this.index;
 				const row = this.rows[index];
@@ -349,14 +325,15 @@ export class Dashboard implements Component, Focusable {
 					this.workerAction(matchesKey(data, "x") ? "Interrupt" : "Retry", row);
 					return;
 				}
-				if (tabs[this.tab] === "PRs" && matchesKey(data, "r")) return this.refresh();
+				if (tabs[this.tab] === "PRs" && matchesKey(data, "r")) return void this.app.prs.refresh();
 				if (!row) return;
 				if (tabs[this.tab] === "PRs" && this.selectedPR?.entry.url === row.key) {
 					const action = matchesKey(data, "a") ? "ready" : matchesKey(data, "m") ? "merge"
 						: matchesKey(data, "f") ? "grant" : matchesKey(data, "x") ? "revoke" : undefined;
 					if (action) {
 						const target = this.selectedPR;
-						const stale = !!this.refreshing || !!this.refreshError || !this.prs.includes(target.entry);
+						const { refreshing, error, entries } = this.app.prs;
+						const stale = refreshing || !!error || !entries.includes(target.entry);
 						this.prPrompt = { action, target, lines: confirmation(target, action, stale), offset: 0, visible: false };
 						return;
 					}
@@ -439,6 +416,8 @@ export class Dashboard implements Component, Focusable {
 		const notice = warningBanner(view);
 		const notifications = notice && this.dismissedWarning !== notice.key
 			? notice.text.split("\n").flatMap(line => wrapTextWithAnsi(warning(plain(line)), width)) : [];
+		const monitor = this.app.prs;
+		if (monitor.authFailed) notifications.push(warning("GitHub authentication failed · check gh auth login"));
 		const banner = [...notifications, ...(view.globalPaused ? [warning(remaining
 			? `Pausing · ${remaining} worker${remaining === 1 ? "" : "s"} remaining`
 			: "Paused · safe to quit")] : [])];
@@ -498,7 +477,7 @@ export class Dashboard implements Component, Focusable {
 			footer.unshift(accent(draft.guidance ? `Guidance #${draft.id} + descendants · empty clears · no sandbox grants` : `Reply to #${draft.id}`),
 				...draft.editor.render(width));
 		} else {
-			const prs = tab === "PRs" ? prRows(view, this.prs) : undefined;
+			const prs = tab === "PRs" ? prRows(view, monitor.entries) : undefined;
 			this.rows = tab === "Tasks" ? tasks(view, this.expanded) : tab === "Inbox" ? inbox(view) : prs ?? workers(view);
 			const row = this.rows[this.index];
 			const pr = prs?.[this.index]?.pr;
@@ -509,13 +488,15 @@ export class Dashboard implements Component, Focusable {
 			run = row?.run;
 			const pause = view.globalPaused ? "resume" : "pause";
 			if (tab === "PRs") {
-				const failed = this.prs.filter(entry => entry.error).length;
+				const { refreshing, refreshed, error, cooldown } = monitor;
+				const failed = monitor.entries.filter(entry => entry.error).length;
 				const spinner = "◐◓◑◒"[Math.floor(Date.now() / 1000) % 4];
-				const progress = this.refreshing ? accent(`${spinner} Refreshing GitHub…`)
-					: muted(this.refreshed ? `GitHub snapshot ${age(this.refreshed)}` : "No GitHub snapshot");
-				lines.push(this.refreshError && !this.refreshing ? warning(this.refreshError)
-					: progress + (failed ? warning(` · ${failed} failed · stale or unknown`) : "") + muted(" · No polling, even while queued"));
-				if (!row) detail = this.refreshing || this.refreshError ? [] : ["No open pull requests."];
+				const progress = refreshing ? accent(`${spinner} Refreshing GitHub…`)
+					: muted(refreshed !== undefined ? `GitHub snapshot ${age(refreshed)}` : "No GitHub snapshot");
+				lines.push(progress + (failed ? warning(` · ${failed} failed · stale or unknown`) : ""));
+				if (error && !refreshing) lines.push(warning(error));
+				if (cooldown > Date.now()) lines.push(warning(`GitHub rate limited until ${new Date(cooldown).toLocaleString()}`));
+				if (!row) detail = refreshing || error ? [] : ["No open pull requests."];
 				hints = "r reload  o browser  a ready  m merge  f grant / x revoke feedback  ^U/D details";
 			} else if (tab === "Tasks") {
 				hints = `Tab views  j/k  ^U/D half  PgUp/Dn page  h/l fold  Space ${row?.explicitPause ? "resume" : "pause"}  r retry  P ${pause} all  q quit`;
@@ -607,7 +588,6 @@ export async function runUI(app: App): Promise<void> {
 		await app.quit();
 		await tui.terminal.drainInput(150);
 	} finally {
-		screen.stop();
 		clearInterval(clock);
 		unsubscribe();
 		tui.stop();

@@ -6,6 +6,7 @@ import { freshRecipients, handoffParent, pending, type Pending, unseenCheckpoint
 import { nonCode } from "../exts/backlog/task.ts";
 import { branchParent } from "../exts/bakery/start.ts";
 import { MissingPolicy, policy } from "./policy.ts";
+import type { PRMonitor } from "./pr-monitor.ts";
 import { recoveryGroups, stalled } from "./waits.ts";
 
 export interface Dispatch {
@@ -49,6 +50,7 @@ export interface View {
 }
 export interface App {
 	store: BacklogStore;
+	prs: PRMonitor;
 	view(): View;
 	subscribe(fn: () => void): () => void;
 	interrupt(id: string): void;

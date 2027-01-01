@@ -14,6 +14,8 @@ import { publishActivity } from "../exts/shared/bakery-groups.ts";
 import { workerLimits } from "./policy.ts";
 import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View, warningBanner } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
+import { PRMonitor } from "./pr-monitor.ts";
+import type { Lookup } from "./prs.ts";
 import { mergedPRs, reconcile } from "./pr-refresh.ts";
 import { envelope, parseHeader } from "./protocol.ts";
 import { assignment, dependencyWarning, resumeState } from "./prompt.ts";
@@ -144,7 +146,10 @@ export class Bakery implements App {
 	private loop?: Promise<void>;
 	private wake = new AbortController();
 
-	constructor(readonly store: BacklogStore, private readonly startWorker = launch) {}
+	readonly prs: PRMonitor;
+	constructor(readonly store: BacklogStore, private readonly startWorker = launch, lookup?: Lookup) {
+		this.prs = new PRMonitor(store, () => { this.wake.abort(); this.notify(); }, lookup);
+	}
 	view() { return this.state; }
 	subscribe(fn: () => void) {
 		this.listeners.add(fn);
@@ -187,11 +192,13 @@ export class Bakery implements App {
 	retry(id: string) { this.state.errors.delete(id); this.wake.abort(); this.notify(); }
 	async quit() {
 		this.state.stopping = true;
+		const refresh = this.prs.stop();
 		this.wake.abort();
 		for (const id of this.jobs.keys()) this.interrupt(id);
 		this.notify();
 		await this.startup;
 		await this.loop;
+		await refresh;
 	}
 	start() { return this.startup ??= this.initialize(); }
 
@@ -232,6 +239,7 @@ export class Bakery implements App {
 					readCosts(this.store).catch(() => this.state.costs),
 				]);
 				if (this.state.stopping || this.wake.signal.aborted) continue;
+				void this.prs.tick(snapshot);
 				const { candidates, policyWarnings, ...status } = schedule(snapshot, this.state.errors, this.reservations());
 				Object.assign(this.state, { snapshot, costs, ...status });
 				this.state.warnings = [...syncWarnings, ...policyWarnings];

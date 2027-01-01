@@ -9,8 +9,10 @@ import { ownedPR } from "../exts/backlog/supervision.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond } from "../exts/backlog/threads.ts";
 import { activity, endSession, startSession } from "./app.ts";
+import { GitHubAuth } from "./github.ts";
 import { type App, type Run, schedule, type View } from "./model.ts";
 import { ensurePolicyFile, policy } from "./policy.ts";
+import { PRMonitor } from "./pr-monitor.ts";
 import { Dashboard } from "./ui.ts";
 import { tasks } from "./views.ts";
 
@@ -86,7 +88,7 @@ try {
 	}
 	const actions: string[] = [];
 	const app: App = {
-		store, view: () => view, subscribe: () => () => {}, quit: async () => { actions.push("quit"); },
+		store, prs: new PRMonitor(store, () => {}), view: () => view, subscribe: () => () => {}, quit: async () => { actions.push("quit"); },
 		interrupt: id => actions.push(`interrupt ${id}`), retry: id => actions.push(`retry ${id}`),
 		toggleGlobalPause() { view.globalPaused = !view.globalPaused; },
 		async setPaused(id, paused) {
@@ -108,10 +110,11 @@ try {
 		let calls = 0, round = 0;
 		let release!: () => void;
 		const gate = new Promise<void>(resolve => { release = resolve; });
-		const screen = new Dashboard({ ...app, store: prs, view: () => local }, tui, () => {}, async ({ number, repository }) => {
+		const monitor = new PRMonitor(prs, () => {}, async ({ number, repository }) => {
 			calls++;
 			if (round === 1) await gate;
-			if (round === 2 || (round === 1 && number === 3)) throw new Error("offline");
+			if (round === 2) throw new GitHubAuth();
+			if (round === 1 && number === 3) throw new Error("offline");
 			const updatedAt = round && repository === "org/b" ? "2026-03-01T00:00:00Z" : number === 3 ? "2026-02-01T00:00:00Z" : "2026-01-01T00:00:00Z";
 			return {
 				state: number === 4 || round === 3 && number === 3 ? "CLOSED" : number === 5 ? "MERGED" : "OPEN",
@@ -120,6 +123,7 @@ try {
 				ci: number === 3 ? "success" : "unknown", approvalsSatisfied: number === 1,
 			};
 		});
+		const screen = new Dashboard({ ...app, store: prs, prs: monitor, view: () => local }, tui, () => {});
 		const render = () => stripTerminalSequences(screen.render(110).join("\n"));
 		async function settle() {
 			for (let i = 0; i < 500 && render().includes("Refreshing GitHub"); i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -183,7 +187,7 @@ try {
 		assert.match(render(), /Refreshing GitHub…/);
 		release();
 		await settle();
-		assert.equal(calls, 12);
+		assert.equal(calls, 11);
 		assert.match(render(), /1 failed.*\n  #1 .*org\/b.*\n› STALE #3 draft[\s\S]*offline/);
 		await screen.handleInput("a");
 		assert.match(render(), /Stale or unknown target/);
@@ -197,13 +201,17 @@ try {
 		await reload();
 		await screen.handleInput("r");
 		await settle();
-		assert.match(render(), /7 failed[\s\S]*STALE #3 draft[\s\S]*FAILED #6 unknown .*CI:\? \? T:\?/);
+		assert.match(render(), /6 failed[\s\S]*STALE #3 draft[\s\S]*FAILED #6 unknown .*CI:\? \? T:\?/);
 		round++;
 		await screen.handleInput("\t");
+		assert.match(render(), /GitHub authentication failed/);
 		await screen.handleInput("\x1b[Z");
+		assert.match(render(), /6 failed/);
+		assert.equal(monitor.refreshing, false);
+		await screen.handleInput("r");
 		await settle();
 		assert.match(render(), /› #1 ready[\s\S]*https:\/\/github.com\/org\/b\/pull\/1/);
-		assert.doesNotMatch(render(), /STALE|FAILED|#3 draft/);
+		assert.doesNotMatch(render(), /STALE|FAILED|#3 draft|GitHub authentication failed/);
 		const selected = ref(1, "org/b").url;
 		await mutateTask(prs, root.id, item => {
 			ownedPR(item, selected).feedback = [1, 2].map(n => ({ url: `${selected}#issuecomment-${n}`, author: "alice", version: `v${n}` }));

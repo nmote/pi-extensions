@@ -44,7 +44,7 @@ async function run(count: number, { liveCosts, pauseAfterTool, steer }: {
 		// Force Git's shared metadata write to fail without changing sandbox policy.
 		if (opts.id === "cccccc") writeFileSync(join(git(opts.cwd, "rev-parse", "--absolute-git-dir"), "index.lock"), "", { flag: "wx" });
 		return launch(opts, fixture);
-	});
+	}, async () => { throw new Error("offline"); });
 	try {
 		await new Promise<void>((done, fail) => {
 			const timer = setTimeout(() => fail(new Error(JSON.stringify([app.view().notice, app.view().recent, app.view().active]))), 90_000);

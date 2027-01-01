@@ -30,29 +30,86 @@ const initial = `state title updatedAt isDraft reviewDecision mergeable mergeQue
 	${Object.values(pages).join("\n")}`;
 type Page = keyof typeof pages | "replies";
 export type FetchPage = (ref: PullRequest, signal: AbortSignal, cursor?: string, page?: Page, thread?: string) => Promise<string>;
-const execute = promisify(execFile);
-export const github: FetchPage = async ({ repository, number }, signal, cursor, page, thread) => {
-	const [owner, name] = repository.split("/");
-	const query = `query($owner:String!, $name:String!, $number:Int!, $cursor:String${thread ? ", $thread:ID!" : ""}) {
-		repository(owner:$owner, name:$name) { pullRequest(number:$number) {
-			headRefOid headRefName baseRefName
-			${page === "replies" ? "" : page ? pages[page] : initial}
-		} }
-		${thread ? `node(id:$thread) { ... on PullRequestReviewThread { id ${pages.comments} } }` : ""}
-	}`;
-	try {
-		const { stdout } = await execute("gh", ["api", "--hostname", "github.com", "graphql", "-f", `query=${query}`,
-			"-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`, ...cursor ? ["-f", `cursor=${cursor}`] : [],
-			...thread ? ["-f", `thread=${thread}`] : []],
-			{ signal, timeout: 30000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: "1" } });
-		return stdout;
-	} catch (error) {
-		// gh exits nonzero for GraphQL errors even when other fields succeeded.
-		if (error instanceof Error && "stdout" in error && typeof error.stdout === "string" && error.stdout.startsWith("{")
-			&& JSON.parse(error.stdout)?.errors?.length) return error.stdout;
-		throw error;
+
+export class GitHubLimit extends Error {
+	readonly kind: "primary" | "secondary";
+	readonly until?: number;
+	constructor(kind: "primary" | "secondary", until?: number) {
+		super(`GitHub ${kind} rate limit`);
+		this.kind = kind;
+		this.until = until;
 	}
-};
+}
+
+export class GitHubAuth extends Error {
+	constructor() { super("GitHub authentication required"); }
+}
+
+function checkErrors(result: any, status = 200, headers = new Headers(), onLimit?: (limit: GitHubLimit) => void) {
+	const errors = Array.isArray(result?.errors) ? result.errors : [];
+	const messages = [result?.message, ...errors.map((error: any) => error?.message)].join("\n");
+	if (status === 401 || /bad credentials|requires authentication/i.test(messages)
+		|| errors.some((error: any) => error?.type === "UNAUTHENTICATED" || error?.extensions?.code === "UNAUTHENTICATED")) throw new GitHubAuth();
+	const exhausted = headers.get("x-ratelimit-remaining") === "0";
+	const reset = Number(headers.get("x-ratelimit-reset")) * 1000;
+	const primary = new GitHubLimit("primary", reset > 0 && Number.isFinite(reset) ? reset : undefined);
+	// The last successful request can exhaust quota, even alongside a secondary limit.
+	if (exhausted) onLimit?.(primary);
+	const retry = headers.get("retry-after");
+	const limited = status === 429 || /rate limit/i.test(messages)
+		|| errors.some((error: any) => error?.type === "RATE_LIMITED" || error?.extensions?.code === "RATE_LIMITED");
+	const secondary = /secondary rate limit|abuse detection/i.test(messages)
+		|| (!exhausted && status === 429) || (retry !== null && (status === 403 || limited));
+	if (secondary) {
+		const until = retry && /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry ?? "");
+		throw new GitHubLimit("secondary", Number.isFinite(until) ? until : undefined);
+	}
+	if (limited || exhausted && status >= 400) throw primary;
+}
+
+const execute = promisify(execFile);
+async function request(args: string[], signal: AbortSignal, onLimit: (limit: GitHubLimit) => void) {
+	let stdout: string, failure: Error | undefined;
+	try {
+		({ stdout } = await execute("gh", ["api", "--include", "--hostname", "github.com", "graphql", ...args],
+			{ signal, timeout: 30000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: "1" } }));
+	} catch (error) {
+		signal.throwIfAborted();
+		if (!(error instanceof Error) || !("stdout" in error) || typeof error.stdout !== "string") throw error;
+		if ("code" in error && error.code === 4 || "stderr" in error && /gh auth login|bad credentials|HTTP 401/i.test(String(error.stderr))) throw new GitHubAuth();
+		// gh exits nonzero for GraphQL errors even when other fields succeeded.
+		failure = error;
+		stdout = error.stdout;
+	}
+	const match = /^HTTP\/\S+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/i.exec(stdout);
+	const status = match ? Number(match[1]) : 200;
+	const headers = new Headers();
+	for (const line of match?.[2].split(/\r?\n/) ?? []) {
+		const colon = line.indexOf(":");
+		if (colon > 0) headers.set(line.slice(0, colon), line.slice(colon + 1));
+	}
+	const body = stdout.slice(match?.[0].length ?? 0);
+	let result;
+	try { result = JSON.parse(body); } catch { /* HTTP failures may lack a JSON body. */ }
+	checkErrors(result, status, headers, onLimit);
+	if (status >= 400 || failure && !result?.errors?.length) throw failure ?? new Error(`GitHub HTTP ${status}`);
+	return body;
+}
+
+export function githubPage(onLimit: (limit: GitHubLimit) => void): FetchPage {
+	return ({ repository, number }, signal, cursor, page, thread) => {
+		const [owner, name] = repository.split("/");
+		const query = `query($owner:String!, $name:String!, $number:Int!, $cursor:String${thread ? ", $thread:ID!" : ""}) {
+			repository(owner:$owner, name:$name) { pullRequest(number:$number) {
+				headRefOid headRefName baseRefName
+				${page === "replies" ? "" : page ? pages[page] : initial}
+			} }
+			${thread ? `node(id:$thread) { ... on PullRequestReviewThread { id ${pages.comments} } }` : ""}
+		}`;
+		return request(["-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`,
+			...cursor ? ["-f", `cursor=${cursor}`] : [], ...thread ? ["-f", `thread=${thread}`] : []], signal, onLimit);
+	};
+}
 
 export interface Status {
 	title: string;
@@ -121,6 +178,7 @@ export async function lookup(ref: PullRequest, fetch: FetchPage, signal: AbortSi
 		signal.throwIfAborted();
 		const result = JSON.parse(await fetch(ref, signal, cursor, page, thread));
 		signal.throwIfAborted();
+		if (result.errors?.length || result.message) checkErrors(result);
 		const pr = result.data?.repository?.pullRequest;
 		for (const { path, message } of result.errors ?? []) {
 			if (page || !pr || path?.[0] !== "repository" || path[1] !== "pullRequest" || !path[2]) throw new Error(message);
@@ -184,7 +242,7 @@ export async function lookup(ref: PullRequest, fetch: FetchPage, signal: AbortSi
 	async function partial(category: string, load: () => Promise<void>) {
 		try { await load(); } catch (error) {
 			signal.throwIfAborted();
-			if (error === changed) throw error;
+			if (error === changed || error instanceof GitHubLimit || error instanceof GitHubAuth) throw error;
 			errors.add(`Incomplete ${category}`);
 		}
 	}

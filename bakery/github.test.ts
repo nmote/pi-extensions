@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { lookup, type FetchPage } from "./github.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GitHubAuth, GitHubLimit, githubPage, lookup, type FetchPage } from "./github.ts";
 
 const ref = { repository: "org/project", number: 7, url: "https://github.com/org/project/pull/7" };
 const signal = new AbortController().signal;
@@ -13,6 +16,58 @@ const pr = {
 };
 const response = (fields: object, node?: object, errors?: object[]) => JSON.stringify({ data: { repository: { pullRequest: { ...pr, ...fields } }, node }, errors });
 const once = (fields: object) => lookup(ref, async () => response(fields), signal);
+
+{
+	const limited = response({}, undefined, [{ type: "RATE_LIMITED", path: ["repository", "pullRequest", "comments"] }]);
+	await assert.rejects(lookup(ref, async () => limited, signal), GitHubLimit);
+	await assert.rejects(lookup(ref, async (_, __, cursor) => cursor ? limited : response({ comments: page([], "next") }), signal), GitHubLimit);
+	await assert.rejects(lookup(ref, async (_, __, cursor) => {
+		if (cursor) throw new GitHubAuth();
+		return response({ reviews: page([], "next") });
+	}, signal), GitHubAuth);
+
+	const dir = mkdtempSync(join(tmpdir(), "bakery-gh-"));
+	const path = process.env.PATH;
+	const limits: GitHubLimit[] = [];
+	const fetch = githubPage(limit => limits.push(limit));
+	function simulate(stdout: string, exit = 1) {
+		writeFileSync(join(dir, "gh"), `#!/bin/sh
+[ "$1" = api ] && [ "$2" = --include ] || exit 2
+printf '%s' '${stdout}'
+exit ${exit}
+`, { mode: 0o755 });
+		return lookup(ref, fetch, signal);
+	}
+	try {
+		process.env.PATH = dir;
+		const headers = "X-RateLimit-Remaining: 0\r\nx-ratelimit-reset: 2000000000\r\n\r\n";
+		const ok = `HTTP/2.0 200 OK\r\n${headers}`;
+		assert.equal((await simulate(ok + response({}), 0)).title, pr.title);
+		assert.equal(limits.length, 1);
+		assert.equal(limits[0].until, 2000000000000);
+		for (const raw of [ok + limited, `HTTP/2.0 403 Forbidden\r\n${headers}{}`]) {
+			await assert.rejects(simulate(raw), error => error instanceof GitHubLimit && error.kind === "primary" && error.until === 2000000000000);
+		}
+		limits.length = 0;
+		await assert.rejects(simulate(`HTTP/2.0 403 Forbidden\r\nRetry-After: 60\r\n${headers}{"message":"secondary rate limit"}`),
+			error => error instanceof GitHubLimit && error.kind === "secondary");
+		assert.equal(limits[0].until, 2000000000000);
+		const start = Date.now();
+		await assert.rejects(simulate("HTTP/2.0 403 Forbidden\nRetry-After: 90\n\n{}"), error => error instanceof GitHubLimit
+			&& error.kind === "secondary" && !!error.until && error.until >= start + 90000 && error.until <= Date.now() + 90000);
+		await assert.rejects(simulate('HTTP/2.0 200 OK\n\n{"errors":[{"message":"You have exceeded a secondary rate limit"}]}', 0),
+			error => error instanceof GitHubLimit && error.kind === "secondary" && error.until === undefined);
+		await assert.rejects(simulate("HTTP/2.0 401 Unauthorized\n\n"), GitHubAuth);
+		await assert.rejects(simulate("", 4), GitHubAuth);
+		const partial = await simulate("HTTP/2.0 200 OK\n\n" + response({}, undefined, [{ path: ["repository", "pullRequest", "reviews"] }]));
+		assert.match(partial.error ?? "", /Failed: reviews/);
+		assert.equal(partial.title, pr.title);
+	} finally {
+		if (path === undefined) delete process.env.PATH;
+		else process.env.PATH = path;
+		rmSync(dir, { recursive: true });
+	}
+}
 
 {
 	const check = { __typename: "CheckRun", id: "check", name: "unit", checkSuite: { id: "tests", workflowRun: null },
