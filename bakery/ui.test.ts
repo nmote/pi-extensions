@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ProcessTerminal, stripTerminalSequences, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
 import type { Conflict } from "../exts/backlog/history.ts";
 import { type BacklogItem, BacklogStore, formatItem } from "../exts/backlog/store.ts";
+import { ownedPR } from "../exts/backlog/supervision.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond } from "../exts/backlog/threads.ts";
 import { activity, endSession, startSession } from "./app.ts";
@@ -101,60 +102,102 @@ try {
 	}());
 	tui.requestRender = () => {};
 	{
-		const local = { ...view, snapshot: structuredClone(snapshot), missingPolicies: new Set<string>(), blockers: new Map<string, string>() };
-		const owner = local.snapshot.items.get(root.id)!.item;
+		const prs = new BacklogStore(join(dir, "prs"));
+		const local = { ...view, snapshot: await prs.load(), missingPolicies: new Set<string>(), blockers: new Map<string, string>() };
 		const ref = (number: number, repository = "org/a") => ({ number, repository, url: `https://github.com/${repository}/pull/${number}` });
 		let calls = 0, round = 0;
 		let release!: () => void;
 		const gate = new Promise<void>(resolve => { release = resolve; });
-		const screen = new Dashboard({ ...app, view: () => local }, tui, () => {}, async ({ number, repository }, _, cursor) => {
+		const screen = new Dashboard({ ...app, store: prs, view: () => local }, tui, () => {}, async ({ number, repository }) => {
 			calls++;
 			if (round === 1) await gate;
 			if (round === 2 || (round === 1 && number === 3)) throw new Error("offline");
 			const updatedAt = round && repository === "org/b" ? "2026-03-01T00:00:00Z" : number === 3 ? "2026-02-01T00:00:00Z" : "2026-01-01T00:00:00Z";
-			const pullRequest = {
+			return {
 				state: number === 4 || round === 3 && number === 3 ? "CLOSED" : number === 5 ? "MERGED" : "OPEN",
-				title: `${repository} title ${number}`, updatedAt,
-				isDraft: number === 3, reviewDecision: "CHANGES_REQUESTED", mergeable: "CONFLICTING",
-				commits: { nodes: [{ commit: { statusCheckRollup: number === 3 ? { state: "SUCCESS" } : null } }] },
-				reviewThreads: { nodes: [{ isResolved: true }, { isResolved: false }], pageInfo: { hasNextPage: number === 3 && !cursor, endCursor: "next" } },
+				title: `${repository} title ${number}`, updatedAt, fetched: Date.now(), head: "abc", headRef: "branch", target: "main",
+				isDraft: number === 3, review: "changes requested", mergeable: "conflicting", threads: 2,
+				ci: number === 3 ? "success" : "unknown", approvalsSatisfied: number === 1,
 			};
-			return JSON.stringify({ data: { repository: { pullRequest } } });
 		});
 		const render = () => stripTerminalSequences(screen.render(110).join("\n"));
-		const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+		async function settle() {
+			for (let i = 0; i < 500 && render().includes("Refreshing GitHub"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+			assert.doesNotMatch(render(), /Refreshing GitHub|Refresh failed/);
+			local.snapshot = await prs.load();
+		}
 		render();
 		await screen.handleInput("\x1b[Z");
 		await settle();
 		assert.match(render(), /No open pull requests/);
-		owner.bakery = { pullRequests: [ref(1, "org/b"), ref(2), ref(1), ref(3), ref(4), ref(5)] };
-		local.snapshot.items.set("closed", { item: { ...owner, id: "closed", status: "done", bakery: { pullRequests: [ref(9)] } }, revision: "" });
+		const owner = { ...root, bakery: { pullRequests: [ref(1, "org/b"), ref(2), ref(1), ref(3), ref(4), ref(5)] } };
+		await prs.commit(new Map([[root.id, formatItem(owner)], ["cccccc", formatItem({ ...owner, id: "cccccc", status: "done", bakery: { pullRequests: [ref(9)] } })]]), []);
+		local.snapshot = await prs.load();
 		await screen.handleInput("r");
 		await settle();
 		const initial = render();
-		assert.match(initial, /GitHub snapshot .*ago\n› #3 draft CI:success.*\n  #1 ready CI:unknown.*org\/a.*\n  #2 .*\n  #1 .*org\/b.*\n─/);
+		assert.match(initial, /GitHub snapshot .*ago.*\n› #3 draft R! M– .*CI:success.*\n  #1 ready R– M! .*CI:unknown.*org\/a.*\n  #2 .*\n  #1 .*org\/b.*\n─/);
 		assert.match(initial, /Review: changes requested · Unresolved threads: 2\nMergeability: conflicting/);
 		assert.match(initial, /Worker: running/);
 		local.active = [];
 		screen.tick();
 		assert.match(render(), /#aaaaaa queued .*\n[\s\S]*Worker: queued/);
-		assert.equal(calls, 7);
+		assert.equal(calls, 6);
+		const url = ref(3).url;
+		async function reload() {
+			local.snapshot = await prs.load();
+			return ownedPR(local.snapshot.items.get(root.id)!.item, url);
+		}
+		await mutateTask(prs, root.id, item => {
+			ownedPR(item, url).feedback = [
+				{ url: `${url}#discussion_r1`, author: "alice", version: "v1", thread: "line" },
+				{ url: `${url}#issuecomment-2`, author: "bob", version: "v2", granted: true },
+			];
+		});
+		await reload();
+		assert.match(render(), /F!1\/✓1/);
+		await screen.handleInput("f");
+		assert.match(render(), /Grant.*1 pending[\s\S]*org\/a#3[\s\S]*@alice.*#discussion_r1\nVersion: "v1"/);
+		assert.doesNotMatch(render(), /@bob/);
+		await screen.handleInput("n");
+		assert.equal((await reload()).feedback![0].granted, undefined);
+		render();
+		await mutateTask(prs, root.id, item => { ownedPR(item, url).feedback![0].version = "edited"; });
+		await reload(); // The selection hasn't rendered the edit yet.
+		await screen.handleInput("f");
+		assert.match(render(), /Version: "v1"/);
+		await screen.handleInput("y");
+		assert.match(render(), /scope changed/);
+		await screen.handleInput("m");
+		assert.match(render(), /Grant permission to merge into main/);
+		await screen.handleInput("y");
+		const granted = await reload();
+		assert.equal(granted.merge, "main");
+		assert.equal(granted.ready, undefined);
 		round++;
 		await screen.handleInput("r");
-		assert.match(render(), /[◐◓◑◒] Refreshing GitHub…\n› #3 draft/);
+		assert.match(render(), /[◐◓◑◒] Refreshing GitHub….*\n› #3 draft/);
 		await screen.handleInput("\t");
 		assert.match(render(), /\[Tasks/);
 		await screen.handleInput("\x1b[Z");
 		assert.match(render(), /Refreshing GitHub…/);
 		release();
 		await settle();
-		assert.equal(calls, 13);
+		assert.equal(calls, 12);
 		assert.match(render(), /1 failed.*\n  #1 .*org\/b.*\n› STALE #3 draft[\s\S]*offline/);
+		await screen.handleInput("a");
+		assert.match(render(), /Stale or unknown target/);
+		await screen.handleInput("x");
+		assert.match(render(), /Revoke.*1 granted[\s\S]*@bob.*#issuecomment-2/);
+		assert.doesNotMatch(render(), /@alice/);
+		await screen.handleInput("y");
+		assert.equal((await reload()).feedback![1].granted, undefined);
 		round++;
-		owner.bakery.pullRequests!.push(ref(6));
+		await mutateTask(prs, root.id, item => { item.bakery!.pullRequests!.push(ref(6)); });
+		await reload();
 		await screen.handleInput("r");
 		await settle();
-		assert.match(render(), /7 failed[\s\S]*STALE #3 draft[\s\S]*FAILED #6 unknown CI:\? \? T:\?/);
+		assert.match(render(), /7 failed[\s\S]*STALE #3 draft[\s\S]*FAILED #6 unknown .*CI:\? \? T:\?/);
 		round++;
 		await screen.handleInput("\t");
 		await screen.handleInput("\x1b[Z");

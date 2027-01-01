@@ -1,42 +1,10 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import type { BacklogStore } from "../exts/backlog/store.ts";
+import { getPR, type Supervision } from "../exts/backlog/supervision.ts";
 import type { PullRequest } from "../exts/backlog/threads.ts";
+import { github, lookup, type Status } from "./github.ts";
 import { assigned, pausedBy, type View } from "./model.ts";
+import { persistRefresh } from "./pr-refresh.ts";
 import { plain, type Row } from "./views.ts";
-
-const query = `query($owner:String!, $name:String!, $number:Int!, $cursor:String) {
-  repository(owner:$owner, name:$name) {
-    pullRequest(number:$number) {
-      state title updatedAt isDraft reviewDecision mergeable
-      commits(last:1) { nodes { commit { statusCheckRollup { state } } } }
-      reviewThreads(first:100, after:$cursor) {
-        nodes { isResolved }
-        pageInfo { hasNextPage endCursor }
-      }
-    }
-  }
-}`;
-
-const execute = promisify(execFile);
-export type FetchPage = (ref: PullRequest, signal: AbortSignal, cursor?: string) => Promise<string>;
-export const github: FetchPage = async ({ repository, number }, signal, cursor) => {
-	const [owner, name] = repository.split("/");
-	const { stdout } = await execute("gh", ["api", "--hostname", "github.com", "graphql", "-f", `query=${query}`,
-		"-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`, ...cursor ? ["-f", `cursor=${cursor}`] : []],
-		{ signal, timeout: 30000, env: { ...process.env, GH_PROMPT_DISABLED: "1" } });
-	return stdout;
-};
-
-interface Status {
-	title: string;
-	updatedAt: string;
-	isDraft: boolean;
-	ci: string;
-	review: string;
-	mergeable: string;
-	threads: number;
-	fetched: number;
-}
 
 export interface Entry extends PullRequest {
 	id: string;
@@ -44,51 +12,27 @@ export interface Entry extends PullRequest {
 	error?: string;
 }
 
-async function lookup(ref: PullRequest, fetch: FetchPage, signal: AbortSignal): Promise<Status | undefined> {
-	let cursor: string | undefined;
-	let threads = 0;
-	for (;;) {
-		const result = JSON.parse(await fetch(ref, signal, cursor));
-		const pr = result.data?.repository?.pullRequest;
-		if (pr?.state === "CLOSED" || pr?.state === "MERGED") return;
-		if (result.errors?.length) throw new Error(result.errors[0].message);
-		if (pr?.state !== "OPEN" || typeof pr.title !== "string" || typeof pr.updatedAt !== "string" || !Number.isFinite(Date.parse(pr.updatedAt)) || typeof pr.isDraft !== "boolean") {
-			throw new Error("Missing GitHub PR data");
-		}
-		const { nodes, pageInfo } = pr.reviewThreads ?? {};
-		if (!Array.isArray(nodes) || typeof pageInfo?.hasNextPage !== "boolean") throw new Error("Incomplete review threads");
-		for (const node of nodes) {
-			if (typeof node?.isResolved !== "boolean") throw new Error("Incomplete review thread");
-			if (!node.isResolved) threads++;
-		}
-		if (pageInfo.hasNextPage) {
-			if (!pageInfo.endCursor || cursor === pageInfo.endCursor) throw new Error("Missing review thread cursor");
-			cursor = pageInfo.endCursor;
-			continue;
-		}
-		const review = pr.reviewDecision === "APPROVED" ? "approved" : pr.reviewDecision === "CHANGES_REQUESTED" ? "changes requested"
-			: pr.reviewDecision === "REVIEW_REQUIRED" || pr.reviewDecision === null ? "waiting" : "unknown";
-		return { title: pr.title, updatedAt: pr.updatedAt, isDraft: pr.isDraft, review, threads, fetched: Date.now(),
-			ci: pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state?.toLowerCase() ?? "unknown",
-			mergeable: pr.mergeable?.toLowerCase() ?? "unknown" };
-	}
-}
+export type Lookup = (ref: PullRequest, signal: AbortSignal) => Promise<Status>;
 
-export async function refreshPRs(view: View, previous: Entry[], fetch: FetchPage, signal: AbortSignal) {
+export async function refreshPRs(store: BacklogStore, previous: Entry[], signal: AbortSignal,
+	fetch: Lookup = (ref, signal) => lookup(ref, github, signal)) {
+	const snapshot = await store.load();
 	const prior = new Map(previous.map(entry => [entry.url, entry.status]));
 	const pending: Entry[] = [];
-	for (const { item } of view.snapshot.items.values()) {
+	for (const { item } of snapshot.items.values()) {
 		if (item.assignedTo !== "bakery" || item.status === "done" || item.status === "dropped") continue;
 		for (const ref of item.bakery?.pullRequests ?? []) pending.push({ ...ref, id: item.id });
 	}
 	const entries: Entry[] = [];
+	const results: { id: string; url: string; status: Status }[] = [];
 	async function worker() {
 		while (!signal.aborted) {
 			const entry = pending.pop();
 			if (!entry) return;
 			try {
-				entry.status = await lookup(entry, fetch, signal);
-				if (!entry.status) continue;
+				const status = entry.status = await fetch(entry, signal);
+				results.push({ id: entry.id, url: entry.url, status });
+				entry.error = status.error;
 			} catch (error) {
 				const message = error instanceof Error && "stderr" in error && error.stderr ? String(error.stderr) : String(error);
 				entry.error = plain(message).slice(0, 300) || "Lookup failed";
@@ -98,8 +42,10 @@ export async function refreshPRs(view: View, previous: Entry[], fetch: FetchPage
 		}
 	}
 	await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
-	return entries.sort((a, b) => (b.status ? Date.parse(b.status.updatedAt) : -Infinity) - (a.status ? Date.parse(a.status.updatedAt) : -Infinity)
-		|| a.repository.localeCompare(b.repository) || a.number - b.number);
+	if (!signal.aborted) await persistRefresh(store, { snapshot }, results, signal);
+	return entries.filter(entry => !entry.status || entry.status.state === "OPEN")
+		.sort((a, b) => (b.status ? Date.parse(b.status.updatedAt) : -Infinity) - (a.status ? Date.parse(a.status.updatedAt) : -Infinity)
+			|| a.repository.localeCompare(b.repository) || a.number - b.number);
 }
 
 export function age(time: number) {
@@ -118,21 +64,61 @@ function workerStatus(view: View, id: string) {
 	return assigned(item, view.fresh) ? "queued" : "idle";
 }
 
-export function prRows(view: View, entries: Entry[]): Row[] {
-	return entries.map(({ id, repository, number, url, status, error }) => {
+export interface PRTarget {
+	entry: Entry;
+	displayed?: Supervision;
+}
+
+export type PRAction = "ready" | "merge" | "grant" | "revoke";
+
+export function confirmation({ entry, displayed }: PRTarget, action: PRAction, stale: boolean) {
+	const { repository, number, id, status } = entry;
+	const revoke = action === "ready" ? displayed?.ready : action === "merge" ? !!displayed?.merge : action === "revoke";
+	const target = displayed?.observed?.target;
+	if (!revoke && (stale || entry.error || !target || displayed?.observed?.state !== "OPEN" || status?.target !== target)) {
+		throw new Error("Stale or unknown target. Reload GitHub before granting permission.");
+	}
+	const scope: string[] = [];
+	let permission: string;
+	if (action === "ready") permission = "mark ready";
+	else if (action === "merge") permission = `merge into ${displayed?.merge ?? target}`;
+	else {
+		const batch = displayed?.feedback?.filter(item => !!item.granted === revoke);
+		if (!batch?.length) throw new Error(revoke ? "No granted feedback." : "No pending feedback.");
+		permission = `act on ${batch.length} ${revoke ? "granted" : "pending"} feedback request${batch.length === 1 ? "" : "s"}`;
+		for (const item of batch) scope.push(`@${item.author} · ${item.url}`, `Version: ${JSON.stringify(item.version)}`, ...item.thread ? [`Thread: ${item.thread}`] : []);
+	}
+	return [`${revoke ? "Revoke" : "Grant"} permission to ${permission}?`, `${repository}#${number} · owner #${id} · target ${target ?? "unknown"}`,
+		...scope, revoke ? "Only future actions stop. Dequeue may be delayed or race with merge." : "Based on this snapshot. GitHub changes may be unseen until reload."];
+}
+
+export function prRows(view: View, entries: Entry[]): (Row & { pr: PRTarget })[] {
+	return entries.map(entry => {
+		const { id, repository, number, url, status, error } = entry;
+		const item = view.snapshot.items.get(id)?.item;
+		const displayed = item && getPR(item, url);
+		const feedback = displayed?.feedback ?? [];
+		const pending = feedback.filter(item => !item.granted).length;
+		const granted = feedback.length - pending;
+		const ready = displayed?.ready ? "✓" : status?.isDraft ? "!" : "–";
+		const merge = displayed?.merge ? "✓" : status?.approvalsSatisfied && !status.isDraft ? "!" : "–";
+		const counts = feedback.length ? `F!${pending}/✓${granted}` : "F–";
 		const worker = workerStatus(view, id);
 		const state = status ? status.isDraft ? "draft" : "ready" : "unknown";
 		const title = status?.title ?? "Lookup failed";
 		const flag = error ? status ? "STALE " : "FAILED " : "";
-		return { key: url, id,
-			label: `${flag}#${number} ${state} CI:${status?.ci ?? "?"} ${status?.review ?? "?"} T:${status?.threads ?? "?"} #${id} ${worker} · ${title}`,
+		return { key: url, id, pr: { entry, displayed },
+			label: `${flag}#${number} ${state} R${ready} M${merge} ${counts} CI:${status?.ci ?? "?"} ${status?.review ?? "?"} T:${status?.threads ?? "?"} #${id} ${worker} · ${title}`,
 			detail: () => [
 				`${repository}#${number} · ${state} · ${title}`, url,
 				...error ? [`${flag}· ${error}`] : [],
+				`Target: ${status?.target ?? "unknown"} · a ready ${ready} · m merge ${merge}${displayed?.merge ? ` into ${displayed.merge}` : ""} · ! requested / ✓ granted`,
+				`Feedback: f grant ${pending} pending · x revoke ${granted} granted (inspect before confirming)`,
+				...displayed?.deadline ? [`Stack CI deadline: ${new Date(displayed.deadline).toISOString()}`] : [],
 				`CI: ${status?.ci ?? "unknown"} · Review: ${status?.review ?? "unknown"} · Unresolved threads: ${status?.threads ?? "unknown"}`,
-				`Mergeability: ${status?.mergeable ?? "unknown"}`,
+				`Mergeability: ${status?.mergeable ?? "unknown"}${status?.queued ? " · queued for merge" : ""}`,
 				...status ? [`Updated: ${status.updatedAt} · Fetched ${age(status.fetched)}`] : [],
-				`Owner: #${id} ${view.snapshot.items.get(id)?.item.title ?? ""} · Worker: ${worker}`,
+				`Owner: #${id} ${item?.title ?? ""} · Worker: ${worker}`,
 				`Ask an interactive Pi agent to send steering to #${id}.`,
 			] };
 	});
