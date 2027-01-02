@@ -14,6 +14,7 @@ import { age, confirmation, type PRAction, prRows, type PRTarget } from "./prs.t
 import { type Detail, failedRun, inbox, plain, type Row, taskDetailHeight, tasks, workers } from "./views.ts";
 
 const tabs = ["Tasks", "Inbox", "Workers", "PRs"] as const;
+const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
 const accent = (s: string) => `\x1b[1;36m${s}\x1b[0m`;
 const warning = (s: string) => `\x1b[1;33m${s}\x1b[0m`;
 const muted = (s: string) => `\x1b[2m${s}\x1b[0m`;
@@ -56,6 +57,11 @@ const taskBadges = {
 function renderDetail(entry: Detail, width: number, wrapExplanation = false): string[] {
 	const wrap = (text: string, indent = 0) => text.split("\n").flatMap(line => wrapTextWithAnsi(plain(line), width - indent));
 	if (typeof entry === "string") return wrap(entry);
+	if (entry.kind === "inbox") {
+		width = Math.min(width, 110);
+		const lines = wrap(entry.text);
+		return entry.tone ? lines.map({ accent, warning, muted, bold }[entry.tone]) : lines;
+	}
 	if (entry.kind === "field") {
 		const style = entry.tone ? { accent, warning, failure, success }[entry.tone] : (s: string) => s;
 		const indent = width < 18 ? 0 : 10;
@@ -209,7 +215,7 @@ export class Dashboard implements Component, Focusable {
 			let line = offset, i = 0;
 			while (line >= chunks[i].length) line -= chunks[i++].length;
 			const entry = detail[i];
-			this.positions.set(history, typeof entry === "string" || entry.kind === "field" ? { offset } : { anchor: entry, offset: line });
+			this.positions.set(history, typeof entry === "string" || entry.kind === "field" || entry.kind === "inbox" ? { offset } : { anchor: entry, offset: line });
 		}
 		return Math.min(offset, max);
 	}

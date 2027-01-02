@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { parseHeader } from "../../bakery/protocol.ts";
+import { formatQuestion, parseHeader } from "../../bakery/protocol.ts";
 import { thoroughReview, workerInstructions } from "../../bakery/prompt.ts";
 import { defaultBranch } from "../../bakery/policy.ts";
 import { assigned, deliveryMode, dependencyBlock, pausedBy, schedule } from "../../bakery/model.ts";
@@ -185,7 +185,7 @@ export default function bakery(pi: ExtensionAPI) {
 			kind: Type.Optional(Type.Enum(["question", "guidance_change"])), thread: Type.Optional(Type.String()),
 		}),
 		async execute(_, { question, context, recommendation, kind, thread }, signal) {
-			const text = `${question}\n${context}\nRecommendation: ${recommendation}`;
+			const text = formatQuestion(question, context, recommendation);
 			const asked = await mutateTask(store, id, (item, snapshot) => {
 				check(snapshot, signal);
 				const parent = supervisor(snapshot, item);

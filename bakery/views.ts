@@ -3,6 +3,7 @@ import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil
 import type { BacklogItem } from "../exts/backlog/store.ts";
 import type { Pending } from "../exts/backlog/threads.ts";
 import { type Activity, ancestors, assigned, dependencyBlock, pausedBy, type Run, type View } from "./model.ts";
+import { parseQuestion } from "./protocol.ts";
 
 // Backlog and worker output may contain terminal commands, including OSC clipboard writes.
 export const plain = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
@@ -14,7 +15,13 @@ interface Field {
 	tone?: "success" | "accent" | "warning" | "failure";
 }
 
-export type Detail = string | Activity | Field;
+interface InboxText {
+	kind: "inbox";
+	text: string;
+	tone?: "accent" | "warning" | "muted" | "bold";
+}
+
+export type Detail = string | Activity | Field | InboxText;
 
 export interface Row {
 	key: string;
@@ -196,16 +203,29 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 	return rows;
 }
 
+function inboxText(text: string, tone?: InboxText["tone"]): InboxText {
+	return { kind: "inbox", text, tone };
+}
+
 export function inbox(view: View): Row[] {
 	return view.inbox.filter(q => q.recipient === "human").map(question => {
 		const { origin: id, thread } = question;
 		const title = view.snapshot.items.get(id)?.item.title ?? "";
 		const kind = thread.kind === "guidance_change" ? "! GUIDANCE" : "Question";
+		const last = thread.messages.at(-1);
+		const preview = last?.action === "ask" ? parseQuestion(last.text)?.question : undefined;
 		return {
 			key: `${id}:${thread.id}`, id, question,
-			label: `${kind}  #${id}  ${title} · ${thread.messages.at(-1)?.text ?? ""}`,
-			detail: () => [`${kind} · #${id} ${title} · ${thread.id}`,
-				...thread.messages.flatMap(m => ["", `${m.author} · ${m.action} · ${m.at}`, m.text])],
+			label: `${kind}  #${id}  ${title} · ${preview ?? last?.text ?? ""}`,
+			detail: () => [inboxText(`${kind} · #${id} ${title}`, "bold"), inboxText(thread.id, "muted"),
+				...thread.messages.flatMap(m => {
+					const meta = inboxText(`${m.author} · ${m.action} · ${m.at}`, "muted");
+					const parts = m.action === "ask" && parseQuestion(m.text);
+					if (!parts) return ["", meta, inboxText(m.text)];
+					return ["", meta, inboxText(parts.question, "accent"),
+						"", inboxText("Context:", "bold"), inboxText(parts.context),
+						"", inboxText("Recommendation:", "warning"), inboxText(parts.recommendation)];
+				})],
 		};
 	});
 }

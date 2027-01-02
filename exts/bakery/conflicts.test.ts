@@ -96,7 +96,7 @@ try {
 		blocked.clear();
 		assert.equal(await toolCall({ toolName: "bash", input: {} }, ctx), undefined);
 		await tools.get("ask").execute("call", question, undefined, undefined, ctx);
-		assert.equal((await store.load()).items.get(id)!.item.bakery?.threads?.[0].messages[0].text, "Proceed?\nNo tests\nRecommendation: Add tests");
+		assert.equal((await store.load()).items.get(id)!.item.bakery?.threads?.[0].messages[0].text, "Question:\nProceed?\n\nContext:\nNo tests\n\nRecommendation:\nAdd tests");
 	} finally { restore(); }
 	await ws.release?.();
 } finally {

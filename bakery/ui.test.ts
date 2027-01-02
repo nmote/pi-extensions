@@ -13,6 +13,7 @@ import { GitHubAuth } from "./github.ts";
 import { type App, type Run, schedule, type View } from "./model.ts";
 import { ensurePolicyFile, policy } from "./policy.ts";
 import { PRMonitor } from "./pr-monitor.ts";
+import { formatQuestion } from "./protocol.ts";
 import { Dashboard } from "./ui.ts";
 import { tasks } from "./views.ts";
 
@@ -26,7 +27,7 @@ try {
 		created: "0", updated: "0", guidance: "inherited",
 	};
 	const child = { ...root, id: "bbbbbb", title: "Toast", parent: root.id, assignedTo: "other", guidance: "" };
-	const thread = ask(child, "Allow this?", "guidance_change");
+	const thread = ask(child, formatQuestion("Allow this?", "First line\nSecond line", "Wait."), "guidance_change");
 	await store.commit(new Map([[root.id, formatItem(root)], [child.id, formatItem(child)]]), []);
 	const snapshot = await store.load();
 	const errors = new Map<string, string>();
@@ -433,7 +434,8 @@ try {
 	const cleared = (await store.load()).items.get(child.id)!.item;
 	assert.ok(!cleared.guidance);
 	assert.deepEqual(cleared.bakery?.threads, child.bakery?.threads);
-	assert.match(await press("\t", "e"), /Inherited from #aaaaaa/);
+	assert.match(await press("\t"), /Allow this\?\n\nContext:\nFirst line\nSecond line\n\nRecommendation:\nWait\./);
+	assert.match(await press("e"), /Inherited from #aaaaaa/);
 	assert.match(await press("q", "\r", "y", "\x1b"), /Discard guidance #bbbbbb\?/);
 	assert.match(await press("n", "\x13"), /Reply separately/);
 	assert.equal((await store.load()).items.get(child.id)?.item.guidance, "q\ny");
