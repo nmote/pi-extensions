@@ -79,11 +79,19 @@ export function addPolicy(repo: string, delivery: Delivery) {
 }
 
 export function policy(repo: string): Delivery {
+	return repositoryPolicy(repo).delivery;
+}
+
+export function repositoryPolicy(repo: string) {
 	const { config, key, path } = lookup(repo);
 	if (!key) throw new MissingPolicy(`Missing delivery policy for ${repo} in ${path}`);
-	const delivery = config.repositories[key]?.delivery;
+	const delivery: unknown = config.repositories[key]?.delivery;
 	if (delivery !== "local" && delivery !== "pr") throw new Error(`Expected delivery "local" or "pr" for ${repo} in ${path}`);
-	return delivery;
+	const supervision: unknown = config.repositories[key].supervision;
+	if (supervision !== undefined && supervision !== "supervised" && supervision !== "autonomous") {
+		throw new Error(`Expected supervision "supervised" or "autonomous" for ${repo} in ${path}`);
+	}
+	return { delivery, supervision } as const;
 }
 
 const run = promisify(execFile);

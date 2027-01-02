@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { autonomous } from "./pr-policy.ts";
 import type { Supervision } from "./pr-state.ts";
-import { pullRequestUrl } from "./pull-requests.ts";
+import { pullRequestUrl, validateBranch } from "./pull-requests.ts";
 import type { BacklogItem, BacklogStore } from "./store.ts";
 import { mutateTask } from "./task.ts";
 
@@ -37,35 +38,69 @@ export function mergeHeld(pr: Supervision | undefined) {
 	return !!pr?.merge && !!pr.observed && pr.merge !== pr.observed.target;
 }
 
-export function describePRs(item: BacklogItem) {
-	return (item.bakery?.pullRequests ?? []).map(({ url }) => {
-		const pr = getPR(item, url);
-		if (!pr) return `PR: ${url} · no grants`;
-		return describe(pr);
-	}).join("\n");
+interface Permissions {
+	autonomous: boolean;
+	ready: boolean;
+	mergeTarget: string | null;
+	hold?: "unexpected" | "unverified" | "unknown";
 }
 
-function describe(pr: Supervision) {
-	return [
-		`PR: ${pr.url} · ready: ${pr.ready ? "authorized" : "—"} · merge: ${mergeHeld(pr) ? `held for ${pr.merge}; do not merge` : pr.merge ? `authorized into ${pr.merge}` : "—"}`,
-		...pr.feedback?.map(({ granted, ...scope }) => `Feedback ${granted ? "authorized" : "pending"}: ${JSON.stringify(scope)}`) ?? [],
-		...pr.prerequisite ? [`Prerequisite: ${pr.prerequisite.url} → ${pr.prerequisite.destination}${pr.prerequisite.merged ? " (merge observed)" : ""}`] : [],
-		...pr.deadline ? [`Stack CI deadline: ${new Date(pr.deadline).toISOString()}${pr.expired ? " (expired)" : ""}`] : [],
-	].join("\n");
+/** Standing authority and user grants are distinct. Neither establishes live eligibility. */
+export function permissions(item: BacklogItem, url: string): Permissions {
+	if (!item.bakery?.pullRequests?.some(ref => ref.url === url)) throw new Error(`Unowned PR: ${url}`);
+	const pr = getPR(item, url);
+	if (!autonomous(item)) return { autonomous: false, ready: !!pr?.ready, mergeTarget: mergeHeld(pr) ? null : pr?.merge ?? null };
+	const binding = pr?.binding;
+	const current = pr?.observed?.target;
+	if (!binding) return { autonomous: true, ready: false, mergeTarget: null, hold: "unknown" };
+	if (current && current !== binding.target) {
+		const expected = !binding.mismatch && current === binding.prerequisite?.destination;
+		return { autonomous: true, ready: true, mergeTarget: null, hold: expected ? "unverified" : "unexpected" };
+	}
+	return { autonomous: true, ready: true, mergeTarget: binding.target };
+}
+
+export function describePRs(item: BacklogItem) {
+	return (item.bakery?.pullRequests ?? []).map(({ url }) => {
+		const pr = getPR(item, url) ?? { url };
+		const { autonomous, ready, mergeTarget, hold } = permissions(item, url);
+		const intended = pr.binding?.target ?? pr.merge;
+		const merge = mergeTarget ? `authorized into ${mergeTarget}` : hold || mergeHeld(pr)
+			? `held for ${intended ?? "unknown"}; current ${pr.observed?.target ?? "unknown"} (${hold ?? "pending verification"}); do not merge` : "—";
+		const edge = pr.binding?.prerequisite;
+		return [
+			`PR: ${url}${autonomous ? " · AUTONOMOUS" : ""} · ready: ${ready ? "authorized" : "—"} · merge: ${merge}`,
+			...autonomous ? [] : pr.feedback?.map(({ granted, ...scope }) => `Feedback ${granted ? "authorized" : "pending"}: ${JSON.stringify(scope)}`) ?? [],
+			...pr.prerequisite ? [`Prerequisite: ${pr.prerequisite.url} → ${pr.prerequisite.destination}${pr.prerequisite.merged ? " (merge observed)" : ""}`] : [],
+			...autonomous && edge ? [`Bound stack transfer: ${edge.url} → ${edge.destination} only after verification`] : [],
+			...pr.deadline ? [`Stack CI deadline: ${new Date(pr.deadline).toISOString()}${pr.expired ? " (expired)" : ""}`] : [],
+		].join("\n");
+	}).join("\n");
 }
 
 // Receipts and stack timers are independent of the decision the user inspected.
 function scope(pr: Supervision | undefined) {
 	if (!pr) return;
 	const { revision, ready, merge, feedback, prerequisite, observed } = pr;
-	return { revision, ready, merge, feedback, prerequisite, target: observed?.target, state: observed?.state, comments: observed?.feedback };
+	return { revision, ready, merge, feedback, prerequisite, binding: pr.binding, target: observed?.target, state: observed?.state, comments: observed?.feedback };
 }
 
 export function confirmPR(store: BacklogStore, id: string, url: string, displayed: Supervision | undefined,
-	action: "ready" | "merge" | "grant" | "revoke") {
+	action: "ready" | "merge" | "grant" | "revoke" | "accept") {
 	return mutateTask(store, id, item => {
 		const pr = ownedPR(item, url);
 		if (displayed?.url !== pr.url || !isDeepStrictEqual(scope(pr), scope(displayed))) throw new Error("PR scope changed; inspect again");
+		const permission = permissions(item, pr.url);
+		if (permission.autonomous || action === "accept") {
+			if (action !== "accept" || !permission.hold || !pr.binding || pr.observed?.state !== "OPEN") {
+				throw new Error("Not an autonomous destination hold");
+			}
+			validateBranch(pr.observed.target);
+			pr.binding = { target: pr.observed.target };
+			pr.revision = randomUUID();
+			notifyPR(pr, `destination accepted: ${pr.binding.target}`);
+			return;
+		}
 		const revoke = action === "revoke" || (action === "ready" && pr.ready) || (action === "merge" && pr.merge);
 		if (!revoke && pr.observed?.state !== "OPEN") throw new Error("Refresh the open PR before granting");
 		if (action === "ready") {

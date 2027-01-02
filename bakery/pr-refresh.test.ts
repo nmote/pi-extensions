@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/store.ts";
-import { confirmPR, getPR, mergeHeld, ownedPR } from "../exts/backlog/supervision.ts";
+import { recordPullRequests } from "../exts/backlog/pull-requests.ts";
+import { confirmPR, getPR, mergeHeld, ownedPR, permissions } from "../exts/backlog/supervision.ts";
 import { acknowledge, briefing, mutateTask, steering } from "../exts/backlog/task.ts";
+import { maintain } from "../exts/bakery/supervision.ts";
 import type { Status } from "./github.ts";
 import { schedulerSnapshot } from "./app.ts";
 import { persistRefresh } from "./pr-refresh.ts";
@@ -17,21 +19,29 @@ function result(id: string, changes: Partial<Status> = {}) {
 		isDraft: true, ci: "pending", review: "waiting", mergeable: "unknown", threads: 0, fetched: 1, approvalsSatisfied: false, ...changes };
 	return { id, url: url(id), status };
 }
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, autonomous = false) {
 	const dir = mkdtempSync(join(tmpdir(), "pr-refresh-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const store = new BacklogStore(dir);
 	for (const id of [lower, upper]) {
 		const item: BacklogItem = { id, title: id, body: "", repos: [dir], assignedTo: "bakery", created: "1", updated: "1", status: "in_progress",
 			bakery: { pullRequests: [{ repository: "org/repo", number: id === lower ? 1 : 2, url: url(id) }] } };
-		if (id === upper) ownedPR(item, url(id)).prerequisite = { url: url(lower), destination: "main" };
+		if (id === upper) {
+			const prerequisite = { url: url(lower), destination: "main" };
+			if (autonomous) {
+				const [ref] = item.bakery!.pullRequests!;
+				item.bakery = { branch: "topic", base: "sha", policy: { mode: "autonomous", source: "repository" } };
+				recordPullRequests(item, await store.load(), [{ ...ref, target: lower, prerequisite }]);
+			} else ownedPR(item, url(id)).prerequisite = prerequisite;
+		}
 		await store.commit(new Map([[id, formatItem(item)]]), []);
 	}
 	const refresh = async (...results: ReturnType<typeof result>[]) => persistRefresh(store, { snapshot: await store.load() }, results, new AbortController().signal);
 	const read = async (id: string) => getPR((await store.load()).items.get(id)!.item, url(id))!;
 	const ack = (id: string) => mutateTask(store, id, (item, snapshot) => acknowledge(item, snapshot, briefing(item, snapshot).receipt));
 	await refresh(result(lower), result(upper));
-	return { store, refresh, read, ack };
+	const authority = async () => permissions((await store.load()).items.get(upper)!.item, url(upper));
+	return { store, refresh, read, ack, authority };
 }
 
 test("PR receipts survive restart, duplicate refresh, ABA and superseded writes", async t => {
@@ -58,6 +68,60 @@ test("PR receipts survive restart, duplicate refresh, ABA and superseded writes"
 	await mutateTask(store, lower, (item, snapshot) => acknowledge(item, snapshot, steering(item, snapshot)[0].receipt, "steer"));
 	await refresh(result(lower, { queued: true, ciSettled: "retry" }));
 	assert.equal((await read(lower)).pending, undefined);
+});
+
+test("a delayed finish transfers only the original autonomous binding and invalidates confirmation", async t => {
+	const { store, refresh, read, ack, authority } = await fixture(t, true);
+	await refresh(result(upper, { target: "main" }));
+	assert.equal((await authority()).hold, "unverified");
+	const historical = "https://github.com/org/repo/pull/3";
+	await mutateTask(store, lower, item => { item.bakery!.pullRequests!.push({ repository: "org/repo", number: 3, url: historical }); });
+	await refresh({ ...result(lower, { state: "MERGED" }), url: historical });
+	await mutateTask(store, upper, (item, snapshot) => maintain(ownedPR(item, url(upper)), snapshot, {
+		pr: url(upper), invalidate: true, prerequisite: { url: historical, destination: "main" },
+	}));
+	await schedulerSnapshot(store);
+	assert.equal((await authority()).hold, "unverified", "a historical merge with identical branches cannot replace the bound PR");
+	await ack(upper);
+	const displayed = await read(upper);
+	await mutateTask(store, lower, item => {
+		ownedPR(item, url(lower)).verified = { headRef: lower, target: "main" };
+		item.status = "done";
+	});
+	await schedulerSnapshot(new BacklogStore(store.dir));
+	const pr = await read(upper);
+	assert.deepEqual(pr.binding, { target: "main" });
+	assert.equal((await authority()).mergeTarget, "main");
+	assert(pr.pending && pr.revision !== displayed.revision);
+	await assert.rejects(confirmPR(store, upper, url(upper), displayed, "accept"), /changed/);
+	await ack(upper);
+	await schedulerSnapshot(store);
+	assert.equal((await read(upper)).pending, undefined);
+});
+
+test("accepting a held destination consumes the autonomous transfer path before proof arrives", async t => {
+	const { store, refresh, read, authority } = await fixture(t, true);
+	await refresh(result(upper, { target: "main" }));
+	assert.equal((await authority()).hold, "unverified");
+	await confirmPR(store, upper, url(upper), await read(upper), "accept");
+	assert.deepEqual((await read(upper)).binding, { target: "main" });
+	assert.equal((await authority()).mergeTarget, "main");
+	await refresh(result(upper, { target: "other" }), result(lower, { state: "MERGED" }));
+	assert.equal((await authority()).hold, "unexpected");
+	assert.deepEqual((await read(upper)).binding, { target: "main" });
+});
+
+test("contradictory stack proof changes the hold once, without granting a new destination", async t => {
+	const { store, refresh, read, ack, authority } = await fixture(t, true);
+	await refresh(result(upper, { target: "main" }));
+	const held = await read(upper);
+	await refresh(result(lower, { state: "MERGED", headRef: "unrelated" }));
+	assert.equal((await authority()).hold, "unexpected");
+	assert.notEqual((await read(upper)).revision, held.revision);
+	await assert.rejects(confirmPR(store, upper, url(upper), held, "accept"), /changed/);
+	await ack(upper);
+	await schedulerSnapshot(store);
+	assert.equal((await read(upper)).pending, undefined);
 });
 
 test("a verified finish between refreshes wakes only the recorded stack and respects held revocation", async t => {

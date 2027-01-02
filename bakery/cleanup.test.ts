@@ -16,7 +16,7 @@ const dir = realpathSync(mkdtempSync(join(tmpdir(), "bakery-cleanup-")));
 const repo = join(dir, "root");
 const store = new BacklogStore(join(dir, "items"));
 const root = checkout(repo);
-Object.assign(process.env, { PI_BACKLOG_DIR: store.dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test",
+Object.assign(process.env, { PI_CODING_AGENT_DIR: dir, PI_BACKLOG_DIR: store.dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test",
 	GIT_COMMITTER_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.org", GIT_COMMITTER_EMAIL: "test@example.org" });
 
 async function assignment(id: string, parent?: string) {
@@ -57,6 +57,7 @@ async function task(id: string, findings = false, parent?: string) {
 }
 
 try {
+	writeFileSync(join(dir, "bakery.json"), JSON.stringify({ repositories: { [repo]: { delivery: "local" } } }));
 	mkdirSync(repo);
 	root("init", "-b", "main");
 	root("commit", "--allow-empty", "-m", "base");
@@ -85,7 +86,9 @@ try {
 		});
 		return workspace(store, reopened, new AbortController().signal);
 	}
+	writeFileSync(join(dir, "bakery.json"), JSON.stringify({ repositories: { [repo]: { delivery: "local", supervision: "autonomous" } } }));
 	const next = await reopen("aaaaaa");
+	assert.deepEqual((await store.load()).items.get("aaaaaa")!.item.bakery!.policy, { mode: "supervised", source: "default" });
 	assert.equal(next.base, root("rev-parse", "main"));
 	assert.ok(existsSync(next.cwd));
 	assert.equal(next.physical, amended.ws.physical);

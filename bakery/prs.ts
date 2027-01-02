@@ -1,5 +1,5 @@
 import type { BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
-import { getPR, mergeHeld, type Supervision } from "../exts/backlog/supervision.ts";
+import { getPR, mergeHeld, permissions, type Supervision } from "../exts/backlog/supervision.ts";
 import type { PullRequest } from "../exts/backlog/threads.ts";
 import type { Status } from "./github.ts";
 import { assigned, pausedBy, type View } from "./model.ts";
@@ -71,17 +71,31 @@ function workerStatus(view: View, id: string) {
 export interface PRTarget {
 	entry: Entry;
 	displayed?: Supervision;
+	authority: ReturnType<typeof permissions>;
 }
 
-export type PRAction = "ready" | "merge" | "grant" | "revoke";
+export type PRAction = "ready" | "merge" | "grant" | "revoke" | "accept";
 
-export function confirmation({ entry, displayed }: PRTarget, action: PRAction, stale: boolean) {
+export function canAccept({ authority, displayed }: PRTarget) {
+	return authority.autonomous && !!authority.hold && !!displayed?.binding && displayed.observed?.state === "OPEN";
+}
+
+export function confirmation(selection: PRTarget, action: PRAction, stale: boolean) {
+	const { entry, displayed, authority } = selection;
+	if (authority.autonomous ? action !== "accept" || !canAccept(selection) : action === "accept") {
+		throw new Error("Action unavailable for this PR.");
+	}
 	const { repository, number, id, status } = entry;
 	const revoke = action === "ready" ? displayed?.ready : action === "merge" ? !!displayed?.merge : action === "revoke";
 	const target = displayed?.observed?.target;
 	if (!revoke && (stale || entry.error || !target || displayed?.observed?.state !== "OPEN" || status?.target !== target)) {
 		throw new Error("Stale or unknown target. Reload GitHub before granting permission.");
 	}
+	if (action === "accept") return [
+		`Accept ${target} as the autonomous merge destination for ${repository}#${number}?`,
+		`Owner #${id} · replaces ${displayed?.binding?.target ?? "unknown"} and any pending stack transfer.`,
+		"Bakery may merge or enqueue once eligible.",
+	];
 	const scope: string[] = [];
 	let permission: string;
 	if (action === "ready") permission = "mark ready";
@@ -100,10 +114,14 @@ export function confirmation({ entry, displayed }: PRTarget, action: PRAction, s
 }
 
 export function prRows(view: View, entries: Entry[]): (Row & { pr: PRTarget })[] {
-	return entries.map(entry => {
+	return entries.flatMap(entry => {
 		const { id, repository, number, url, status, error } = entry;
 		const item = view.snapshot.items.get(id)?.item;
-		const displayed = item && getPR(item, url);
+		if (!item?.bakery?.pullRequests?.some(ref => ref.url === url)) return [];
+		const displayed = getPR(item, url);
+		const authority = permissions(item, url);
+		const { autonomous } = authority;
+		const hold = autonomous && authority.hold;
 		const feedback = displayed?.feedback ?? [];
 		const pending = feedback.filter(item => !item.granted).length;
 		const granted = feedback.length - pending;
@@ -114,14 +132,21 @@ export function prRows(view: View, entries: Entry[]): (Row & { pr: PRTarget })[]
 		const state = status ? status.isDraft ? "draft" : "ready" : "unknown";
 		const title = status?.title ?? "Lookup failed";
 		const flag = error ? status ? "STALE " : "FAILED " : "";
-		return { key: url, id, pr: { entry, displayed },
-			label: `${flag}#${number} ${state} R${ready} M${merge} ${counts} CI:${status?.ci ?? "?"} ${status?.review ?? "?"} T:${status?.threads ?? "?"} #${id} ${worker} · ${title}`,
+		const badge = autonomous ? `AUTONOMOUS${hold ? " ! TARGET HOLD" : ""}` : `R${ready} M${merge} ${counts}`;
+		const reason = hold === "unexpected" ? "Unexpected target" : hold === "unverified" ? "Prerequisite merge unverified" : "Unknown destination";
+		return { key: url, id, pr: { entry, displayed, authority },
+			label: `${flag}#${number} ${state} ${badge} CI:${status?.ci ?? "?"} ${status?.review ?? "?"} T:${status?.threads ?? "?"} #${id} ${worker} · ${title}`,
 			detail: () => [
-				`${repository}#${number} · ${state} · ${title}`, url,
+				`${autonomous ? "AUTONOMOUS · " : ""}${repository}#${number} · ${state} · ${title}`, url,
 				...error ? [`${flag}· ${error}`] : [],
-				`Target: ${status?.target ?? "unknown"} · a ready ${ready} · m merge ${merge}${displayed?.merge ? ` into ${displayed.merge}` : ""} · ! requested / ✓ granted`,
-				...mergeHeld(displayed) ? ["Merge held pending prerequisite verification. Revoke to request fresh signoff."] : [],
-				`Feedback: f grant ${pending} pending · x revoke ${granted} granted (inspect before confirming)`,
+				...autonomous ? [
+					`Intended: ${displayed?.binding?.target ?? "unknown"} · Current: ${status?.target ?? "unknown"}`,
+					...hold ? [`${reason}. Merge suspended.`] : [],
+				] : [
+					`Target: ${status?.target ?? "unknown"} · a ready ${ready} · m merge ${merge}${displayed?.merge ? ` into ${displayed.merge}` : ""} · ! requested / ✓ granted`,
+					...mergeHeld(displayed) ? ["Merge held pending prerequisite verification. Revoke to request fresh signoff."] : [],
+					`Feedback: f grant ${pending} pending · x revoke ${granted} granted (inspect before confirming)`,
+				],
 				...displayed?.deadline ? [`Stack CI deadline: ${new Date(displayed.deadline).toISOString()}`] : [],
 				`CI: ${status?.ci ?? "unknown"} · Review: ${status?.review ?? "unknown"} · Unresolved threads: ${status?.threads ?? "unknown"}`,
 				`Mergeability: ${status?.mergeable ?? "unknown"}${status?.queued ? " · queued for merge" : ""}`,

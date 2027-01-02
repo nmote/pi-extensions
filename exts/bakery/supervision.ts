@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type Static, Type } from "typebox";
-import { pullRequestUrl } from "../backlog/pull-requests.ts";
+import { pullRequestUrl, validateBranch } from "../backlog/pull-requests.ts";
 import { assertAvailable, type StoreSnapshot } from "../backlog/store.ts";
 import { feedbackSchema, invalidatePR, type Supervision } from "../backlog/supervision.ts";
 
@@ -53,9 +53,7 @@ export function maintain(pr: Supervision, snapshot: StoreSnapshot, input: Static
 	const owner = [...snapshot.items.values()].find(({ item }) => item.bakery?.pullRequests?.some(ref => ref.url === url));
 	if (!owner) throw new Error("Stack prerequisite must be a recorded PR");
 	assertAvailable(snapshot, owner.item.id);
-	if (!destination || /[\s~^:?*\[\\]|\.\.|@\{|\.$/.test(destination) || destination.split("/").some(part => !part || part.startsWith(".") || part.endsWith(".lock"))) {
-		throw new Error("Expected the intended destination branch");
-	}
+	validateBranch(destination);
 	pr.prerequisite = { url, destination };
 	pr.revision = randomUUID();
 }

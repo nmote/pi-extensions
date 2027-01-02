@@ -26,6 +26,9 @@ const threadSchema = Type.Object({
 export const pullRequestSchema = Type.Object({ repository: text, number: Type.Integer({ minimum: 1 }), url: text }, strict);
 export type PullRequest = Static<typeof pullRequestSchema>;
 const bakerySchema = Type.Object({
+	policy: Type.Optional(Type.Object({
+		mode: Type.Enum(["supervised", "autonomous"]), source: Type.Enum(["override", "repository", "default"]),
+	}, strict)),
 	supervision: Type.Optional(Type.Array(supervisionSchema)),
 	pullRequests: Type.Optional(Type.Array(pullRequestSchema)),
 	followUp: Type.Optional(Type.Boolean()),

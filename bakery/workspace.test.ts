@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type BacklogOperation, runBacklogOperations } from "../exts/backlog/operations.ts";
-import { BacklogStore } from "../exts/backlog/store.ts";
+import { autonomous, describePolicy } from "../exts/backlog/pr-policy.ts";
+import { BacklogStore, formatItem, parseItem } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
 import { checkout } from "../exts/bakery/local.ts";
 import { assigned, dependencyBlock } from "./model.ts";
@@ -14,7 +15,7 @@ const dir = realpathSync(mkdtempSync(join(tmpdir(), "bakery-start-")));
 const repo = join(dir, "repo");
 const store = new BacklogStore(join(dir, "items"));
 const root = checkout(repo);
-const run = (op: BacklogOperation) => runBacklogOperations(store, [op], { cwd: repo });
+const run = (op: BacklogOperation) => runBacklogOperations(store, [op], { cwd: repo, interactive: true, sessionId: "interactive" });
 const add = async (options: Partial<BacklogOperation>) => (await run({ action: "add", title: "Task", ...options }))[0].split(" ")[1];
 const load = async (id: string) => (await store.load()).items.get(id)!.item;
 const start = async (id: string) => workspace(store, await load(id), new AbortController().signal);
@@ -25,6 +26,10 @@ try {
 	delete process.env.BAKERY_ID;
 	Object.assign(process.env, { PI_CODING_AGENT_DIR: dir, PI_BACKLOG_DIR: store.dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test",
 		GIT_COMMITTER_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.org", GIT_COMMITTER_EMAIL: "test@example.org" });
+	const configure = (supervision?: string) => writeFileSync(join(dir, "bakery.json"), JSON.stringify({ repositories: {
+		[repo]: { delivery: "pr", supervision }, [join(dir, "other")]: { delivery: "pr", supervision: "autonomous" },
+	} }));
+	configure("autonomous");
 	mkdirSync(repo);
 	root("init", "-b", "main");
 	root("commit", "--allow-empty", "-m", "base");
@@ -32,7 +37,13 @@ try {
 	const early = await add({ parent });
 	const legacy = await add({ parent });
 	await mutateTask(store, legacy, item => { delete item.bakery!.start; });
+	const stale = await load(early);
+	await run({ action: "update", id: early, supervision: "supervised" });
 	const ws = await start(parent);
+	configure();
+	assert.equal(autonomous(await load(parent)), true);
+	assert.match(describePolicy(await load(parent)), /autonomous \(frozen, repository\)/);
+	await assert.rejects(run({ action: "update", id: parent, supervision: "default" }), /after provisioning/);
 	const git = checkout(ws.cwd);
 	const dependency = await add({ parent, assignedTo: "" });
 	await mutateTask(store, parent, item => { item.bakery!.sessions = [ws.session]; });
@@ -53,11 +64,18 @@ try {
 	assert.equal(root("rev-parse", `refs/bakery/starts/${tip}`), tip);
 	const other = await add({ parent, repos: [join(dir, "other")] });
 	assert.equal((await load(other)).bakery?.start, "default");
+	assert.equal((await load(other)).supervision, undefined);
+	assert.match(describePolicy(await load(other)), /autonomous \(pending, repository\)/);
+	assert.equal(autonomous(await load(other)), false);
 
 	git("commit", "--amend", "-m", "rewrite");
 	const rewritten = git("rev-parse", "HEAD");
 	await run({ action: "update", id: child, repos: [repo, join(dir, "label")] });
-	const fresh = await start(early);
+	configure("autonomous");
+	const fresh = await workspace(store, stale, new AbortController().signal, "branch");
+	assert.deepEqual((await load(early)).bakery?.policy, { mode: "supervised", source: "override" });
+	assert.equal(autonomous(await load(parent)), true);
+	configure();
 	assert.equal(fresh.base, root("rev-parse", "main"));
 	assert.ok(active(early));
 	await fresh.release!();
@@ -70,6 +88,17 @@ try {
 	const retried = await start(legacy);
 	assert.equal(retried.base, rewritten);
 	await retried.release!();
+	assert.deepEqual((await load(legacy)).bakery?.policy, { mode: "supervised", source: "default" });
+	await mutateTask(store, legacy, item => { delete item.bakery!.policy; });
+	configure("autonomous");
+	await (await start(legacy)).release!();
+	assert.equal(autonomous(await load(legacy)), false);
+	assert.match(describePolicy(await load(legacy)), /supervised \(legacy/);
+	await assert.rejects(run({ action: "update", id: legacy, supervision: "autonomous" }), /after provisioning/);
+	const inconsistent = await load(early);
+	inconsistent.bakery!.policy!.mode = "autonomous";
+	assert.equal(autonomous(inconsistent), false);
+	assert.throws(() => parseItem(early, formatItem(inconsistent)), /inconsistent bakery policy/);
 	await run({ action: "update", id: dependency, status: "done" });
 	const delegated = await start(child);
 	await assert.rejects(run({ action: "update", id: child, parent: other }), /independent delivery/);

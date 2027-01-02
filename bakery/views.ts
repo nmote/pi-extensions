@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { describePolicy } from "../exts/backlog/pr-policy.ts";
 import type { BacklogItem } from "../exts/backlog/store.ts";
 import type { Pending } from "../exts/backlog/threads.ts";
 import { type Activity, ancestors, assigned, dependencyBlock, pausedBy, type Run, type View } from "./model.ts";
@@ -59,8 +60,8 @@ function relative(updated: string) {
 	return `${Math.floor(seconds / 86400)}d ago`;
 }
 
-// Title, status, two rows each for error and blocker, progress, children, repo, branch, commit, updated, cost.
-export const taskDetailHeight = 13;
+// Title, status, two rows each for error, blocker and policy, progress, children, repo, branch, commit, updated, cost.
+export const taskDetailHeight = 15;
 
 function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], running: Set<string>, total?: number, below?: number): Detail[] {
 	const { id, bakery } = item;
@@ -105,6 +106,7 @@ function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], runn
 		field("Children", [...counts.keys()].sort().map(name => `${counts.get(name)} ${name.toLowerCase()}`).join(" · "));
 	}
 	if (item.repos.length) field("Repo", item.repos.map(repo => basename(repo)).join(", "));
+	field("Policy", describePolicy(item));
 	const published = item.status === "done" || item.status === "in_review" ? bakery?.deliveries?.at(-1) : undefined;
 	const point = bakery?.checkpoints?.at(-1);
 	const delivery = published && point && point.at > published.at ? point : published;

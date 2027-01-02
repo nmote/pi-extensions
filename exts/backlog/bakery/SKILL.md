@@ -15,6 +15,8 @@ Write the handoff for a worker that hasn't seen this conversation. Include one l
 
 Check that the worker will have what it needs. Workers use separate worktrees; root tasks normally start from the default branch. Don't rely on uncommitted changes or later parent commits: same-repository children can start from the parent's commit at delegation. Dependencies delay pickup but don't integrate changes, so explain how to use prerequisite results. Children inherit assignment unless explicitly left unassigned.
 
+Only at the user's request, set `supervision` on `add` or `update` to `"supervised"` or `"autonomous"`, or use `"default"` for the home repository's setting (otherwise supervised). Never infer autonomy from assignment, rigor or PR delivery. Children copy only explicit overrides at creation, even across repositories and through handoffs. Policy freezes at first provisioning. Only the PR delivery root's policy governs its PRs.
+
 Give the user the item ID and distinguish queued from running.
 
 ## Coordinate while work runs
@@ -29,7 +31,7 @@ When a reply arrives, check it against all outstanding questions in that thread.
 
 Use `list` with `pr: "owner/repo#123"` or the GitHub PR URL. This includes `done` and `dropped` owners. Read the owning item and its `checkpoints` and `deliveries`, not just the orchestration parent or original implementer.
 
-Owners supervise from checkpoint through verified merge. Bakery checks outstanding PRs every two minutes and notifies owners of changes. Only confirmations in Bakery's PRs tab authorize ready, human feedback or merge. For steering, `message` the owner; steering grants no permissions.
+Owners supervise from checkpoint through verified merge. Bakery checks outstanding PRs every two minutes and notifies owners of changes. Supervised owners require separate confirmations in Bakery's PRs tab for ready, actionable human feedback and merge. Autonomous owners have standing authority for routine decisions; only `m` in PRs can manually confirm a held destination, not an Inbox reply. For steering, `message` the owner; steering grants no permissions.
 
 Publication isn't acceptance. An `in_review` item satisfies dependencies during follow-up. The owner verifies landed changes (including restacks and squashes) and finishes after every recorded PR merges and children finish. Don't mark it done interactively or infer acceptance from closure or replacement.
 

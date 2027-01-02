@@ -224,6 +224,36 @@ try {
 		await screen.handleInput("y");
 		await reload();
 		assert.match(render(), /› #1 ready .*F!0\/✓2/);
+
+		await mutateTask(prs, root.id, item => {
+			item.bakery = { ...item.bakery, branch: "topic", base: "sha", policy: { mode: "autonomous", source: "repository" } };
+			for (const pr of item.bakery!.supervision!) pr.binding = { target: pr.url === selected ? "stack" : "main" };
+		});
+		await reload();
+		assert.match(render(), /› #1 ready AUTONOMOUS ! TARGET HOLD[\s\S]*AUTONOMOUS · org\/b#1[\s\S]*Intended: stack · Current: main\nUnexpected target. Merge suspended\.[\s\S]*m accept target/);
+		assert.doesNotMatch(render(), /grant|revoke|a ready|m merge|F!/);
+		for (const key of ["a", "f", "x"]) {
+			await screen.handleInput(key);
+			assert.match(render(), /Action unavailable/);
+		}
+		await screen.handleInput("m");
+		assert.match(render(), /Accept main as the autonomous merge destination for org\/b#1/);
+		await screen.handleInput("n");
+		await reload();
+		assert.match(render(), /Intended: stack/);
+		await mutateTask(prs, root.id, item => {
+			ownedPR(item, selected).binding!.prerequisite = { url: ref(2, "org/b").url, destination: "main" };
+		});
+		await reload();
+		assert.match(render(), /Prerequisite merge unverified. Merge suspended/);
+		await screen.handleInput("m");
+		assert.match(render(), /Accept main/);
+		await screen.handleInput("y");
+		await reload();
+		assert.match(render(), /Intended: main · Current: main/);
+		assert.doesNotMatch(render(), /TARGET HOLD|Merge suspended|m accept/);
+		await screen.handleInput("m");
+		assert.match(render(), /Action unavailable/);
 	}
 	let screen = new Dashboard(app, tui, () => void app.quit());
 	const frame = (width = 90) => {
@@ -327,6 +357,7 @@ try {
 		task.bakery = { branch: "work", deliveries: [{ ...delivery, commit: "abcdef" }, delivery] };
 		dependency.status = "dropped";
 		Object.assign(view, schedule(view.snapshot, errors));
+		assert.match(frame(), /Policy +PR supervision[\s\S]*supervised \(legacy, frozen\)/);
 		assert.match(frame(), /Status +Done[\s\S]*Branch +main\nCommit +12345678\nUpdated +3h ago/);
 		assert.doesNotMatch(frame(), /Progress|Children|history|checks|abcdef|Blocked/);
 		view.snapshot = snapshot;
@@ -334,7 +365,7 @@ try {
 		Object.assign(view, schedule(snapshot, errors));
 	}
 	{
-		height = 25;
+		height = 27;
 		const items = new Map([[root.id, { item: { ...root, title: "🍞".repeat(100) }, revision: "" }]]);
 		for (let i = 1; i <= 20; i++) {
 			const id = `leaf${String(i).padStart(2, "0")}`;

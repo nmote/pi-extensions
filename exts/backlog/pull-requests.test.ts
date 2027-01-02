@@ -11,6 +11,33 @@ import { ask } from "./threads.ts";
 const id = "aaaaaa", at = "2026-01-01T00:00:00Z";
 const pr = (number: number) => ({ repository: "Org/Repo", number, url: `https://github.com/org/repo/pull/${number}` });
 
+test("autonomous bindings are fixed at first publication, including a reverse-order stack", () => {
+	const owner: BacklogItem = { id, title: "Publish", body: "", repos: ["/repo"], assignedTo: "bakery", status: "in_progress", created: at, updated: at,
+		bakery: { policy: { mode: "autonomous", source: "repository" } } };
+	const snapshot = { items: new Map(), errors: new Map() };
+	const bottom = { ...pr(1), target: "main" };
+	const top = { ...pr(2), target: "stack", prerequisite: { url: "Org/Repo#1", destination: "main" } };
+	assert.throws(() => recordPullRequests(owner, snapshot, [bottom, pr(2)]), /target/);
+	assert.throws(() => recordPullRequests(owner, snapshot, [top]), /available/);
+	assert.throws(() => recordPullRequests(owner, snapshot, [bottom, top], true), /merged/);
+	for (const url of [pr(2).url, "org/other#1"]) {
+		assert.throws(() => recordPullRequests(owner, snapshot, [{ ...top, prerequisite: { url, destination: "main" } }]), /another PR/);
+	}
+	assert.equal(owner.bakery!.pullRequests, undefined);
+	const evidence = recordPullRequests(owner, snapshot, [top, bottom]);
+	assert.deepEqual(evidence, [2, 1].map(n => ({ ...pr(n), repository: "org/repo" })));
+	assert.deepEqual(owner.bakery!.pullRequests, evidence);
+	recordPullRequests(owner, snapshot, [pr(2)]);
+	assert.throws(() => recordPullRequests(owner, snapshot, [{ ...top, target: "other" }]), /republication/);
+	assert.throws(() => recordPullRequests(owner, snapshot, [{ ...bottom, prerequisite: { url: pr(2).url, destination: "other" } }]), /republication/);
+	const [upper, lower] = owner.bakery!.supervision!;
+	assert.deepEqual(upper.binding, { target: "stack", prerequisite: { url: pr(1).url, destination: "main" } });
+	delete lower.binding;
+	assert.throws(() => recordPullRequests(owner, snapshot, [bottom]), /republication/);
+	lower.verified = true;
+	assert.throws(() => recordPullRequests(owner, snapshot, [pr(1), { ...top, ...pr(3) }]), /merged/);
+});
+
 test("PR review, abandonment and acceptance retain cumulative ownership", async t => {
 	const cwd = mkdtempSync(join(tmpdir(), "backlog-pr-"));
 	process.env.PI_CODING_AGENT_DIR = cwd;

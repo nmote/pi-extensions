@@ -110,7 +110,7 @@ npm install -g . --ignore-scripts
 Restart Bakery to pick up edits. To remove the link, run
 `npm uninstall -g pi-extensions`.
 
-In interactive Pi, use [`/skill:bakery`](exts/backlog/bakery/SKILL.md) to assign work, message workers and handle replies. For [supervised PR delivery](bakery/README.md#supervised-pull-requests), Bakery checks outstanding PRs every two minutes. Review on GitHub and use Bakery's PRs tab to authorize ready, human feedback or merge.
+In interactive Pi, use [`/skill:bakery`](exts/backlog/bakery/SKILL.md) to assign work, message workers and handle replies. For [PR delivery](bakery/README.md#pull-requests), Bakery checks outstanding PRs every two minutes. Authorize ready, human feedback and merge in PRs by default, or opt into autonomous delivery through verified merge.
 
 Use `/skill:thorough` for an independently reviewed Markdown spec. Approval
 dispatches to [Bakery](bakery/README.md) with `rigor: thorough` by default;

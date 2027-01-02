@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BacklogStore, formatItem, timestamp, type BacklogItem } from "../backlog/store.ts";
-import { getPR } from "../backlog/supervision.ts";
+import { confirmPR, getPR, permissions } from "../backlog/supervision.ts";
+import { persistRefresh } from "../../bakery/pr-refresh.ts";
 import { descriptionKey, mutateTask } from "../backlog/task.ts";
 import { pending, respond, sendMessage, suspend, takeUpdates, wakeReason } from "../backlog/threads.ts";
 import { pauseRun } from "../shared/bakery-groups.ts";
@@ -241,6 +242,47 @@ try {
 	assert.equal(getPR(await read(), pr)?.verified, true);
 	assert.equal((await read()).status, "done");
 	assert.equal((await read()).bakery?.deliveries?.length, 1);
+
+	for (const mode of ["supervised", "autonomous"] as const) {
+		await store.commit(new Map([[id, formatItem({ ...item, bakery: { ...item.bakery, policy: { mode, source: "repository" } } })]]), [child]);
+		const owner = worker();
+		const publication = { ...input, pullRequests: [{ ...verified(3).pullRequests[0], target: "main" }] };
+		await owner.call("checkpoint", publication);
+		const observe = async (target: string) => persistRefresh(store, { snapshot: await store.load() }, [{ id, url: pr, status: {
+			state: "OPEN", head: "sha", headRef: "topic", target, title: "PR", updatedAt: "1", isDraft: true,
+			ci: "pending", review: "waiting", mergeable: "unknown", threads: 0, fetched: 1, approvalsSatisfied: false,
+		} }], new AbortController().signal);
+		const permission = async () => permissions(await read(), pr);
+		const displayed = async () => getPR(await read(), pr)!;
+		if (mode === "supervised") {
+			await observe("main");
+			assert.deepEqual(await permission(), { autonomous: false, ready: false, mergeTarget: null });
+			for (const action of ["ready", "merge"] as const) await confirmPR(store, id, pr, await displayed(), action);
+		} else {
+			await observe("release");
+			assert.equal((await permission()).hold, "unexpected");
+			const stale = await displayed();
+			await assert.rejects(confirmPR(store, id, pr, stale, "merge"), /destination hold/);
+			await assert.rejects(owner.call("request_feedback_authorization", { pr, feedback: [comment] }), /Autonomous/);
+			await assert.rejects(owner.call("maintain_pr", { pr, invalidate: true }), /Autonomous/);
+			await observe("main");
+			assert.equal((await permission()).mergeTarget, "main");
+			await observe("release");
+			await assert.rejects(confirmPR(store, id, pr, stale, "accept"), /changed/);
+			await confirmPR(store, id, pr, await displayed(), "accept");
+			assert.equal((await permission()).mergeTarget, "release");
+			await observe("main");
+			assert.equal((await permission()).mergeTarget, null);
+			await confirmPR(store, id, pr, await displayed(), "accept");
+		}
+		assert.equal((await permission()).ready, true);
+		assert.equal((await permission()).mergeTarget, "main");
+		assert.match((await owner.call("finish", publication)).content[0].text, /Not delivered/);
+		await assert.rejects(owner.call("finish", publication), /every owned PR/);
+		await owner.call("finish", { ...publication, merged: [pr], mergedBranches: [{ url: pr, ...branches }] });
+		assert.equal((await read()).status, "done");
+		assert.deepEqual((await displayed()).verified, branches);
+	}
 
 	await store.commit(new Map([[id, formatItem(item)]]), [child]);
 	process.env.BAKERY_DELIVERY = "branch";

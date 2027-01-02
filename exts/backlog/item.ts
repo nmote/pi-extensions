@@ -16,6 +16,7 @@ export interface BacklogItem {
 	createdInSession?: string;
 	assignedTo?: string;
 	rigor?: "standard" | "thorough";
+	supervision?: "supervised" | "autonomous";
 	parent?: string;
 	dependsOn?: string[];
 	guidance?: string;
@@ -82,6 +83,7 @@ export function formatItem(item: BacklogItem): string {
 	if (item.createdInSession) lines.push(`createdInSession: ${JSON.stringify(item.createdInSession)}`);
 	if (item.assignedTo) lines.push(`assignedTo: ${JSON.stringify(item.assignedTo)}`);
 	if (item.rigor) lines.push(`rigor: ${item.rigor}`);
+	if (item.supervision) lines.push(`supervision: ${item.supervision}`);
 	if (item.parent) lines.push(`parent: ${JSON.stringify(item.parent)}`);
 	if (item.dependsOn?.length) lines.push("dependsOn:", ...item.dependsOn.map((id) => `  - ${JSON.stringify(id)}`));
 	if (item.guidance) lines.push(`guidance: ${JSON.stringify(item.guidance)}`);
@@ -93,7 +95,7 @@ export function formatItem(item: BacklogItem): string {
 
 export function parseItem(id: string, content: string): BacklogItem {
 	const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(content);
-	const { title, repos, created, updated, createdInSession, assignedTo, rigor, parent, dependsOn, guidance } = frontmatter;
+	const { title, repos, created, updated, createdInSession, assignedTo, rigor, supervision, parent, dependsOn, guidance } = frontmatter;
 	const status = frontmatter.status === "approved" ? "open" : frontmatter.status;
 	if (typeof title !== "string" || !title.trim()) throw new Error("title must be a non-empty string");
 	if (!isBacklogStatus(status)) throw new Error(`status must be one of ${BACKLOG_STATUSES.join(", ")}`);
@@ -106,12 +108,17 @@ export function parseItem(id: string, content: string): BacklogItem {
 	}
 	if (assignedTo !== undefined && !isAssignee(assignedTo)) throw new Error("assignedTo must be a non-empty single line");
 	if (rigor !== undefined && rigor !== "standard" && rigor !== "thorough") throw new Error("rigor must be standard or thorough");
+	if (supervision !== undefined && supervision !== "supervised" && supervision !== "autonomous") throw new Error("invalid supervision");
 	if (guidance !== undefined && typeof guidance !== "string") throw new Error("guidance must be a string");
 	if (parent !== undefined && !isItemId(parent)) throw new Error("parent must be a backlog item ID");
 	if (dependsOn !== undefined && !(Array.isArray(dependsOn) && dependsOn.every(isItemId))) {
 		throw new Error("dependsOn must be a list of backlog item IDs");
 	}
 	const bakery = frontmatter.bakery !== undefined ? parseBakery(id, frontmatter.bakery) : undefined;
+	const frozen = bakery?.policy;
+	if (frozen && ((frozen.source === "override" ? frozen.mode : undefined) !== supervision ||
+		(frozen.source === "default" && frozen.mode !== "supervised") ||
+		(!(bakery?.branch && bakery.base) && !bakery?.deliveries?.length))) throw new Error("inconsistent bakery policy");
 	if (bakery?.pullRequests?.length && assignedTo !== "bakery") throw new Error("PR owners must remain assigned to Bakery");
 	return {
 		id,
@@ -123,6 +130,7 @@ export function parseItem(id: string, content: string): BacklogItem {
 		...(createdInSession ? { createdInSession } : {}),
 		...(assignedTo ? { assignedTo } : {}),
 		...(rigor ? { rigor } : {}),
+		...(supervision ? { supervision } : {}),
 		...(parent ? { parent } : {}),
 		...(dependsOn?.length ? { dependsOn } : {}),
 		...(guidance ? { guidance } : {}),

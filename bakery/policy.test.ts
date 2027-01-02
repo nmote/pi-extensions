@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addPolicy, defaultBranch, ensurePolicyFile, policy, workerLimits } from "./policy.ts";
+import { addPolicy, defaultBranch, ensurePolicyFile, policy, repositoryPolicy, workerLimits } from "./policy.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "bakery-policy-")));
 const repo = join(home, "checkout"), origin = join(home, "upstream");
@@ -34,6 +34,13 @@ try {
 	assert.equal(policy(repo), "local");
 	configure({ [repo]: { delivery: "pr" } });
 	assert.equal(policy("~/checkout"), "pr");
+	assert.equal(repositoryPolicy(repo).supervision, undefined);
+	configure({ [repo]: { delivery: "pr", supervision: "autonomous" } });
+	assert.equal(repositoryPolicy("~/checkout").supervision, "autonomous");
+	for (const supervision of ["default", null, false]) {
+		configure({ [repo]: { delivery: "pr", supervision } });
+		assert.throws(() => policy(repo), /supervision/);
+	}
 	configure({ [repo]: { delivery: "push" } });
 	assert.throws(() => policy(repo), /delivery/);
 	configure({ [repo]: { delivery: "pr" }, "~/checkout": { delivery: "local" } });

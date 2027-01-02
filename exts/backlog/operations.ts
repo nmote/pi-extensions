@@ -2,6 +2,7 @@ import { policy } from "../../bakery/policy.ts";
 import { SUBAGENT_TOKEN_ENV } from "../shared/subagent-protocol.ts";
 import { branchParent, delegationStart } from "../bakery/start.ts";
 import { bakeryGuard, sessionOrigin } from "./protection.ts";
+import { describePolicy, provisioned } from "./pr-policy.ts";
 import { pullRequestUrl } from "./pull-requests.ts";
 import { repoLabel } from "./repo.ts";
 import { describePRs } from "./supervision.ts";
@@ -49,6 +50,7 @@ export interface BacklogOperation {
 	status?: unknown;
 	assignedTo?: unknown;
 	rigor?: unknown;
+	supervision?: unknown;
 	statuses?: unknown;
 	repos?: unknown;
 	repo?: unknown;
@@ -83,8 +85,8 @@ export interface OperationContext {
 const FIELDS: Record<string, readonly string[]> = {
 	list: ["repo", "statuses", "pr", "query", "parent", "blocked", "assignedTo"],
 	read: ["id", "section", "threadId"],
-	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo", "rigor"],
-	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo", "rigor"],
+	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo", "rigor", "supervision"],
+	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo", "rigor", "supervision"],
 	append: ["id", "text"],
 	message: ["id", "threadId", "needsReply", "text"],
 	reply: ["id", "threadId", "version", "text"],
@@ -128,6 +130,10 @@ function validateOperation(operation: BacklogOperation): void {
 	if (operation.body !== undefined) validateBody(operation.body, "body");
 	if (operation.status !== undefined) validateStatus(operation.status);
 	assert(operation.status !== "in_review", "Only Bakery deliver can set in_review");
+	if (operation.supervision !== undefined) {
+		assert(operation.supervision === "supervised" || operation.supervision === "autonomous" || operation.supervision === "default",
+			"supervision must be supervised, autonomous or default");
+	}
 	if (operation.rigor !== undefined) {
 		assert(operation.rigor === "standard" || operation.rigor === "thorough", "rigor must be standard or thorough");
 	}
@@ -183,12 +189,12 @@ function validateOperation(operation: BacklogOperation): void {
 				operation.title !== undefined ||
 					operation.body !== undefined ||
 					operation.status !== undefined ||
-					operation.rigor !== undefined ||
+					operation.rigor !== undefined || operation.supervision !== undefined ||
 					operation.assignedTo !== undefined ||
 					operation.repos !== undefined ||
 					operation.parent !== undefined ||
 					operation.dependsOn !== undefined,
-				"update requires title, body, status, assignedTo, rigor, repos, parent, or dependsOn",
+				"update requires title, body, status, assignedTo, rigor, supervision, repos, parent, or dependsOn",
 			);
 			assert(operation.body === undefined || operation.revision !== undefined, "replacing body requires revision from read");
 			return;
@@ -402,7 +408,7 @@ function readCurrent(snapshot: StoreSnapshot, { item, revision }: StoredItem, me
 		const found = snapshot.items.get(id)?.item;
 		return found ? summary(snapshot, found) : `${id} (not found)`;
 	};
-	const lines = [summary(snapshot, item), `rigor: ${item.rigor ?? "standard"}`];
+	const lines = [summary(snapshot, item), `rigor: ${item.rigor ?? "standard"}`, describePolicy(item)];
 	if (item.parent) lines.push(`parent: ${describe(item.parent)}`);
 	lines.push(`repos: ${item.repos.join(", ")}`, `created: ${item.created} · updated: ${item.updated}`);
 	if (item.createdInSession) lines.push(`created in session: ${item.createdInSession}`);
@@ -618,7 +624,7 @@ export async function runBacklogOperations(
 			if (previous) protectDelivery(snapshot, previous, item);
 			const moved = previous && previous.repos[0] !== item.repos[0];
 			if (moved) {
-				assert(!previous.bakery?.branch, "Cannot move a provisioned Bakery workspace to another repository");
+				assert(!previous.bakery?.branch && !previous.bakery?.policy, "Cannot move a provisioned Bakery workspace to another repository");
 				for (const child of childrenOf(snapshot, item.id)) {
 					if (!child.bakery?.branch && (!child.bakery?.start || child.bakery.start === "default")) continue;
 					assert(child.repos[0] !== previous.repos[0] && child.repos[0] !== item.repos[0],
@@ -688,6 +694,11 @@ export async function runBacklogOperations(
 		};
 
 		for (const operation of resolved) {
+			const supervision = operation.supervision as BacklogItem["supervision"] | "default";
+			if (supervision !== undefined) {
+				assert(context.interactive && context.sessionId && !worker && !process.env[SUBAGENT_TOKEN_ENV],
+					"Setting supervision requires an interactive Pi session");
+			}
 			if (worker && operation.action !== "list" && operation.action !== "read") {
 				assertAvailable(snapshot, worker);
 				authorizeWorker(snapshot, existing(worker).item, operation, current);
@@ -736,6 +747,8 @@ export async function runBacklogOperations(
 					if (operation.dependsOn !== undefined) setDependsOn(item, operation.dependsOn as string[]);
 					const parent = item.parent ? existing(item.parent).item : undefined;
 					item.rigor = (operation.rigor as BacklogItem["rigor"]) ?? parent?.rigor ?? "standard";
+					const override = supervision ?? parent?.supervision;
+					if (override && override !== "default") item.supervision = override;
 					const assignee = operation.assignedTo ?? parent?.assignedTo;
 					if (assignee) item.assignedTo = assignee as string;
 					if (isTerminal(item)) terminalTransitions.add(id);
@@ -756,6 +769,11 @@ export async function runBacklogOperations(
 					if (operation.status !== undefined) item.status = operation.status as BacklogStatus;
 					if (stored.item.status === "done" && !isTerminal(item)) clearReopenedGuidance(item, now, context.sessionId);
 					if (operation.rigor !== undefined) item.rigor = operation.rigor as BacklogItem["rigor"];
+					if (supervision !== undefined) {
+						assert(!provisioned(item), "Cannot change supervision after provisioning");
+						if (supervision === "default") delete item.supervision;
+						else item.supervision = supervision;
+					}
 					if (operation.assignedTo === "") delete item.assignedTo;
 					else if (operation.assignedTo !== undefined) item.assignedTo = operation.assignedTo as string;
 					if (operation.repos !== undefined) item.repos = operation.repos as string[];

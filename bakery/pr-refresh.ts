@@ -42,7 +42,7 @@ function observe(pr: Supervision, status: Status) {
 }
 
 export function mergedPRs(snapshot: StoreSnapshot) {
-	const merged = new Map<string, NonNullable<Supervision["verified"]>>();
+	const merged = new Map<string, NonNullable<Supervision["verified"]> | "conflict">();
 	for (const { item } of snapshot.items.values()) {
 		if (snapshot.blocked?.has(item.id) || item.status === "dropped") continue;
 		for (const pr of item.bakery?.supervision ?? []) {
@@ -51,19 +51,37 @@ export function mergedPRs(snapshot: StoreSnapshot) {
 			else if (item.status === "done" && verified) {
 				// Contradictory branch evidence proves too little to transfer signoff.
 				const conflict = observed && verified !== true && (observed.headRef !== verified.headRef || observed.target !== verified.target);
-				merged.set(pr.url, conflict ? true : verified);
+				merged.set(pr.url, conflict ? "conflict" : verified);
 			}
 		}
 	}
 	return merged;
 }
 
+// Only the publication edge can transfer standing authority, never a maintenance edit.
+export function bindingChange(pr: Supervision, merged: ReturnType<typeof mergedPRs>): Supervision["binding"] {
+	const binding = pr.binding;
+	const edge = binding?.prerequisite;
+	if (!binding || !edge || edge.destination !== pr.observed?.target || binding.target === edge.destination) return;
+	const proof = merged.get(edge.url);
+	if (!proof || proof === true) return;
+	if (proof !== "conflict" && proof.headRef === binding.target && proof.target === edge.destination) return { target: edge.destination };
+	if (!binding.mismatch) return { ...binding, mismatch: true };
+}
+
 export function reconcile(pr: Supervision, merged: ReturnType<typeof mergedPRs>) {
 	const edge = pr.prerequisite;
-	const base = edge && merged.get(edge.url);
+	const proof = edge && merged.get(edge.url);
+	const base = proof === "conflict" ? true : proof;
 	if (edge && !edge.merged && base) {
 		edge.merged = true;
 		notifyPR(pr, `prerequisite merged: ${edge.url}`);
+	}
+	const binding = bindingChange(pr, merged);
+	if (binding) {
+		pr.binding = binding;
+		pr.revision = randomUUID();
+		notifyPR(pr, binding.mismatch ? "unexpected stack destination" : `stack destination verified: ${binding.target}`);
 	}
 	const target = pr.observed?.target;
 	if (!pr.merge || !target || pr.merge === target) return;

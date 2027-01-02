@@ -357,6 +357,19 @@ try {
 		};
 		check("ready revocation discards in-flight allow", (await publish(owner, "gh pr ready 4"))?.block &&
 			grants(owner.prompts.at(-1)!, 4, false, null));
+		task.bakery!.branch = "topic";
+		task.bakery!.base = "sha";
+		task.bakery!.policy = { mode: "autonomous", source: "repository" };
+		const state = task.bakery!.supervision[1];
+		state.binding = { target: "main" };
+		await save();
+		owner.controls.evaluate = async prompt => verdict(grants(prompt, 3, true, "main") ? "allow" : "review");
+		check("standing authority applies only to bound, owned PRs", !await enqueue() &&
+			grants(owner.prompts.at(-1)!, 4, false, null) && !owner.prompts.at(-1)!.includes("org/project#5"));
+		state.observed = { generation: "1", head: "sha", headRef: "topic", state: "OPEN", draft: false, target: "release" };
+		await save();
+		check("unexpected retarget invalidates cached autonomous enqueue", (await enqueue())?.block &&
+			grants(owner.prompts.at(-1)!, 3, true, null) && owner.prompts.at(-1)!.includes("unexpected"));
 		task.bakery!.sessions!.push("replacement");
 		await save();
 		const attempts = owner.prompts.length;

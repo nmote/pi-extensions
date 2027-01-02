@@ -6,6 +6,7 @@ import { realPathOf } from "../auto-approve/realpath.ts";
 import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, type BacklogItem, type StoreSnapshot } from "../backlog/store.ts";
 import { deliveryMode } from "../../bakery/model.ts";
+import { prerequisiteSchema } from "../backlog/pr-state.ts";
 import { pullRequestUrl, recordPullRequests } from "../backlog/pull-requests.ts";
 import { ownedPR } from "../backlog/supervision.ts";
 import { handoffParent, pending, pullRequestSchema } from "../backlog/threads.ts";
@@ -15,7 +16,13 @@ export const deliverySchema = Type.Object({
 	merged: Type.Optional(Type.Array(Type.String(), { minItems: 1, description: "PR finish only: URLs of all owned PRs independently verified merged on GitHub. Include evidence in validation." })),
 	mergedBranches: Type.Optional(Type.Array(Type.Object({ url: Type.String(), headRef: Type.String({ pattern: "\\S" }), target: Type.String({ pattern: "\\S" }) }, { additionalProperties: false }),
 		{ description: "PR finish: verified head and target branch names at merge for each owned PR, for stack retargeting." })),
-	pullRequests: Type.Optional(Type.Array(pullRequestSchema, { minItems: 1, description: "Required only for PR delivery: verified references for this publication" })),
+	pullRequests: Type.Optional(Type.Array(Type.Object({
+		...pullRequestSchema.properties,
+		target: Type.Optional(Type.String({ description: "Verified intended base branch; required on first autonomous publication." })),
+		prerequisite: Type.Optional(Type.Object(prerequisiteSchema.properties, {
+			additionalProperties: false, description: "Autonomous stack: lower PR URL and intended destination after it merges. Supply at first publication only.",
+		})),
+	}, { additionalProperties: false }), { minItems: 1, description: "Required only for PR delivery: verified references for this publication" })),
 	summary: Type.String({ description: "Concise parent-facing outcome, key caveats and recommended next steps" }),
 	validation: Type.String({ description: "Detailed verification evidence, including checks and results" }),
 	integration: Type.String({ description: "Full findings, integration guidance and supporting detail" }),
@@ -147,7 +154,7 @@ export async function deliver(item: BacklogItem, snapshot: StoreSnapshot, cwd: s
 			if (next) return next;
 			result.branch = target;
 		} else if (!unchanged && !published) pin(cwd, "handoffs", result.commit);
-		const pullRequests = mode === "pr" && input.pullRequests ? recordPullRequests(item, snapshot, input.pullRequests) : published ? point.pullRequests : undefined;
+		const pullRequests = mode === "pr" && input.pullRequests ? recordPullRequests(item, snapshot, input.pullRequests, finish) : published ? point.pullRequests : undefined;
 		if (mode === "pr" && !unchanged && !pullRequests) throw new Error("PR delivery requires verified pullRequests");
 		delete data.rebaseHandoffs;
 		if (additions.length) (data.integrations ??= []).push(...additions);

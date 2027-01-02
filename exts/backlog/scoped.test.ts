@@ -24,8 +24,8 @@ try {
 	delete process.env.BAKERY_ID;
 	delete process.env[SUBAGENT_TOKEN_ENV];
 	const outside = await add("Outside");
-	const id = await add("Root", { assignedTo: "bakery", parent: outside, status: "in_progress" });
-	const child = await add("Child", { parent: id, assignedTo: "other" });
+	const id = await add("Root", { supervision: "supervised", assignedTo: "bakery", parent: outside, status: "in_progress" });
+	const child = await add("Child", { parent: id, assignedTo: "other", supervision: "autonomous" });
 	const other = await add("Other", { parent: id });
 	const done = await add("Done", { parent: id, status: "done", assignedTo: "" });
 	const planned = await add("Human plan", { parent: id, assignedTo: "" });
@@ -34,6 +34,13 @@ try {
 	const elsewhere = join(cwd, "elsewhere");
 	const foreign = await add("Foreign", { parent: id, assignedTo: "", repos: [elsewhere] });
 	const multi = await add("Multi", { parent: id, assignedTo: "", repos: [cwd, elsewhere] });
+	assert.equal((await item(foreign)).supervision, "supervised");
+	await run({ action: "update", id: foreign, supervision: "autonomous" });
+	assert.match((await run({ action: "read", id: foreign }))[0], /override: autonomous.*pending, override/);
+	const clear = { action: "update", id: foreign, supervision: "default" };
+	await run(clear);
+	assert.equal((await item(foreign)).supervision, undefined);
+	await assert.rejects(run({ ...clear, supervision: "auto" }), /supervision/);
 	const threadId = await mutateTask(store, id, root => ask(root, "Which target?", "question").id);
 	const guidance = await mutateTask(store, id, root => ask(root, "Change policy?", "guidance_change").id);
 	const reply = { action: "reply", id, threadId, version: 1, text: "Linux" };
@@ -41,9 +48,9 @@ try {
 	assert.ok(read.includes(threadId) && read.includes("version: 1") && read.includes("Which target?"));
 	await assert.rejects(run({ ...reply, threadId: guidance }), /human/);
 	const message = { action: "message", id: other, text: "Verify Linux", needsReply: true };
-	for (const op of [reply, message]) await assert.rejects(runBacklogOperations(store, [op], { ...ctx, interactive: false }), /interactive/);
+	for (const op of [reply, message, clear]) await assert.rejects(runBacklogOperations(store, [op], { ...ctx, interactive: false }), /interactive/);
 	process.env[SUBAGENT_TOKEN_ENV] = "fixture";
-	for (const op of [reply, message]) await assert.rejects(run(op), /interactive/);
+	for (const op of [reply, message, clear]) await assert.rejects(run(op), /interactive/);
 	delete process.env[SUBAGENT_TOKEN_ENV];
 	await Promise.all([run(reply), run({ action: "update", id, title: "New title" })]);
 	const answered = await item(id);
@@ -70,11 +77,15 @@ try {
 	process.env.BAKERY_SESSION = "worker";
 	await assert.rejects(add("Stale", { parent: child }), /stale Bakery session/);
 	await mutateTask(store, id, root => { root.bakery!.sessions = ["worker"]; });
+	await assert.rejects(add("Override", { parent: id, supervision: "autonomous" }), /interactive/);
+	await assert.rejects(run({ ...clear, id: child }), /interactive/);
 	const grandchild = await add("Grandchild", { parent: child });
+	assert.equal((await item(grandchild)).supervision, "autonomous");
 	assert.equal((await item(grandchild)).assignedTo, "other");
 	await run({ action: "update", id: grandchild, parent: other }, { action: "append", id: child, text: "Progress" });
 	assert.equal((await item(grandchild)).assignedTo, "other");
 	assert.equal((await item(grandchild)).parent, other);
+	assert.equal((await item(grandchild)).supervision, "autonomous");
 	const update = { action: "update", id: child };
 	const append = { action: "append", id, text: "Progress" };
 	const delegate = { action: "update", id: planned, assignedTo: "bakery" };
@@ -95,6 +106,7 @@ try {
 	assert.equal((await item(id)).body, "");
 	await mutateTask(store, id, root => { root.dependsOn = [other]; });
 	await run(delegate, { ...delegate, id: foreign }, { ...delegate, id: multi });
+	assert.equal((await item(foreign)).supervision, undefined);
 	for (const target of [planned, foreign, multi]) assert.equal((await item(target)).assignedTo, "bakery");
 	await mutateTask(store, foreign, task => {
 		task.status = "in_review";

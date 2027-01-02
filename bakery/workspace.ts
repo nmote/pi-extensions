@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
+import { pendingPolicy, provisioned } from "../exts/backlog/pr-policy.ts";
 import { expandHome } from "../exts/backlog/repo.ts";
 import { assertAvailable, type BacklogItem, backlogDir, type BacklogStore, type StoreSnapshot } from "../exts/backlog/store.ts";
 import { mutateTask } from "../exts/backlog/task.ts";
@@ -86,6 +87,7 @@ async function prepare(store: BacklogStore, item: BacklogItem, signal: AbortSign
 			await mutateTask(store, item.id, (latest, snapshot) => {
 				checkFresh(latest, snapshot);
 				if (latest.bakery?.start !== start) throw new Error("Delegation changed during provisioning");
+				if (!provisioned(latest)) (latest.bakery ??= {}).policy = pendingPolicy(latest);
 				Object.assign(latest.bakery ??= {}, { branch, base: head });
 				delete latest.bakery.start;
 			});

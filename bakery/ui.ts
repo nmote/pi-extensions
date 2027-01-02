@@ -10,7 +10,7 @@ import { mutateTask } from "../exts/backlog/task.ts";
 import { respond } from "../exts/backlog/threads.ts";
 import { type Activity, type App, assigned, isExecutionRoot, type Run, warningBanner } from "./model.ts";
 import { addPolicy, type Delivery } from "./policy.ts";
-import { age, confirmation, type PRAction, prRows, type PRTarget } from "./prs.ts";
+import { age, canAccept, confirmation, type PRAction, prRows, type PRTarget } from "./prs.ts";
 import { type Detail, failedRun, inbox, plain, type Row, taskDetailHeight, tasks, workers } from "./views.ts";
 
 const tabs = ["Tasks", "Inbox", "Workers", "PRs"] as const;
@@ -29,11 +29,7 @@ const paneHelp = {
 	],
 	Inbox: ["a / Enter   Answer question", "e   Edit evaluator guidance"],
 	Workers: ["x   Interrupt active run", "r   Retry latest failed run with pending error"],
-	PRs: ["r   Reload from GitHub", "o   Open selected PR in browser",
-		"a / m   Toggle ready / merge permission independently, even in advance",
-		"f / x   Inspect and grant pending / revoke granted feedback",
-		"! requested · ✓ granted · T unresolved threads",
-		"Bakery checks outstanding PRs every two minutes, even while paused."],
+	PRs: ["r   Reload from GitHub", "o   Open selected PR in browser"],
 };
 
 const taskTheme = {
@@ -67,7 +63,7 @@ function renderDetail(entry: Detail, width: number, wrapExplanation = false): st
 		const indent = width < 18 ? 0 : 10;
 		const label = indent ? muted(entry.label.padEnd(indent)) : "";
 		const value = plain(entry.text);
-		if (wrapExplanation && (entry.label === "Error" || entry.label === "Blocked")) {
+		if (wrapExplanation && (entry.label === "Error" || entry.label === "Blocked" || entry.label === "Policy")) {
 			const [first, second] = wrapTextWithAnsi(value, width - indent);
 			// Leave the remainder intact for frame's width-aware ellipsis.
 			if (second !== undefined) return [label + style(first), " ".repeat(indent) + style(value.slice(first.length).trimStart())];
@@ -264,7 +260,7 @@ export class Dashboard implements Component, Focusable {
 					this.prPrompt = undefined;
 					const { entry, displayed } = prompt.target;
 					await confirmPR(this.app.store, entry.id, entry.url, displayed, prompt.action);
-					this.message = "Permission updated.";
+					this.message = prompt.action === "accept" ? "Destination accepted." : "Permission updated.";
 				}
 				return;
 			}
@@ -334,10 +330,10 @@ export class Dashboard implements Component, Focusable {
 				if (tabs[this.tab] === "PRs" && matchesKey(data, "r")) return void this.app.prs.refresh();
 				if (!row) return;
 				if (tabs[this.tab] === "PRs" && this.selectedPR?.entry.url === row.key) {
-					const action = matchesKey(data, "a") ? "ready" : matchesKey(data, "m") ? "merge"
+					const target = this.selectedPR;
+					const action = matchesKey(data, "a") ? "ready" : matchesKey(data, "m") ? (target.authority.autonomous ? "accept" : "merge")
 						: matchesKey(data, "f") ? "grant" : matchesKey(data, "x") ? "revoke" : undefined;
 					if (action) {
-						const target = this.selectedPR;
 						const { refreshing, error, entries } = this.app.prs;
 						const stale = refreshing || !!error || !entries.includes(target.entry);
 						this.prPrompt = { action, target, lines: confirmation(target, action, stale), offset: 0, visible: false };
@@ -392,6 +388,17 @@ export class Dashboard implements Component, Focusable {
 		const target = tab === "Tasks" ? "Move selection" : "Scroll details";
 		const lines = [
 			...paneHelp[tab],
+			...tab === "PRs" ? [
+				...this.selectedPR?.authority.autonomous ? [
+					"AUTONOMOUS · Bakery handles routine decisions",
+					...canAccept(this.selectedPR) ? ["m   Confirm new merge destination"] : [],
+				] : [
+					"a / m   Toggle ready / merge permission independently, even in advance",
+					"f / x   Inspect and grant pending / revoke granted feedback",
+					"! requested · ✓ granted",
+				],
+				"T unresolved threads · Bakery checks outstanding PRs every two minutes, even while paused.",
+			] : [],
 			`Ctrl-U / Ctrl-D   ${target} half a page up / down`,
 			`Page Up / Page Down   ${target} a page up / down`,
 			accent("All panes"),
@@ -465,7 +472,7 @@ export class Dashboard implements Component, Focusable {
 				const { repo, choice } = this.policyPrompt;
 				const prompt = ["Choose delivery policy for all tasks in:", JSON.stringify(repo), "",
 					"1  Local — rebase and fast-forward the clean default branch after validation.",
-					"2  PR — publish drafts and supervise through merge with your authorization.", "",
+					"2  PR — publish drafts and supervise through merge (signoff by default).", "",
 					choice ? `Enter saves ${choice} · Esc defers` : "1/2 select · Esc defer · q quit"];
 				const body = prompt.flatMap(line => renderDetail(line, width));
 				if (body.length > height) return frame(["Resize terminal or Esc to defer"]);
@@ -487,7 +494,7 @@ export class Dashboard implements Component, Focusable {
 			this.rows = tab === "Tasks" ? tasks(view, this.expanded) : tab === "Inbox" ? inbox(view) : prs ?? workers(view);
 			const row = this.rows[this.index];
 			const pr = prs?.[this.index]?.pr;
-			this.selectedPR = pr && { entry: pr.entry, displayed: structuredClone(pr.displayed) };
+			this.selectedPR = pr && { ...pr, displayed: structuredClone(pr.displayed) };
 			if (tab === "PRs" && this.selections[this.tab] !== row?.key) this.offset = 0;
 			this.selections[this.tab] = row?.key;
 			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
@@ -503,7 +510,8 @@ export class Dashboard implements Component, Focusable {
 				if (error && !refreshing) lines.push(warning(error));
 				if (cooldown > Date.now()) lines.push(warning(`GitHub rate limited until ${new Date(cooldown).toLocaleString()}`));
 				if (!row) detail = refreshing || error ? [] : ["No open pull requests."];
-				hints = "r reload  o browser  a ready  m merge  f grant / x revoke feedback  ^U/D details";
+				const actions = pr?.authority.autonomous ? (canAccept(pr) ? "m accept target  " : "") : "a ready  m merge  f grant / x revoke feedback  ";
+				hints = `r reload  o browser  ${actions}^U/D details`;
 			} else if (tab === "Tasks") {
 				hints = `Tab views  j/k  ^U/D half  PgUp/Dn page  h/l fold  Space ${row?.explicitPause ? "resume" : "pause"}  r retry  P ${pause} all  q quit`;
 			} else {

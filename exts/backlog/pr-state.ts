@@ -5,12 +5,14 @@ const text = Type.String({ pattern: "\\S" });
 const optional = Type.Optional(text);
 const flag = Type.Optional(Type.Boolean());
 export const feedbackSchema = Type.Object({ url: text, author: text, version: text, thread: optional }, strict);
+export const prerequisiteSchema = Type.Object({ url: text, destination: text }, strict);
 export const supervisionSchema = Type.Object({
 	url: text, ready: flag, merge: optional, revision: optional,
 	feedback: Type.Optional(Type.Array(Type.Object({ ...feedbackSchema.properties, granted: flag }, strict))),
 	verified: Type.Optional(Type.Union([Type.Literal(true), Type.Object({ headRef: text, target: text }, strict)])),
 	deadline: Type.Optional(Type.Integer({ minimum: 0 })), expired: flag,
-	prerequisite: Type.Optional(Type.Object({ url: text, destination: text, merged: flag }, strict)),
+	binding: Type.Optional(Type.Object({ target: text, prerequisite: Type.Optional(prerequisiteSchema), mismatch: flag }, strict)),
+	prerequisite: Type.Optional(Type.Object({ ...prerequisiteSchema.properties, merged: flag }, strict)),
 	observed: Type.Optional(Type.Object({
 		generation: text, state: Type.Enum(["OPEN", "CLOSED", "MERGED"]), draft: Type.Boolean(),
 		head: text, headRef: text, target: text, decision: optional, feedback: optional, ci: optional,

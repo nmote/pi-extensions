@@ -13,6 +13,7 @@ import { clearReopenedGuidance, restoreResponsibility } from "../backlog/operati
 import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, backlogDir, BacklogStore, type StoreSnapshot, timestamp } from "../backlog/store.ts";
 import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
+import { autonomous } from "../backlog/pr-policy.ts";
 import { describePRs, ownedPR } from "../backlog/supervision.ts";
 import { assertStoreAvailable } from "./availability.ts";
 import { changeFeedback, maintain, maintenanceSchema, requestSchema, startWait } from "./supervision.ts";
@@ -206,22 +207,26 @@ export default function bakery(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...action, name: "request_feedback_authorization", label: "Request feedback authorization",
-		description: "Request authorization for exact human feedback on an owned PR. Supply comment/review links, authors, versions and applicable thread IDs. Continue independent work.",
+		description: "Supervised only: request authorization for exact human feedback on an owned PR. Supply comment/review links, authors, versions and applicable thread IDs. Continue independent work.",
 		parameters: requestSchema,
 		async execute(_, { pr, feedback }, signal) {
 			return mutateTask(store, id, (item, snapshot) => {
-				changeFeedback(checkPR(snapshot, signal, pr), feedback);
+				const owned = checkPR(snapshot, signal, pr);
+				if (autonomous(item)) throw new Error("Autonomous PRs do not use feedback grants");
+				changeFeedback(owned, feedback);
 				return result(describePRs(item));
 			});
 		},
 	});
 	pi.registerTool({
 		...action, name: "maintain_pr", label: "Maintain PR",
-		description: "Retire exact feedback, invalidate ready/merge grants, record a stack prerequisite and destination branch, or start (true) or retire (false) a bottom PR's two-hour stack CI wait. Does not suspend.",
+		description: "Retire exact feedback or invalidate ready/merge grants (supervised only), record a stack prerequisite (cannot confer autonomous authority), or start (true) or retire (false) a bottom PR's two-hour stack CI wait. Does not suspend.",
 		parameters: maintenanceSchema,
 		async execute(_, input, signal) {
 			return mutateTask(store, id, (item, snapshot) => {
-				maintain(checkPR(snapshot, signal, input.pr), snapshot, input);
+				const owned = checkPR(snapshot, signal, input.pr);
+				if (autonomous(item) && (input.retire || input.invalidate)) throw new Error("Autonomous PRs do not use grants");
+				maintain(owned, snapshot, input);
 				return result(describePRs(item));
 			});
 		},

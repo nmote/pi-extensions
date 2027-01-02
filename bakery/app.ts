@@ -16,7 +16,7 @@ import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pause
 import { cleanup } from "./cleanup.ts";
 import { PRMonitor } from "./pr-monitor.ts";
 import type { Lookup } from "./prs.ts";
-import { mergedPRs, reconcile } from "./pr-refresh.ts";
+import { bindingChange, mergedPRs, reconcile } from "./pr-refresh.ts";
 import { envelope, parseHeader } from "./protocol.ts";
 import { assignment, dependencyWarning, resumeState } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";
@@ -108,7 +108,7 @@ export async function schedulerSnapshot(store: BacklogStore, now = Date.now()) {
 			for (const pr of item.bakery?.supervision ?? []) {
 				const expired = !pr.expired && pr.deadline !== undefined && pr.deadline <= now;
 				const edge = pr.prerequisite;
-				if (expired || (edge && !edge.merged && merged.has(edge.url))) yield { item, pr, expired, merged };
+				if (expired || (edge && !edge.merged && merged.has(edge.url)) || bindingChange(pr, merged)) yield { item, pr, expired, merged };
 			}
 		}
 	}
