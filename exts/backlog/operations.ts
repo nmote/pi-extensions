@@ -614,6 +614,7 @@ export async function runBacklogOperations(
 		const save = (item: BacklogItem): string => {
 			assertAvailable(snapshot, item.id, ...(item.parent ? [item.parent] : []), ...item.dependsOn ?? []);
 			const previous = snapshot.items.get(item.id)?.item;
+			const wasProvisioned = previous && provisioned(previous);
 			if (guard) {
 				if (previous) guard(previous);
 				guard(item);
@@ -646,6 +647,7 @@ export async function runBacklogOperations(
 					item.bakery!.reviewed = descriptionKey(item);
 				} else if (item.bakery) delete item.bakery.reviewed;
 			}
+			assert(!wasProvisioned || provisioned(item), "Update would erase the last record of Bakery provisioning");
 			const content = formatItem(item);
 			const revision = revisionOf(content);
 			snapshot.items.set(item.id, { item, revision });
@@ -764,6 +766,7 @@ export async function runBacklogOperations(
 						`backlog item ${stored.item.id} changed since revision ${String(operation.revision)}; read it again`,
 					);
 					const item = { ...stored.item, updated: now };
+					if (item.bakery) item.bakery = { ...item.bakery };
 					if (operation.title !== undefined) item.title = (operation.title as string).trim();
 					if (operation.body !== undefined) item.body = (operation.body as string).trim();
 					if (operation.status !== undefined) item.status = operation.status as BacklogStatus;
