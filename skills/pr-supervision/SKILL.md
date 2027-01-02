@@ -36,7 +36,7 @@ Example: in an authorized thread a reviewer asks for A and the user personally r
 
 ## External merge holds (both modes)
 
-For an external condition (release, deployment, package publication, feature flag), call `maintain_pr({pr, mergeHold:reason})`. Describe **all** outstanding conditions and how to verify each in that string. Immediately check the live queue; if queued while held, promptly attempt protective dequeue or disable auto-merge, verify and surface failures or races. Never merge or enqueue a held PR, even implicitly. Continue ready, CI, feedback and unrelated work under their usual gates.
+For an external condition (release, deployment, package publication, feature flag), call `maintain_pr({pr, mergeHold:reason})`. Describe **all** outstanding conditions and how to verify each in that string. Immediately and on every held PR update, check live queue membership and auto-merge independently. If queued, promptly attempt protective dequeue. If auto-merge is enabled, disable it even without a queue entry. Verify both results and surface failures or races. Never merge or enqueue a held PR, even implicitly. Continue ready, CI, feedback and unrelated work under their usual gates.
 
 Check evidence yourself when due for each held PR, or opportunistically on other wakes. If still blocked, resubmit the complete reason after every attempt, even unchanged. If verification is impossible, record the failed attempt this way and escalate privately. Only after verifying all conditions are safe, explicitly clear with `maintain_pr({pr, mergeHold:false})` and reassess every gate. Holds never expire; grants, steering and wakes don't clear them.
 

@@ -36,7 +36,7 @@ try {
 	assert.match(policy, /Two flake retries.*before restart.*Don't retry a third/);
 	assert.match(policy, /#12 still testing.*clock for #10.*expires.*merge through #11.*lacks approval.*only #10/);
 
-	assert.match(policy, /if queued while held, promptly attempt protective dequeue/);
+	assert.match(policy, /If queued, promptly attempt protective dequeue.*disable it even without a queue entry/);
 	assert.match(policy, /Stop before a held PR.*every.*affected PR/);
 
 	const url = "https://github.com/org/repo/pull/10";
