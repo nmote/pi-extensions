@@ -49,6 +49,7 @@ export interface BacklogOperation {
 	version?: unknown;
 	status?: unknown;
 	assignedTo?: unknown;
+	startPaused?: unknown;
 	rigor?: unknown;
 	supervision?: unknown;
 	statuses?: unknown;
@@ -85,8 +86,8 @@ export interface OperationContext {
 const FIELDS: Record<string, readonly string[]> = {
 	list: ["repo", "statuses", "pr", "query", "parent", "blocked", "assignedTo"],
 	read: ["id", "section", "threadId"],
-	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo", "rigor", "supervision"],
-	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo", "rigor", "supervision"],
+	add: ["title", "body", "repos", "status", "parent", "dependsOn", "assignedTo", "startPaused", "rigor", "supervision"],
+	update: ["id", "title", "body", "status", "repos", "parent", "dependsOn", "revision", "assignedTo", "startPaused", "rigor", "supervision"],
 	append: ["id", "text"],
 	message: ["id", "threadId", "needsReply", "text"],
 	reply: ["id", "threadId", "version", "text"],
@@ -137,6 +138,7 @@ function validateOperation(operation: BacklogOperation): void {
 	if (operation.rigor !== undefined) {
 		assert(operation.rigor === "standard" || operation.rigor === "thorough", "rigor must be standard or thorough");
 	}
+	if (operation.startPaused !== undefined) assert(operation.startPaused === true, "startPaused must be true");
 	if (operation.assignedTo !== undefined) {
 		assert(operation.assignedTo === "" || isAssignee(operation.assignedTo), 'assignedTo must be a trimmed single line or ""');
 	}
@@ -611,9 +613,13 @@ export async function runBacklogOperations(
 			assert(stored, `backlog item not found: ${id}`);
 			return stored;
 		};
-		const save = (item: BacklogItem): string => {
+		const save = (item: BacklogItem, startPaused = false): string => {
 			assertAvailable(snapshot, item.id, ...(item.parent ? [item.parent] : []), ...item.dependsOn ?? []);
 			const previous = snapshot.items.get(item.id)?.item;
+			if (startPaused) {
+				assert(item.assignedTo === "bakery" && previous?.assignedTo !== "bakery", "startPaused requires a new Bakery assignment");
+				(item.bakery ??= {}).pausedAt ??= now;
+			}
 			const wasProvisioned = previous && provisioned(previous);
 			if (guard) {
 				if (previous) guard(previous);
@@ -697,9 +703,9 @@ export async function runBacklogOperations(
 
 		for (const operation of resolved) {
 			const supervision = operation.supervision as BacklogItem["supervision"] | "default";
-			if (supervision !== undefined) {
+			if (supervision !== undefined || operation.startPaused) {
 				assert(context.interactive && context.sessionId && !worker && !process.env[SUBAGENT_TOKEN_ENV],
-					"Setting supervision requires an interactive Pi session");
+					`Setting ${operation.startPaused ? "startPaused" : "supervision"} requires an interactive Pi session`);
 			}
 			if (worker && operation.action !== "list" && operation.action !== "read") {
 				assertAvailable(snapshot, worker);
@@ -755,7 +761,7 @@ export async function runBacklogOperations(
 					if (assignee) item.assignedTo = assignee as string;
 					if (isTerminal(item)) terminalTransitions.add(id);
 					if (item.status === "in_progress" || item.status === "done") startedChildren.add(id);
-					lines.push(`added ${id} (revision ${save(item)})`);
+					lines.push(`added ${id} (revision ${save(item, operation.startPaused === true)})`);
 					if (worker) checkWorkerEdges(snapshot, item);
 					break;
 				}
@@ -821,7 +827,7 @@ export async function runBacklogOperations(
 					}
 					if (finishing) terminalTransitions.add(item.id);
 					if (operation.status === "in_progress" || operation.status === "done") startedChildren.add(item.id);
-					lines.push(`updated ${item.id} (revision ${save(item)})`);
+					lines.push(`updated ${item.id} (revision ${save(item, operation.startPaused === true)})`);
 					if (worker) checkWorkerEdges(snapshot, item, stored.item);
 					break;
 				}

@@ -46,6 +46,8 @@ Set `rigor` on add/update to `standard` (default) or `thorough` (independent pla
 
 Use `assignedTo` on add/update or as an exact list filter. `""` means unassigned. New children inherit the parent's current assignee unless overridden. Reassignment and reparenting never propagate. Assignment grants no permissions and does not affect status.
 
+Interactive `add` and `update` accept `startPaused: true` only when newly assigning work to Bakery (including inherited assignment on `add`). Assignment and pause are saved together. Resume with Space in Bakery’s Tasks view, not through the tool.
+
 Setting a child to `in_progress` or `done` automatically moves every `open` ancestor to `in_progress` and logs the triggering descendant. Other ancestor statuses are preserved. This tracks progress without approving additional work. Parent completion remains manual; the tool prompts a Done-criteria check when all children are `done` or `dropped`.
 
 ## Repository labels

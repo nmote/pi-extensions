@@ -17,7 +17,9 @@ Check that the worker will have what it needs. Workers use separate worktrees; r
 
 Only at the user's request, set `supervision` on `add` or `update` to `"supervised"` or `"autonomous"`, or use `"default"` for the home repository's setting (otherwise supervised). Never infer autonomy from assignment, rigor or PR delivery. Children copy only explicit overrides at creation, even across repositories and through handoffs. Policy freezes at first provisioning. Only the PR delivery root's policy governs its PRs.
 
-Give the user the item ID and distinguish queued from running.
+If the user wants work queued but not started, include `startPaused: true` with `assignedTo: "bakery"` in the same `add` or `update`. The hold covers descendants and survives restarts. Tell the user to press Space on the item in Bakery’s Tasks view to resume.
+
+Give the user the item ID and distinguish paused, queued and running work.
 
 ## Coordinate while work runs
 

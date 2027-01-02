@@ -29,7 +29,9 @@ Press `P` (Shift-P) then `y` in any view to pause all scheduling, including supe
 
 Press `P` then `y` again to resume scheduling, even during wind-down. Each winding-down job remains reserved until it stops. The global pause lasts only for this Bakery process and leaves individual pauses and other holds intact.
 
-Only Tasks can set or clear an individual pause. It works even on idle roots and blocks new work, including supervisor replies and new descendants, across restarts. `via #ID` identifies an inherited pause. Space on an inherited pause adds an independent pause. Resume clears only the selected item's pause; other pauses, waits, dependencies and error holds still apply.
+To queue work paused, include `startPaused: true` with `assignedTo: "bakery"` in the same interactive backlog `add` or `update`. Tasks shows **Paused** immediately. Only Space in Tasks can release the pause.
+
+An individual pause works even on idle roots and blocks new work, including supervisor replies and new descendants, across restarts. `via #ID` identifies an inherited pause. Space on an inherited pause adds an independent pause. Resume clears only the selected item's pause; other pauses, waits, dependencies and error holds still apply.
 
 **Pausing** means workers are winding down without a deadline. They should validate and commit coherent work when practical, leave unfinished changes in place and record progress and next steps, not checkpoint, deliver or finish. Bakery asks Pi to compact each session after its final turn and waits for the summary before shutdown. If compaction fails, inspect Workers for the warning; the session remains resumable. **Paused** means no workers remain in the subtree. Interrupt (`x` in Workers) or quit stops work immediately without clearing pauses. Bakery won't restart workers just to wind down or compact.
 

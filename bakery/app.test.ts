@@ -124,6 +124,24 @@ try {
 	assert.equal((await next())?.id, other);
 	held.clear();
 	delete process.env.BAKERY_ID;
+	const queue = new BacklogStore(join(cwd, "queue"));
+	const interactive = { cwd, interactive: true, sessionId: "human" };
+	const assignment = { assignedTo: "bakery", startPaused: true };
+	const [created, planned] = await runBacklogOperations(queue, [
+		{ action: "add", title: "Held", ...assignment },
+		{ action: "add", title: "Plan" },
+	], interactive);
+	const firstId = created.split(" ")[1], secondId = planned.split(" ")[1];
+	await runBacklogOperations(queue, [{ action: "update", id: secondId, ...assignment }], interactive);
+	const queuedItems = await queue.load();
+	for (const key of [firstId, secondId]) {
+		const task = queuedItems.items.get(key)!.item;
+		assert.equal(task.bakery?.pausedAt, task.updated);
+	}
+	assert.deepEqual(schedule(queuedItems, held).candidates, []);
+	await new Bakery(queue).setPaused(secondId, false);
+	assert.deepEqual(schedule(await queue.load(), held).candidates, [{ id: secondId }]);
+
 	const dashboard = new Bakery(store);
 	await dashboard.setPaused(id, true);
 	assert.deepEqual(schedule(await store.load(), held).candidates, [{ id: other }], "even supervisor replies wait");

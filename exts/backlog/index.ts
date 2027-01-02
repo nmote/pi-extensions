@@ -57,6 +57,7 @@ const operationSchema = (actions: string[]) => Type.Object(
 		assignedTo: Type.Optional(Type.String({ description: 'Assignee for add/update or exact list filter; "" means unassigned. New children default to their parent’s assignee.' })),
 		rigor: Type.Optional(Type.Enum(["standard", "thorough"], { type: "string", description: "Review rigor for add/update. Defaults to parent rigor or standard. Grants no permissions." })),
 		...workerId() || process.env[SUBAGENT_TOKEN_ENV] ? {} : {
+			startPaused: Type.Optional(Type.Literal(true, { description: "Interactive add/update only: hold a new Bakery assignment until resumed with Space in Tasks." })),
 			supervision: Type.Optional(Type.Enum(["supervised", "autonomous", "default"], { type: "string", description: "Interactive add/update only at user request, before provisioning. Children copy explicit overrides; default uses the home repository instead." })),
 		},
 		status: Type.Optional(
