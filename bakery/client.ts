@@ -57,8 +57,10 @@ export class Client implements Display {
 
 	frame(interest: Interest) {
 		const prior = this.interest;
-		const sameSelection = interest.key === prior.key || (this.current.selected && interest.key === this.current.selected.key);
-		if (!this.stopping && (interest.tab !== prior.tab || !sameSelection ||
+		// A modal can retain a selection while the worker falls back to another row.
+		const resolved = this.current.selected?.key;
+		const reappeared = !this.current.loading && interest.key !== resolved && this.current.rows.some(row => row.key === interest.key);
+		if (!this.stopping && (interest.tab !== prior.tab || reappeared || (interest.key !== prior.key && interest.key !== resolved) ||
 			interest.expanded.length !== prior.expanded.length || interest.expanded.some((id, i) => id !== prior.expanded[i]))) {
 			this.interest = interest;
 			this.send({ kind: "interest", generation: ++this.generation, interest });

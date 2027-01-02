@@ -314,7 +314,13 @@ export class Dashboard implements Component, Focusable {
 					this.workerAction(matchesKey(data, "x") ? "Interrupt" : "Retry", row?.worker);
 					return;
 				}
-				if (tabs[this.tab] === "PRs" && matchesKey(data, "r")) return void await this.app.command({ kind: "refresh" });
+				if (tabs[this.tab] === "PRs" && matchesKey(data, "r")) {
+					void this.app.command({ kind: "refresh" }).catch(error => {
+						this.message = String(error);
+						this.tui.requestRender();
+					});
+					return;
+				}
 				if (!row) return;
 				if (tabs[this.tab] === "PRs" && this.selectedPR?.scope.url === row.key) {
 					const target = this.selectedPR;
@@ -341,7 +347,7 @@ export class Dashboard implements Component, Focusable {
 				const { id } = row;
 				if (matchesKey(data, "j") || matchesKey(data, "down")) this.selections[this.tab] = this.rows[index + 1]?.key ?? row.key;
 				else if (matchesKey(data, "k") || matchesKey(data, "up")) this.selections[this.tab] = this.rows[index - 1]?.key ?? row.key;
-				else if (matchesKey(data, "g")) this.selections[this.tab] = undefined;
+				else if (matchesKey(data, "g")) this.selections[this.tab] = this.rows[0]?.key;
 				else if (matchesKey(data, "shift+g")) this.selections[this.tab] = this.rows.at(-1)?.key;
 				else if ((row.question || tabs[this.tab] === "Tasks") && matchesKey(data, "e")) {
 					await this.edit(row, true);

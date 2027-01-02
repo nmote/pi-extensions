@@ -47,6 +47,19 @@ try {
 		while (stale.kind !== "frame" || !stale.frame.rows[0]?.question);
 		assert(!JSON.stringify(stale).includes(item.body));
 		assert.match(render(), /› .*First\?/);
+		await screen.handleInput("?");
+		render();
+		const second = stale.frame.rows[1];
+		const fallback = { ...stale.frame, rows: [second], selected: { key: second.key, detail: ["Fallback"] } };
+		worker.emit("message", { ...stale, frame: fallback });
+		render();
+		worker.emit("message", { ...stale, frame: { ...fallback, rows: stale.frame.rows } });
+		await screen.handleInput("\x1b");
+		assert.match(render(), /› .*First\?[\s\S]*Loading…/);
+		const prior = stale.generation;
+		do { [stale] = await once(worker, "message", { signal }); }
+		while (stale.kind !== "frame" || stale.generation === prior);
+		assert.match(render(), /› .*First\?[\s\S]*First\?/);
 		port1.postMessage("block");
 		await once(port1, "message", { signal });
 		await screen.handleInput("a");
@@ -56,6 +69,10 @@ try {
 		assert.match(render(), /› .*Second\?/);
 		worker.emit("message", stale);
 		assert.match(render(), /› .*Second\?[\s\S]*Loading…/);
+		for (const key of ["\t", "\t"]) { await screen.handleInput(key); render(); }
+		void screen.handleInput("r");
+		await screen.handleInput("\t");
+		assert.match(render(), /\[Tasks/);
 		assert.equal(Atomics.compareExchange(gate, 0, 0, 1), 0);
 		Atomics.notify(gate, 0);
 		const write = client.command({ kind: "reply", id: item.id, thread: thread.id, version: 1, text: "Yes" });
