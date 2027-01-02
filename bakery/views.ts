@@ -165,6 +165,8 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 	done.sort(compareTasks);
 	for (const hidden of done.splice(10)) active.push(...visible(children.get(hidden.id) ?? [], true));
 	const rows: Row[] = [];
+	const costs: string[] = [];
+	let costWidth = 8;
 	const visited = new Set<string>();
 	function visit(item: BacklogItem, depth: number, parent?: string) {
 		const { id } = item;
@@ -184,12 +186,16 @@ export function tasks(view: View, expanded: Set<string>): Row[] {
 		const direct = view.costs.get(id);
 		const below = descendantCosts.get(id);
 		const total = below === undefined ? direct : (direct ?? 0) + below;
-		const label = `${dollars(total).padStart(8)}  ${prefix} #${id}  ` + [pause, item.title, context].filter(Boolean).join(" · ");
+		const cost = total === undefined ? "—" : `$${total.toFixed(2)}`;
+		costs.push(cost);
+		costWidth = Math.max(costWidth, cost.length);
+		const label = `${prefix} #${id}  ` + [pause, item.title, context].filter(Boolean).join(" · ");
 		rows.push({ key: id, id, parent, branch, taskStatus: item.status, explicitPause: source === id, label,
 			detail: () => taskDetail(view, item, children.get(id) ?? [], running, total, below) });
 		if (open) for (const child of descendants.sort(compareTasks)) visit(child, depth + 1, id);
 	}
 	for (const root of active.sort(compareTasks).concat(done)) visit(root, 0);
+	for (const [i, row] of rows.entries()) row.label = `${costs[i].padStart(costWidth)}  ${row.label}`;
 	for (const [id, error] of view.snapshot.errors) {
 		rows.push({ key: id, id, label: `! #${id}  ${error}`, detail: () => [`#${id}`, { kind: "field", label: "Error", text: error, tone: "failure" }] });
 	}

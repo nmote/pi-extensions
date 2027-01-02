@@ -74,19 +74,30 @@ try {
 		function task(id: string) {
 			return tasks({ ...view, costs, snapshot: { ...snapshot, items } }, new Set([root.id])).find(row => row.id === id)!;
 		}
-		assert.match(task(root.id).label, /\$3\.001/);
+		assert.match(task(root.id).label, /^   \$3\.00  ▾/);
 		const collapsed = tasks({ ...view, costs, snapshot: { ...snapshot, items } }, new Set()).find(row => row.id === root.id)!;
 		assert.deepEqual(collapsed.detail(), task(root.id).detail());
 		const summary = collapsed.detail().map(entry => typeof entry === "string" ? entry : entry.text);
 		assert(summary.includes("$3.001 · $1.000 direct · $2.001 descendants"));
 		assert(summary.includes("███████░░░ 11/14"));
 		assert(summary.includes("11 done · 1 open · 2 queued"));
-		assert.match(task(child.id).label, /\$0\.000/);
+		assert.match(task(child.id).label, /^   \$0\.00    ·/);
 		assert.match(task("worker").label, /—/);
 		items.get("drop02")!.item.parent = "worker";
-		assert.match(task(root.id).label, /\$3\.000/);
-		assert.match(task("worker").label, /\$0\.001/);
+		assert.match(task(root.id).label, /\$3\.00 /);
+		assert.match(task("worker").label, /\$0\.00 /);
 		assert(task("worker").detail().some(entry => typeof entry !== "string" && entry.text === "$0.001 · — direct · $0.001 descendants"));
+	}
+	{
+		const items = new Map(snapshot.items);
+		for (const id of ["small1", "absent"]) items.set(id, { item: { ...root, id }, revision: "" });
+		const costs = new Map([[root.id, 12345.674], [child.id, 0.004], ["small1", 1.2]]);
+		const rows = tasks({ ...view, costs, snapshot: { ...snapshot, items } }, new Set());
+		assert.deepEqual(rows.map(row => row.label.split("  Bread")[0]), [
+			"$12345.68  ▸ #aaaaaa",
+			"        —  · #absent",
+			"    $1.20  · #small1",
+		]);
 	}
 	let [run] = view.active;
 	function start(toolCallId: string, toolName: string) {
