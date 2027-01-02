@@ -68,6 +68,8 @@ The backlog tool checks each operation, including inherited assignments, ancesto
 
 ## Storage and graphs
 
+[Deferred schema changes](SCHEMA.md)
+
 Items live under `<agent-dir>/backlog` by default; `PI_BACKLOG_DIR` overrides it. `<agent-dir>` defaults to `~/.pi/agent`, or `PI_CODING_AGENT_DIR`.
 
 ### Compact history upgrade (SQLite v2)
