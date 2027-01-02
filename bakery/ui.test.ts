@@ -390,7 +390,7 @@ try {
 		task.bakery = { branch: "work", deliveries: [{ ...delivery, commit: "abcdef" }, delivery] };
 		dependency.status = "dropped";
 		Object.assign(view, schedule(view.snapshot, errors));
-		assert.match(frame(), /Policy +PR supervision[\s\S]*supervised \(legacy, frozen\)/);
+		assert.doesNotMatch(frame(), /Policy|PR supervision/);
 		assert.match(frame(), /Status +Done[\s\S]*Branch +main\nCommit +12345678\nUpdated +3h ago/);
 		assert.doesNotMatch(frame(), /Progress|Children|history|checks|abcdef|Blocked/);
 		view.snapshot = snapshot;

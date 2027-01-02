@@ -11,9 +11,9 @@ export function provisioned({ id, bakery }: BacklogItem): boolean {
 	return Object.keys(execution).length > 0 || !!threads?.some(t => t.messages.some(m => m.author === id));
 }
 
-export function pendingPolicy(item: BacklogItem): Policy {
+export function pendingPolicy(item: BacklogItem, repo?: ReturnType<typeof repositoryPolicy>): Policy {
 	if (item.supervision) return { mode: item.supervision, source: "override" };
-	const mode = repositoryPolicy(item.repos[0]).supervision;
+	const mode = (repo ?? repositoryPolicy(item.repos[0])).supervision;
 	return mode ? { mode, source: "repository" } : { mode: "supervised", source: "default" };
 }
 
@@ -24,14 +24,18 @@ export function autonomous(item: BacklogItem): boolean {
 }
 
 export function describePolicy(item: BacklogItem): string {
+	let repo;
+	try {
+		repo = repositoryPolicy(item.repos[0]);
+	} catch {
+		// Frozen policies and explicit overrides remain readable without repository config.
+	}
+	if (repo?.delivery === "local") return "";
 	const label = `PR supervision (roots only; override: ${item.supervision ?? "none"})`;
 	const frozen = item.bakery?.policy;
 	if (frozen) return `${label}: ${frozen.mode} (frozen, ${frozen.source})`;
 	if (provisioned(item)) return `${label}: supervised (legacy, frozen)`;
-	try {
-		const { mode, source } = pendingPolicy(item);
-		return `${label}: ${mode} (pending, ${source})`;
-	} catch {
-		return `${label}: pending (repository policy unavailable)`;
-	}
+	if (!repo && !item.supervision) return `${label}: pending (repository policy unavailable)`;
+	const { mode, source } = pendingPolicy(item, repo);
+	return `${label}: ${mode} (pending, ${source})`;
 }

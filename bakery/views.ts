@@ -101,7 +101,8 @@ function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], runn
 		field("Children", [...counts.keys()].sort().map(name => `${counts.get(name)} ${name.toLowerCase()}`).join(" · "));
 	}
 	if (item.repos.length) field("Repo", item.repos.map(repo => basename(repo)).join(", "));
-	field("Policy", describePolicy(item));
+	const policy = describePolicy(item);
+	if (policy) field("Policy", policy);
 	const published = item.status === "done" || item.status === "in_review" ? bakery?.deliveries?.at(-1) : undefined;
 	const point = bakery?.checkpoints?.at(-1);
 	const delivery = published && point && point.at > published.at ? point : published;

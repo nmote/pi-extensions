@@ -410,7 +410,9 @@ function readCurrent(snapshot: StoreSnapshot, { item, revision }: StoredItem, me
 		const found = snapshot.items.get(id)?.item;
 		return found ? summary(snapshot, found) : `${id} (not found)`;
 	};
-	const lines = [summary(snapshot, item), `rigor: ${item.rigor ?? "standard"}`, describePolicy(item)];
+	const lines = [summary(snapshot, item), `rigor: ${item.rigor ?? "standard"}`];
+	const policy = describePolicy(item);
+	if (policy) lines.push(policy);
 	if (item.parent) lines.push(`parent: ${describe(item.parent)}`);
 	lines.push(`repos: ${item.repos.join(", ")}`, `created: ${item.created} · updated: ${item.updated}`);
 	if (item.createdInSession) lines.push(`created in session: ${item.createdInSession}`);

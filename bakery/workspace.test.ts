@@ -26,8 +26,8 @@ try {
 	delete process.env.BAKERY_ID;
 	Object.assign(process.env, { PI_CODING_AGENT_DIR: dir, PI_BACKLOG_DIR: store.dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test",
 		GIT_COMMITTER_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.org", GIT_COMMITTER_EMAIL: "test@example.org" });
-	const configure = (supervision?: string) => writeFileSync(join(dir, "bakery.json"), JSON.stringify({ repositories: {
-		[repo]: { delivery: "pr", supervision }, [join(dir, "other")]: { delivery: "pr", supervision: "autonomous" },
+	const configure = (supervision?: string, delivery = "pr") => writeFileSync(join(dir, "bakery.json"), JSON.stringify({ repositories: {
+		[repo]: { delivery, supervision }, [join(dir, "other")]: { delivery: "pr", supervision: "autonomous" },
 	} }));
 	configure("autonomous");
 	mkdirSync(repo);
@@ -45,9 +45,12 @@ try {
 	await (await start(damaged)).release!();
 	assert.equal(autonomous(await load(damaged)), false);
 	const ws = await start(parent);
+	configure(undefined, "local");
+	assert.doesNotMatch((await run({ action: "read", id: parent }))[0], /PR supervision/);
+	assert.equal(describePolicy(await load(early)), "");
 	configure();
 	assert.equal(autonomous(await load(parent)), true);
-	assert.match(describePolicy(await load(parent)), /autonomous \(frozen, repository\)/);
+	assert.match((await run({ action: "read", id: parent }))[0], /autonomous \(frozen, repository\)/);
 	await assert.rejects(run({ action: "update", id: parent, supervision: "default" }), /after provisioning/);
 	const git = checkout(ws.cwd);
 	const dependency = await add({ parent, assignedTo: "" });
