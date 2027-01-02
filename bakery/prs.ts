@@ -4,7 +4,8 @@ import type { PullRequest } from "../exts/backlog/threads.ts";
 import type { Status } from "./github.ts";
 import { assigned, pausedBy, type View } from "./model.ts";
 import { persistRefresh } from "./pr-refresh.ts";
-import { plain, type Row } from "./views.ts";
+import { age, plain } from "./display.ts";
+import type { Row } from "./views.ts";
 
 export interface Entry extends PullRequest {
 	id: string;
@@ -50,11 +51,6 @@ export async function refreshPRs(store: BacklogStore, snapshot: StoreSnapshot, p
 	return entries.filter(entry => entry.error || entry.status?.state === "OPEN")
 		.sort((a, b) => (b.status ? Date.parse(b.status.updatedAt) : -Infinity) - (a.status ? Date.parse(a.status.updatedAt) : -Infinity)
 			|| a.repository.localeCompare(b.repository) || a.number - b.number);
-}
-
-export function age(time: number) {
-	const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
-	return seconds < 60 ? `${seconds}s ago` : `${Math.floor(seconds / 60)}m ago`;
 }
 
 function workerStatus(view: View, id: string) {

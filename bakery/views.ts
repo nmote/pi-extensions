@@ -5,9 +5,7 @@ import type { BacklogItem } from "../exts/backlog/store.ts";
 import type { Pending } from "../exts/backlog/threads.ts";
 import { type Activity, ancestors, assigned, dependencyBlock, pausedBy, type Run, type View } from "./model.ts";
 import { parseQuestion } from "./protocol.ts";
-
-// Backlog and worker output may contain terminal commands, including OSC clipboard writes.
-export const plain = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
+import { plain } from "./display.ts";
 
 interface Field {
 	kind: "field";
@@ -59,9 +57,6 @@ function relative(updated: string) {
 	if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
 	return `${Math.floor(seconds / 86400)}d ago`;
 }
-
-// Title, status, two rows each for error, blocker and policy, progress, children, repo, branch, commit, updated, cost.
-export const taskDetailHeight = 15;
 
 function taskDetail(view: View, item: BacklogItem, children: BacklogItem[], running: Set<string>, total?: number, below?: number): Detail[] {
 	const { id, bakery } = item;

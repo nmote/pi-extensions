@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CompactTask } from "../exts/background-tasks/widget.ts";
 import { dependencySatisfied } from "../exts/backlog/item.ts";
 import type { Conflict } from "../exts/backlog/history.ts";
@@ -39,6 +40,7 @@ export interface View {
 	active: Run[];
 	recent: Run[];
 	errors: Map<string, string>;
+	errorVersions?: Map<string, number>;
 	blockers: Map<string, string>;
 	missingPolicies: Set<string>;
 	warnings: string[];
@@ -55,7 +57,7 @@ export interface App {
 	subscribe(fn: () => void): () => void;
 	interrupt(id: string): void;
 	toggleGlobalPause(): void;
-	setPaused(id: string, paused: boolean): Promise<void>;
+	setPaused(id: string, paused: boolean, expected?: string | null): Promise<void>;
 	retry(id: string): void;
 	quit(): Promise<void>;
 }
@@ -65,7 +67,8 @@ export function warningBanner(view: Pick<View, "warnings" | "conflicts">) {
 	const lines = [...view.warnings];
 	if (ids.length) lines.push(`Unresolved backlog conflicts affect ${ids.join(", ")}. Run /backlog-conflicts in Pi to review and resolve; affected Bakery work is blocked.`);
 	if (!lines.length) return;
-	return { key: JSON.stringify([view.warnings, view.conflicts]), text: lines.join("\n") };
+	const key = createHash("sha256").update(JSON.stringify([view.warnings, view.conflicts])).digest("hex");
+	return { key, text: lines.join("\n") };
 }
 
 export function assigned(item?: BacklogItem, fresh?: ReadonlySet<string>) {

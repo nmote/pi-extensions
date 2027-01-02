@@ -4,16 +4,13 @@ import {
 	type Component, type Focusable, type TUI,
 } from "@earendil-works/pi-tui";
 import { renderWidget } from "../exts/background-tasks/widget.ts";
-import { loadGuidance, saveGuidance } from "../exts/backlog/guidance.ts";
-import { confirmPR } from "../exts/backlog/supervision.ts";
-import { mutateTask } from "../exts/backlog/task.ts";
-import { respond } from "../exts/backlog/threads.ts";
-import { type Activity, type App, assigned, isExecutionRoot, type Run, warningBanner } from "./model.ts";
-import { addPolicy, type Delivery } from "./policy.ts";
-import { age, canAccept, confirmation, type PRAction, prRows, type PRTarget } from "./prs.ts";
-import { type Detail, failedRun, inbox, plain, type Row, taskDetailHeight, tasks, workers } from "./views.ts";
+import { age, type Display, type DisplayRow, type Frame, plain, type PRSelection, tabs, type WorkerAction, type WorkerTarget } from "./display.ts";
+import type { Delivery } from "./policy.ts";
+import type { PRAction } from "./prs.ts";
+import type { Detail } from "./views.ts";
+import type { Client } from "./client.ts";
 
-const tabs = ["Tasks", "Inbox", "Workers", "PRs"] as const;
+const taskDetailHeight = 15;
 const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
 const accent = (s: string) => `\x1b[1;36m${s}\x1b[0m`;
 const warning = (s: string) => `\x1b[1;33m${s}\x1b[0m`;
@@ -89,12 +86,10 @@ interface Draft {
 	initial: string;
 	id: string;
 	context: Detail[];
+	pendingContext?: { key: string; version?: number };
 	guidance?: boolean;
-	save(text: string): Promise<void>;
+	save(text: string): Promise<unknown>;
 }
-
-type WorkerAction = "Interrupt" | "Retry";
-type WorkerTarget = { id: string; run?: Run; error?: string };
 
 export class Dashboard implements Component, Focusable {
 	focused = false;
@@ -102,10 +97,11 @@ export class Dashboard implements Component, Focusable {
 	private tab = 0;
 	private selections: (string | undefined)[] = [];
 	private expanded = new Set<string>();
-	private rows: Row[] = [];
-	private selectedPR?: PRTarget;
+	private rows: DisplayRow[] = [];
+	private view!: Frame;
+	private selectedPR?: PRSelection;
 	private offset = 0;
-	private positions = new WeakMap<Activity[], { anchor?: Activity; offset: number }>();
+	private positions = new Map<string, { anchor?: number; offset: number }>();
 	private page = 1;
 	private helpOffset?: number;
 	private draft?: Draft;
@@ -115,17 +111,18 @@ export class Dashboard implements Component, Focusable {
 	private dismissedWarning = "";
 	private confirm?:
 		| { action: "Quit" | "Pause all" | "Resume all" }
-		| { action: "Discard reply" | "Discard guidance" | "Pause" | "Resume"; id: string }
+		| { action: "Discard reply" | "Discard guidance"; id: string }
+		| { action: "Pause" | "Resume"; id: string; expected: string | null }
 		| (WorkerTarget & { action: WorkerAction });
 	private busy = false;
 	private message = "";
 
-	private prPrompt?: { target: PRTarget; action: PRAction; lines: string[]; offset: number; visible: boolean };
+	private prPrompt?: { target: PRSelection; action: PRAction; lines: string[]; offset: number; visible: boolean };
 
-	constructor(private app: App, private tui: TUI, private quit: () => void) {}
+	constructor(private app: Display, private tui: TUI, private quit: () => void, private stopping = () => false) {}
 
 	tick() {
-		if (tabs[this.tab] === "PRs" || this.app.view().active.length) this.tui.requestRender();
+		if (tabs[this.tab] === "PRs" || this.view?.active.length) this.tui.requestRender();
 	}
 
 	invalidate() { this.draft?.editor.invalidate(); }
@@ -134,29 +131,28 @@ export class Dashboard implements Component, Focusable {
 		return Math.max(0, this.rows.findIndex(row => row.key === this.selections[this.tab]));
 	}
 
-	private async edit(row: Row, guidance: boolean) {
+	private edit(row: DisplayRow, guidance: boolean) {
 		const { id, question } = row;
 		const editor = new Editor(this.tui, editorTheme);
 		editor.disableSubmit = true;
-		const context = row.detail();
-		const store = this.app.store;
-		if (guidance) {
-			const sources = await loadGuidance(store, id);
+		const selected = this.view.selected;
+		const ready = selected?.key === row.key && this.view.rows.find(r => r.key === row.key)?.question?.version === question?.version;
+		const context = ready ? [...selected.detail] : [row.label];
+		const pendingContext = ready ? undefined : { key: row.key, version: question?.version };
+		if (guidance) return this.app.command({ kind: "guidance", id }).then(sources => {
+			if (!sources) throw new Error("Missing guidance");
 			for (const source of sources.slice(0, -1)) {
 				if (source.text) context.push("", `Inherited from #${source.id}`, source.text);
 			}
 			const text = sources.at(-1)!.text;
 			if (text.split(/\r?\n|\t/).some(line => line !== plain(line))) throw new Error("Unsafe control characters in guidance");
 			editor.setText(text);
-			this.draft = { editor, initial: editor.getExpandedText(), id, context, guidance: true,
-				save: value => saveGuidance(store, sources, value.trim() ? value : "", new AbortController().signal) };
-		} else {
-			if (!question) return;
-			const version = question.thread.messages.length;
-			this.draft = { editor, initial: "", id, context, save: text => mutateTask(store, id, (_, snapshot) => {
-				respond(snapshot, id, question.thread.id, version, "human", "answer", text);
-			}) };
-		}
+			this.draft = { editor, initial: editor.getExpandedText(), id, context, pendingContext, guidance: true,
+				save: value => this.app.command({ kind: "save", sources, text: value.trim() ? value : "" }) };
+			this.offset = Infinity;
+		});
+		if (!question) return;
+		this.draft = { editor, initial: "", id, context, pendingContext, save: text => this.app.command({ kind: "reply", id, ...question, text }) };
 		this.offset = Infinity;
 	}
 
@@ -192,18 +188,18 @@ export class Dashboard implements Component, Focusable {
 			return;
 		}
 		this.offset = Math.max(0, this.offset + lines);
-		const history = this.rows[this.index]?.run?.activity;
-		if (history) this.positions.set(history, { offset: this.offset });
+		const row = this.rows[this.index];
+		if (tabs[this.tab] === "Workers" && row) this.positions.set(row.key, { offset: this.offset });
 	}
 
 	// Anchor to an entry so trimming older activity doesn't move the viewport.
-	private workerOffset(history: Activity[], detail: Detail[], chunks: string[][], max: number) {
+	private workerOffset(history: string, discarded: number, detail: Detail[], chunks: string[][], max: number) {
 		const position = this.positions.get(history);
 		if (!position) return max;
 		let { offset, anchor } = position;
-		if (anchor) {
-			const index = detail.indexOf(anchor);
-			if (index < 0) offset = 0;
+		if (anchor !== undefined) {
+			const index = anchor - discarded + 1; // The title precedes the activity.
+			if (index < 1 || index >= detail.length) offset = 0;
 			else for (let i = 0; i < index; i++) offset += chunks[i].length;
 		}
 		if (offset >= max) this.positions.delete(history);
@@ -211,30 +207,22 @@ export class Dashboard implements Component, Focusable {
 			let line = offset, i = 0;
 			while (line >= chunks[i].length) line -= chunks[i++].length;
 			const entry = detail[i];
-			this.positions.set(history, typeof entry === "string" || entry.kind === "field" || entry.kind === "inbox" ? { offset } : { anchor: entry, offset: line });
+			this.positions.set(history, typeof entry === "string" || entry.kind === "field" || entry.kind === "inbox" ? { offset } : { anchor: discarded + i - 1, offset: line });
 		}
 		return Math.min(offset, max);
 	}
 
-	private workerAction(action: WorkerAction, row: WorkerTarget | undefined, confirmed = false) {
-		const view = this.app.view();
-		const { active, errors } = view;
+	private workerAction(action: WorkerAction, row: DisplayRow["worker"]) {
 		if (!row) this.message = `Cannot ${action.toLowerCase()}: no worker selected.`;
-		else if (action === "Interrupt" && (!row.run || !active.includes(row.run))) {
-			this.message = `Cannot interrupt #${row.id}: selected run is not active.`;
-		} else if (action === "Retry" && !errors.has(row.id)) {
-			this.message = `Cannot retry #${row.id}: no pending error.`;
-		} else if (action === "Retry" && (active.some(run => run.id === row.id) || failedRun(view, row.id) !== row.run)) {
-			this.message = `Cannot retry #${row.id}: selected run is not the latest failed run.`;
-		} else if (!confirmed) this.confirm = { action, id: row.id, run: row.run, error: errors.get(row.id) };
-		else if (action === "Retry" && errors.get(row.id) !== row.error) this.message = `Cannot retry #${row.id}: error changed.`;
-		else if (action === "Interrupt") this.app.interrupt(row.id);
-		else this.app.retry(row.id);
+		else if (action === "Interrupt" && !row.active) this.message = `Cannot interrupt #${row.id}: selected run is not active.`;
+		else if (action === "Retry" && row.error === undefined) this.message = `Cannot retry #${row.id}: no pending error.`;
+		else if (action === "Retry" && !row.latest) this.message = `Cannot retry #${row.id}: selected run is not the latest failed run.`;
+		else this.confirm = { action, ...row };
 	}
 
 	async handleInput(data: string) {
 		if (matchesKey(data, "ctrl+c")) return this.quit();
-		if (this.busy || this.app.view().stopping) return;
+		if (this.busy || this.stopping() || !this.view) return;
 		const help = matchesKey(data, "?") || matchesKey(data, "shift+/");
 		if (this.helpOffset !== undefined) {
 			if (help || matchesKey(data, "escape")) this.helpOffset = undefined;
@@ -258,13 +246,12 @@ export class Dashboard implements Component, Focusable {
 				else if (matchesKey(data, "k") || matchesKey(data, "up")) prompt.offset--;
 				else if (prompt.visible && matchesKey(data, "y")) {
 					this.prPrompt = undefined;
-					const { entry, displayed } = prompt.target;
-					await confirmPR(this.app.store, entry.id, entry.url, displayed, prompt.action);
+					await this.app.command({ kind: "confirm", scope: prompt.target.scope, action: prompt.action });
 					this.message = prompt.action === "accept" ? "Destination accepted." : "Permission updated.";
 				}
 				return;
 			}
-			const notice = warningBanner(this.app.view());
+			const notice = this.view.warning;
 			if (!this.draft && !this.confirm && !this.policyPrompt && notice && this.dismissedWarning !== notice.key && matchesKey(data, "d")) {
 				this.dismissedWarning = notice.key;
 				return;
@@ -277,12 +264,12 @@ export class Dashboard implements Component, Focusable {
 						case "Quit": return this.quit();
 						case "Discard reply": case "Discard guidance": return this.closeDraft();
 						case "Pause all": case "Resume all":
-							if (this.app.view().globalPaused !== (prompt.action === "Pause all")) this.app.toggleGlobalPause();
+							await this.app.command({ kind: "pauseAll", paused: prompt.action === "Pause all" });
 							break;
 						case "Pause": case "Resume":
-							await this.app.setPaused(prompt.id, prompt.action === "Pause");
+							await this.app.command({ kind: "pause", id: prompt.id, expected: prompt.expected });
 							break;
-						case "Interrupt": case "Retry": this.workerAction(prompt.action, prompt, true);
+						case "Interrupt": case "Retry": await this.app.command({ kind: "worker", action: prompt.action, target: prompt });
 					}
 				} else if (matchesKey(data, "n") || matchesKey(data, "escape")) this.confirm = undefined;
 			} else if (this.policyPrompt) {
@@ -291,11 +278,11 @@ export class Dashboard implements Component, Focusable {
 				else if (matchesKey(data, "escape")) {
 					this.deferred.add(prompt.repo);
 					this.policyPrompt = undefined;
-				} else if (this.policyVisible && this.app.view().missingPolicies.has(prompt.repo)) {
+				} else if (this.policyVisible && this.view.missingPolicies.has(prompt.repo)) {
 					if (matchesKey(data, "1")) prompt.choice = "local";
 					else if (matchesKey(data, "2")) prompt.choice = "pr";
 					else if (matchesKey(data, "enter") && prompt.choice) {
-						addPolicy(prompt.repo, prompt.choice);
+						await this.app.command({ kind: "policy", repo: prompt.repo, choice: prompt.choice });
 						this.message = `Saved ${prompt.choice} policy for ${prompt.repo}`;
 						this.deferred.add(prompt.repo);
 						this.policyPrompt = undefined;
@@ -313,7 +300,7 @@ export class Dashboard implements Component, Focusable {
 				const saving = this.editInput(this.draft, data);
 				if (saving) await saving;
 			} else if (matchesKey(data, "shift+p")) {
-				this.confirm = { action: this.app.view().globalPaused ? "Resume all" : "Pause all" };
+				this.confirm = { action: this.view.globalPaused ? "Resume all" : "Pause all" };
 			} else if (matchesKey(data, "q")) {
 				this.confirm = { action: "Quit" };
 			} else if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
@@ -324,19 +311,19 @@ export class Dashboard implements Component, Focusable {
 				const index = this.index;
 				const row = this.rows[index];
 				if (tabs[this.tab] === "Workers" && (matchesKey(data, "x") || matchesKey(data, "r"))) {
-					this.workerAction(matchesKey(data, "x") ? "Interrupt" : "Retry", row);
+					this.workerAction(matchesKey(data, "x") ? "Interrupt" : "Retry", row?.worker);
 					return;
 				}
-				if (tabs[this.tab] === "PRs" && matchesKey(data, "r")) return void this.app.prs.refresh();
+				if (tabs[this.tab] === "PRs" && matchesKey(data, "r")) return void await this.app.command({ kind: "refresh" });
 				if (!row) return;
-				if (tabs[this.tab] === "PRs" && this.selectedPR?.entry.url === row.key) {
+				if (tabs[this.tab] === "PRs" && this.selectedPR?.scope.url === row.key) {
 					const target = this.selectedPR;
-					const action = matchesKey(data, "a") ? "ready" : matchesKey(data, "m") ? (target.authority.autonomous ? "accept" : "merge")
+					const action = matchesKey(data, "a") ? "ready" : matchesKey(data, "m") ? (target.autonomous ? "accept" : "merge")
 						: matchesKey(data, "f") ? "grant" : matchesKey(data, "x") ? "revoke" : undefined;
 					if (action) {
-						const { refreshing, error, entries } = this.app.prs;
-						const stale = refreshing || !!error || !entries.includes(target.entry);
-						this.prPrompt = { action, target, lines: confirmation(target, action, stale), offset: 0, visible: false };
+						const lines = target.options[action];
+						if (typeof lines === "string") throw new Error(lines);
+						this.prPrompt = { action, target, lines, offset: 0, visible: false };
 						return;
 					}
 				}
@@ -360,12 +347,12 @@ export class Dashboard implements Component, Focusable {
 					await this.edit(row, true);
 					return;
 				} else if (row.question && (matchesKey(data, "a") || matchesKey(data, "enter"))) {
-					await this.edit(row, false);
+					this.edit(row, false);
 					return;
 				} else if (tabs[this.tab] === "Tasks") {
-					if (matchesKey(data, "space") && row.taskStatus) this.confirm = { action: row.explicitPause ? "Resume" : "Pause", id };
-					else if (matchesKey(data, "r") && this.app.view().errors.has(id)) {
-						this.workerAction("Retry", { id, run: failedRun(this.app.view(), id) });
+					if (matchesKey(data, "space") && row.taskStatus) this.confirm = { action: row.pausedAt ? "Resume" : "Pause", id, expected: row.pausedAt ?? null };
+					else if (matchesKey(data, "r") && row.worker) {
+						this.workerAction("Retry", row.worker);
 					} else if (matchesKey(data, "h") || matchesKey(data, "left") || (matchesKey(data, "enter") && this.expanded.has(id))) {
 						if (!this.expanded.delete(id) && row.parent) this.selections[this.tab] = row.parent;
 					} else if (row.branch && (matchesKey(data, "l") || matchesKey(data, "right") || matchesKey(data, "enter"))) {
@@ -389,9 +376,9 @@ export class Dashboard implements Component, Focusable {
 		const lines = [
 			...paneHelp[tab],
 			...tab === "PRs" ? [
-				...this.selectedPR?.authority.autonomous ? [
+				...this.selectedPR?.autonomous ? [
 					"AUTONOMOUS · Bakery handles routine decisions",
-					...canAccept(this.selectedPR) ? ["m   Confirm new merge destination"] : [],
+					...this.selectedPR.canAccept ? ["m   Confirm new merge destination"] : [],
 				] : [
 					"a / m   Toggle ready / merge permission independently, even in advance",
 					"f / x   Inspect and grant pending / revoke granted feedback",
@@ -420,23 +407,25 @@ export class Dashboard implements Component, Focusable {
 	}
 
 	render(width: number): string[] {
-		const view = this.app.view();
-		if (this.helpOffset !== undefined && !view.stopping) {
+		const tab = tabs[this.tab];
+		const view = this.view = this.app.frame({ tab, key: this.selections[this.tab], expanded: tab === "Tasks" ? [...this.expanded] : [] });
+		const stopping = this.stopping();
+		if (this.helpOffset !== undefined && !stopping) {
 			return this.renderHelp(width, this.tui.terminal.rows, this.helpOffset);
 		}
 		this.policyVisible = false;
-		const remaining = view.active.length + view.survivors.size;
-		const notice = warningBanner(view);
+		const remaining = view.remaining;
+		const notice = view.warning;
 		const notifications = notice && this.dismissedWarning !== notice.key
 			? notice.text.split("\n").flatMap(line => wrapTextWithAnsi(warning(plain(line)), width)) : [];
-		const monitor = this.app.prs;
+		const monitor = view.monitor;
 		if (monitor.authFailed) notifications.push(warning("GitHub authentication failed · check gh auth login"));
 		const banner = [...notifications, ...(view.globalPaused ? [warning(remaining
 			? `Pausing · ${remaining} worker${remaining === 1 ? "" : "s"} remaining`
 			: "Paused · safe to quit")] : [])];
 		const height = this.tui.terminal.rows - banner.length;
 		const frame = (body: string[]) => [...banner, ...body].map(line => truncateToWidth(line, width));
-		if (this.prPrompt && !view.stopping) {
+		if (this.prPrompt && !stopping) {
 			const prompt = this.prPrompt;
 			prompt.visible = width >= 24 && height >= 5;
 			if (!prompt.visible) return frame(["Resize or Esc to cancel"]);
@@ -447,23 +436,18 @@ export class Dashboard implements Component, Focusable {
 			return frame([...lines.slice(from, from + size), warning(`y yes · n/Esc cancel${scroll}`)]);
 		}
 		if (width < 12 || height < 5) return frame([this.confirm ? `${this.confirm.action}? y/n` : "Resize terminal"]);
-		const tab = tabs[this.tab];
-		const counts = { Tasks: 0, Inbox: view.inbox.length, Workers: view.active.length };
-		for (const { item } of view.snapshot.items.values()) {
-			if (assigned(item, view.fresh) && isExecutionRoot(view.snapshot, item)) counts.Tasks++;
-		}
-		const requests = view.inbox.some(q => q.thread.kind === "guidance_change");
+		const { counts, requests } = view;
 		const nav = tabs.map((name, i) => {
 			const label = name === "PRs" ? name : `${name} ${counts[name]}${name === "Inbox" && requests ? " ! GUIDANCE" : ""}`;
 			return i === this.tab ? accent(`[${label}]`) : requests && name === "Inbox" ? warning(label) : label;
 		});
-		const running = view.active.map(run => `#${run.id}`).join(" ");
+		const running = view.active.map(id => `#${id}`).join(" ");
 		const draft = this.draft;
 		const help = draft || this.confirm ? "" : muted("   ? help");
 		const lines = [accent("Bakery") + "   " + nav.join("   ") + help + muted(running ? `   ▶ ${running}` : "   idle")];
-		const message = view.stopping ? "Stopping…" : this.busy ? "Working…" : this.message || view.notice;
+		const message = stopping ? "Stopping…" : this.busy ? "Working…" : this.message || view.notice;
 		const footer = message ? [warning(plain(message))] : [];
-		if (tab === "Tasks" && !draft && !this.confirm && !view.stopping) {
+		if (tab === "Tasks" && !draft && !this.confirm && !stopping) {
 			if (this.policyPrompt && !view.missingPolicies.has(this.policyPrompt.repo)) this.policyPrompt = undefined;
 			for (const repo of view.missingPolicies) {
 				if (!this.deferred.has(repo)) this.policyPrompt ??= { repo };
@@ -482,38 +466,46 @@ export class Dashboard implements Component, Focusable {
 		}
 		let detail: Detail[];
 		let hints: string;
-		let run: Run | undefined;
+		let run: NonNullable<Frame["selected"]>["run"];
 		if (draft) {
+			const pending = draft.pendingContext;
+			if (pending && view.selected?.key === pending.key && view.rows.find(row => row.key === pending.key)?.question?.version === pending.version) {
+				draft.context = [...view.selected.detail, ...draft.context.slice(1)];
+				draft.pendingContext = undefined;
+				this.offset = Infinity;
+			}
 			draft.editor.focused = this.focused;
 			detail = draft.context;
 			hints = `^S ${draft.guidance ? "save" : "send"}   Esc cancel   Enter newline   ^U/D context`;
 			footer.unshift(accent(draft.guidance ? `Guidance #${draft.id} + descendants · empty clears · no sandbox grants` : `Reply to #${draft.id}`),
 				...draft.editor.render(width));
 		} else {
-			const prs = tab === "PRs" ? prRows(view, monitor.entries) : undefined;
-			this.rows = tab === "Tasks" ? tasks(view, this.expanded) : tab === "Inbox" ? inbox(view) : prs ?? workers(view);
+			this.rows = view.rows;
+			if (tab === "Workers" && !view.loading) {
+				for (const key of this.positions.keys()) if (!this.rows.some(row => row.key === key)) this.positions.delete(key);
+			}
 			const row = this.rows[this.index];
-			const pr = prs?.[this.index]?.pr;
-			this.selectedPR = pr && { ...pr, displayed: structuredClone(pr.displayed) };
+			const selected = view.selected?.key === row?.key ? view.selected : undefined;
+			const pr = this.selectedPR = selected?.pr;
 			if (tab === "PRs" && this.selections[this.tab] !== row?.key) this.offset = 0;
-			this.selections[this.tab] = row?.key;
-			detail = row?.detail() ?? [tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
-			run = row?.run;
+			if (!view.loading) this.selections[this.tab] = row?.key;
+			detail = selected?.detail ?? [view.loading ? "Loading…" : tab === "Tasks" ? "Assign a backlog item to bakery to start." : tab === "Inbox" ? "No questions for you." : "No worker activity yet."];
+			run = selected?.run;
 			const pause = view.globalPaused ? "resume" : "pause";
 			if (tab === "PRs") {
 				const { refreshing, refreshed, error, cooldown } = monitor;
-				const failed = monitor.entries.filter(entry => entry.error).length;
+				const failed = monitor.failed;
 				const spinner = "◐◓◑◒"[Math.floor(Date.now() / 1000) % 4];
 				const progress = refreshing ? accent(`${spinner} Refreshing GitHub…`)
 					: muted(refreshed !== undefined ? `GitHub snapshot ${age(refreshed)}` : "No GitHub snapshot");
 				lines.push(progress + (failed ? warning(` · ${failed} failed · stale or unknown`) : ""));
 				if (error && !refreshing) lines.push(warning(error));
 				if (cooldown > Date.now()) lines.push(warning(`GitHub rate limited until ${new Date(cooldown).toLocaleString()}`));
-				if (!row) detail = refreshing || error ? [] : ["No open pull requests."];
-				const actions = pr?.authority.autonomous ? (canAccept(pr) ? "m accept target  " : "") : "a ready  m merge  f grant / x revoke feedback  ";
+				if (!row && !view.loading) detail = refreshing || error ? [] : ["No open pull requests."];
+				const actions = pr?.autonomous ? (pr.canAccept ? "m accept target  " : "") : "a ready  m merge  f grant / x revoke feedback  ";
 				hints = `r reload  o browser  ${actions}^U/D details`;
 			} else if (tab === "Tasks") {
-				hints = `Tab views  j/k  ^U/D half  PgUp/Dn page  h/l fold  Space ${row?.explicitPause ? "resume" : "pause"}  r retry  P ${pause} all  q quit`;
+				hints = `Tab views  j/k  ^U/D half  PgUp/Dn page  h/l fold  Space ${row?.pausedAt ? "resume" : "pause"}  r retry  P ${pause} all  q quit`;
 			} else {
 				const actions = tab === "Inbox" ? "a answer   e guidance" : "x interrupt   r retry";
 				hints = `Tab views  P ${pause} all  q quit  j/k move  ${actions}  ^U/D details`;
@@ -556,7 +548,7 @@ export class Dashboard implements Component, Focusable {
 				// Preserve at least one row per status field before spending space on continuations.
 				const priority = detail.filter(entry => typeof entry !== "string" && entry.kind === "field" &&
 					["Status", "Error", "Blocked"].includes(entry.label)).length;
-				if (priority >= room) detail.shift();
+				if (priority >= room) detail = detail.slice(1);
 				let extra = room - priority - 1; // Reserve the title when it fits.
 				for (const entry of detail) {
 					if (lines.length + footer.length >= height) break;
@@ -568,7 +560,7 @@ export class Dashboard implements Component, Focusable {
 				return frame([...lines, ...footer].slice(-height));
 			}
 		}
-		const { activity: history, discarded, backgroundTasks: background } = run ?? {};
+		const { discarded, backgroundTasks: background } = run ?? {};
 		if (background?.length) {
 			const available = height - lines.length - footer.length - 2; // Divider and one activity row.
 			footer.unshift(...renderWidget(background, width, height, taskTheme, { available, jobsHint: false }));
@@ -577,7 +569,7 @@ export class Dashboard implements Component, Focusable {
 		const wrapped = chunks.flat();
 		this.page = Math.max(1, height - lines.length - footer.length - 1);
 		const max = Math.max(0, wrapped.length - this.page);
-		const from = this.offset = history ? this.workerOffset(history, detail, chunks, max) : Math.min(this.offset, max);
+		const from = this.offset = run ? this.workerOffset(view.selected!.key, discarded ?? 0, detail, chunks, max) : Math.min(this.offset, max);
 		const range = max ? ` ${from + 1}–${from + this.page}/${wrapped.length} ` : "";
 		const discardedNotice = discarded ? ` ${discarded} older ${discarded === 1 ? "entry" : "entries"} discarded ` : "";
 		lines.push(muted((range + discardedNotice).padEnd(width, "─")),
@@ -587,23 +579,28 @@ export class Dashboard implements Component, Focusable {
 	}
 }
 
-export async function runUI(app: App): Promise<void> {
+export async function runUI(app: Client): Promise<void> {
 	const tui = new TuiAltScreen(new ProcessTerminal(), false, undefined, { mouse: false });
 	let finish!: () => void;
 	const done = new Promise<void>(resolve => { finish = resolve; });
-	const screen = new Dashboard(app, tui, finish);
+	const screen = new Dashboard(app, tui, finish, () => app.stopping);
 	tui.addChild(screen);
 	tui.setFocus(screen);
-	const unsubscribe = app.subscribe(() => app.view().stopping ? finish() : tui.requestRender());
+	app.changed = () => app.stopping ? finish() : tui.requestRender();
 	const clock = setInterval(() => screen.tick(), 1000);
+	let failure: Error | undefined;
+	const fail = (error: Error) => { failure = error; app.stop(); };
+	process.on("uncaughtException", fail);
 	try {
 		tui.start();
-		if (!app.view().stopping) await done;
+		if (!app.stopping) await done;
 		await app.quit();
 		await tui.terminal.drainInput(150);
+		if (failure) throw failure;
 	} finally {
+		process.off("uncaughtException", fail);
 		clearInterval(clock);
-		unsubscribe();
+		app.changed = undefined;
 		tui.stop();
 	}
 }

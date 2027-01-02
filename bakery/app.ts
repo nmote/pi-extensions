@@ -12,7 +12,7 @@ import { freshRecipients, pending, wakeReason } from "../exts/backlog/threads.ts
 import { expandHome } from "../exts/backlog/repo.ts";
 import { publishActivity } from "../exts/shared/bakery-groups.ts";
 import { workerLimits } from "./policy.ts";
-import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View, warningBanner } from "./model.ts";
+import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pausedBy, type Run, schedule, type View } from "./model.ts";
 import { cleanup } from "./cleanup.ts";
 import { PRMonitor } from "./pr-monitor.ts";
 import type { Lookup } from "./prs.ts";
@@ -143,6 +143,7 @@ export class Bakery implements App {
 		globalPaused: false, survivors: this.survivors, costs: new Map(), warnings: [], conflicts: [],
 		snapshot: { items: new Map(), errors: new Map() }, inbox: [], active: [], recent: [], errors: new Map(), blockers: new Map(), missingPolicies: new Set(), stopping: false,
 	};
+	private failure = 0;
 	private readonly jobs = new Map<string, Job>();
 	private startup?: Promise<void>;
 	private loop?: Promise<void>;
@@ -171,8 +172,9 @@ export class Bakery implements App {
 		this.wake.abort();
 		this.notify();
 	}
-	async setPaused(id: string, paused: boolean) {
+	async setPaused(id: string, paused: boolean, expected?: string | null) {
 		const snapshot = await mutateTask(this.store, id, (item, snapshot) => {
+			if (expected !== undefined && (item.bakery?.pausedAt ?? null) !== expected) throw new Error("Pause changed; inspect again");
 			if (paused) (item.bakery ??= {}).pausedAt ??= new Date().toISOString();
 			else if (item.bakery) delete item.bakery.pausedAt;
 			return snapshot;
@@ -191,7 +193,16 @@ export class Bakery implements App {
 			if (this.jobs.get(id) === job) this.interrupt(id, new Error(String(error)));
 		});
 	}
-	retry(id: string) { this.state.errors.delete(id); this.wake.abort(); this.notify(); }
+	private fail(id: string, error: string) {
+		this.state.errors.set(id, error);
+		(this.state.errorVersions ??= new Map()).set(id, ++this.failure);
+	}
+	retry(id: string) {
+		this.state.errors.delete(id);
+		this.state.errorVersions?.delete(id);
+		this.wake.abort();
+		this.notify();
+	}
 	async quit() {
 		this.state.stopping = true;
 		const refresh = this.prs.stop();
@@ -214,8 +225,6 @@ export class Bakery implements App {
 	private reconciled(report: SyncReport) {
 		this.state.warnings = [...report.warnings];
 		this.state.conflicts = [...report.conflicts];
-		const banner = warningBanner(this.state);
-		if (banner) console.error(banner.text);
 		this.notify();
 	}
 
@@ -234,7 +243,7 @@ export class Bakery implements App {
 						await assertStoreAvailable(this.store, id);
 						await this.releaseWorkspace(id);
 						this.survivors.delete(id);
-					} catch (error) { this.state.errors.set(id, String(error)); }
+					} catch (error) { this.fail(id, String(error)); }
 				}
 				const [snapshot, costs] = await Promise.all([
 					schedulerSnapshot(this.store),
@@ -429,7 +438,7 @@ export class Bakery implements App {
 				this.survivors.set(id, job.repo);
 				run.outcome = String(unsafe);
 			}
-			this.state.errors.set(id, run.outcome);
+			this.fail(id, run.outcome);
 		} finally {
 			if (!this.survivors.has(id)) await this.releaseWorkspace(id).catch(error => this.notice(error));
 			this.jobs.delete(id);

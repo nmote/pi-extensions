@@ -1,7 +1,7 @@
 import type { BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
 import { GitHubAuth, GitHubLimit, githubPage, lookup } from "./github.ts";
 import { type Entry, type Lookup, outstanding, refreshPRs } from "./prs.ts";
-import { plain } from "./views.ts";
+import { plain } from "./display.ts";
 
 const interval = 120_000;
 

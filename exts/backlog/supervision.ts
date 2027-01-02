@@ -143,8 +143,9 @@ function scope(pr: Supervision | undefined) {
 }
 
 export function confirmPR(store: BacklogStore, id: string, url: string, displayed: Supervision | undefined,
-	action: "ready" | "merge" | "grant" | "revoke" | "accept") {
+	action: "ready" | "merge" | "grant" | "revoke" | "accept", checkFresh?: () => void) {
 	return mutateTask(store, id, (item, snapshot) => {
+		checkFresh?.();
 		const pr = ownedPR(item, url);
 		if (displayed?.url !== pr.url || !isDeepStrictEqual(scope(pr), scope(displayed))) throw new Error("PR scope changed; inspect again");
 		const permission = permissions(item, pr.url);

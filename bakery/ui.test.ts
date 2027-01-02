@@ -14,8 +14,16 @@ import { type App, type Run, schedule, type View } from "./model.ts";
 import { ensurePolicyFile, policy } from "./policy.ts";
 import { PRMonitor } from "./pr-monitor.ts";
 import { formatQuestion } from "./protocol.ts";
-import { Dashboard } from "./ui.ts";
+import { Dashboard as Screen } from "./ui.ts";
+import { DashboardModel } from "./dashboard.ts";
 import { tasks } from "./views.ts";
+
+class Dashboard extends Screen {
+	constructor(app: App, tui: TuiAltScreen, quit: () => void) {
+		const model = new DashboardModel(app);
+		super({ frame: interest => structuredClone(model.frame(interest)), command: command => model.command(command) }, tui, quit);
+	}
+}
 
 const dir = await mkdtemp(join(tmpdir(), "bakery-ui-"));
 try {
@@ -175,6 +183,12 @@ try {
 		assert.match(render(), /scope changed/);
 		await screen.handleInput("m");
 		assert.match(render(), /Grant permission to merge into main/);
+		monitor.entries = structuredClone(monitor.entries);
+		await screen.handleInput("y");
+		assert.match(render(), /Stale or unknown target/);
+		assert.equal((await reload()).merge, undefined);
+		await screen.handleInput("m");
+		render();
 		await screen.handleInput("y");
 		const granted = await reload();
 		assert.equal(granted.merge, "main");
@@ -352,6 +366,12 @@ try {
 		await press("y");
 		assert.deepEqual(actions.splice(0), ["retry aaaaaa"]);
 		view.recent = [];
+		view.errorVersions = new Map([[root.id, 1]]);
+		frame();
+		await press("r");
+		view.errorVersions.set(root.id, 2);
+		assert.match(await press("y"), /error changed/);
+		assert.deepEqual(actions, []);
 		errors.clear();
 		task.status = "done";
 		task.updated = new Date(Date.now() - 3.5 * 3600000).toISOString();
@@ -569,9 +589,12 @@ try {
 	assert.match(frame(), /latest/);
 	for (let i = run.activity.length; i < 200; i++) start(String(i), "read");
 	assert.doesNotMatch(frame(), /discarded/);
+	const anchored = history(await press("\x15", "\x15"));
 	const path = "a".repeat(501);
 	start(path, "read");
 	end(path, "read", "b".repeat(501));
+	assert.deepEqual(history(frame()), anchored);
+	await press("\x04", "\x04", "\x04");
 	const truncated = frame(600);
 	assert.match(truncated, /1 older entry discarded/);
 	assert.match(truncated, /\{"path":"a{491}… \[truncated\]\n  │ b{500}… \[truncated\]/);
@@ -610,6 +633,7 @@ try {
 	errors.clear();
 	assert.match(await press("y"), /Cannot retry #aaaaaa: no pending error/);
 	errors.set(root.id, "interrupted");
+	frame();
 	await press("r", "y");
 	assert.deepEqual(actions, ["interrupt aaaaaa", "retry aaaaaa"]);
 	view.active = [];
