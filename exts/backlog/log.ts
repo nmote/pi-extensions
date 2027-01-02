@@ -148,6 +148,11 @@ export function exportLog(dir: string, writer: string, db: DatabaseSync) {
 			if (output.length > tail.length) writeFileSync(fd, output.subarray(tail.length));
 			fsyncSync(fd);
 		} finally { closeSync(fd); }
+		if (!prior) {
+			// Persist the directory entry before acknowledging a new segment, including on retry.
+			const folder = openSync(join(dir, "sync", writer), "r");
+			try { fsyncSync(folder); } finally { closeSync(folder); }
+		}
 		advance(db, writer, n, { offset: size, seq, hash: digest(output, prior?.hash), stamp: stamp(path) });
 	}
 	db.prepare("UPDATE history SET pending=0 WHERE pending=1 AND writer=?").run(writer);
