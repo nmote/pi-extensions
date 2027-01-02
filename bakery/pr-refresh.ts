@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type BacklogItem, type BacklogStore, formatItem, type StoreSnapshot, timestamp } from "../exts/backlog/store.ts";
-import { getPR, notifyPR, ownedPR, type Supervision } from "../exts/backlog/supervision.ts";
+import { bindingChange, getPR, mergedPRs, notifyPR, ownedPR, type Supervision } from "../exts/backlog/supervision.ts";
 import type { Status } from "./github.ts";
 import type { View } from "./model.ts";
 
@@ -39,34 +39,6 @@ function observe(pr: Supervision, status: Status) {
 	pr.observed = current;
 	if (old?.target !== target || old?.feedback !== current.feedback || old?.state !== state) pr.revision = randomUUID();
 	if (changes.length) notifyPR(pr, ...changes);
-}
-
-export function mergedPRs(snapshot: StoreSnapshot) {
-	const merged = new Map<string, NonNullable<Supervision["verified"]> | "conflict">();
-	for (const { item } of snapshot.items.values()) {
-		if (snapshot.blocked?.has(item.id) || item.status === "dropped") continue;
-		for (const pr of item.bakery?.supervision ?? []) {
-			const { observed, verified } = pr;
-			if (observed?.state === "MERGED") merged.set(pr.url, observed);
-			else if (item.status === "done" && verified) {
-				// Contradictory branch evidence proves too little to transfer signoff.
-				const conflict = observed && verified !== true && (observed.headRef !== verified.headRef || observed.target !== verified.target);
-				merged.set(pr.url, conflict ? "conflict" : verified);
-			}
-		}
-	}
-	return merged;
-}
-
-// Only the publication edge can transfer standing authority, never a maintenance edit.
-export function bindingChange(pr: Supervision, merged: ReturnType<typeof mergedPRs>): Supervision["binding"] {
-	const binding = pr.binding;
-	const edge = binding?.prerequisite;
-	if (!binding || !edge || edge.destination !== pr.observed?.target || binding.target === edge.destination) return;
-	const proof = merged.get(edge.url);
-	if (!proof || proof === true) return;
-	if (proof !== "conflict" && proof.headRef === binding.target && proof.target === edge.destination) return { target: edge.destination };
-	if (!binding.mismatch) return { ...binding, mismatch: true };
 }
 
 export function reconcile(pr: Supervision, merged: ReturnType<typeof mergedPRs>) {

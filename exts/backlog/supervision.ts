@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { autonomous } from "./pr-policy.ts";
 import type { Supervision } from "./pr-state.ts";
 import { pullRequestUrl, validateBranch } from "./pull-requests.ts";
-import type { BacklogItem, BacklogStore } from "./store.ts";
+import type { BacklogItem, BacklogStore, StoreSnapshot } from "./store.ts";
 import { mutateTask } from "./task.ts";
 
 export { feedbackSchema, type Supervision } from "./pr-state.ts";
@@ -36,6 +36,34 @@ export function invalidatePR(pr: Supervision) {
 
 export function mergeHeld(pr: Supervision | undefined) {
 	return !!pr?.merge && !!pr.observed && pr.merge !== pr.observed.target;
+}
+
+export function mergedPRs(snapshot: StoreSnapshot) {
+	const merged = new Map<string, NonNullable<Supervision["verified"]> | "conflict">();
+	for (const { item } of snapshot.items.values()) {
+		if (snapshot.blocked?.has(item.id) || item.status === "dropped") continue;
+		for (const pr of item.bakery?.supervision ?? []) {
+			const { observed, verified } = pr;
+			if (observed?.state === "MERGED") merged.set(pr.url, observed);
+			else if (item.status === "done" && verified) {
+				// Contradictory branch evidence proves too little to transfer signoff.
+				const conflict = observed && verified !== true && (observed.headRef !== verified.headRef || observed.target !== verified.target);
+				merged.set(pr.url, conflict ? "conflict" : verified);
+			}
+		}
+	}
+	return merged;
+}
+
+// Only the publication edge can transfer standing authority, never a maintenance edit.
+export function bindingChange(pr: Supervision, merged: ReturnType<typeof mergedPRs>): Supervision["binding"] {
+	const binding = pr.binding;
+	const edge = binding?.prerequisite;
+	if (!binding || !edge || edge.destination !== pr.observed?.target || binding.target === edge.destination) return;
+	const proof = merged.get(edge.url);
+	if (!proof || proof === true) return;
+	if (proof !== "conflict" && proof.headRef === binding.target && proof.target === edge.destination) return { target: edge.destination };
+	if (!binding.mismatch) return { ...binding, mismatch: true };
 }
 
 interface Permissions {
@@ -87,7 +115,7 @@ function scope(pr: Supervision | undefined) {
 
 export function confirmPR(store: BacklogStore, id: string, url: string, displayed: Supervision | undefined,
 	action: "ready" | "merge" | "grant" | "revoke" | "accept") {
-	return mutateTask(store, id, item => {
+	return mutateTask(store, id, (item, snapshot) => {
 		const pr = ownedPR(item, url);
 		if (displayed?.url !== pr.url || !isDeepStrictEqual(scope(pr), scope(displayed))) throw new Error("PR scope changed; inspect again");
 		const permission = permissions(item, pr.url);
@@ -95,6 +123,8 @@ export function confirmPR(store: BacklogStore, id: string, url: string, displaye
 			if (action !== "accept" || !permission.hold || !pr.binding || pr.observed?.state !== "OPEN") {
 				throw new Error("Not an autonomous destination hold");
 			}
+			// A lower owner can finish before the scheduler reconciles the upper PR.
+			if (bindingChange(pr, mergedPRs(snapshot))) throw new Error("Stack proof changed; inspect again");
 			validateBranch(pr.observed.target);
 			pr.binding = { target: pr.observed.target };
 			pr.revision = randomUUID();

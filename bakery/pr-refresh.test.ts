@@ -115,7 +115,12 @@ test("contradictory stack proof changes the hold once, without granting a new de
 	const { store, refresh, read, ack, authority } = await fixture(t, true);
 	await refresh(result(upper, { target: "main" }));
 	const held = await read(upper);
-	await refresh(result(lower, { state: "MERGED", headRef: "unrelated" }));
+	await mutateTask(store, lower, item => {
+		ownedPR(item, url(lower)).verified = { headRef: "unrelated", target: "main" };
+		item.status = "done";
+	});
+	await assert.rejects(confirmPR(store, upper, url(upper), held, "accept"), /proof changed/);
+	await schedulerSnapshot(store);
 	assert.equal((await authority()).hold, "unexpected");
 	assert.notEqual((await read(upper)).revision, held.revision);
 	await assert.rejects(confirmPR(store, upper, url(upper), held, "accept"), /changed/);

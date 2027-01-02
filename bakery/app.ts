@@ -4,7 +4,7 @@ import { readCosts } from "../exts/backlog/costs.ts";
 import type { SyncReport } from "../exts/backlog/history.ts";
 import { restoreResponsibility, runBacklogOperations } from "../exts/backlog/operations.ts";
 import { assertAvailable, type BacklogStore, formatItem, type StoreSnapshot, timestamp } from "../exts/backlog/store.ts";
-import { notifyPR } from "../exts/backlog/supervision.ts";
+import { bindingChange, mergedPRs, notifyPR } from "../exts/backlog/supervision.ts";
 import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { supervisor } from "../exts/bakery/start.ts";
 import { briefing, mutateTask, steering } from "../exts/backlog/task.ts";
@@ -16,7 +16,7 @@ import { type Activity, type App, assigned, deliveryMode, dependencyBlock, pause
 import { cleanup } from "./cleanup.ts";
 import { PRMonitor } from "./pr-monitor.ts";
 import type { Lookup } from "./prs.ts";
-import { bindingChange, mergedPRs, reconcile } from "./pr-refresh.ts";
+import { reconcile } from "./pr-refresh.ts";
 import { envelope, parseHeader } from "./protocol.ts";
 import { assignment, dependencyWarning, resumeState } from "./prompt.ts";
 import { acquireScheduler, assertTaskStopped, launch, type Worker } from "./worker.ts";

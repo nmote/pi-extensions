@@ -579,7 +579,7 @@ function observations(snapshot: StoreSnapshot, item: BacklogItem, stream = false
 	for (const { url, pending } of item.bakery?.supervision ?? []) {
 		if (!pending) continue;
 		prs.push({ identity: ["pr", url, pending.version], latest: `pr:${url}`,
-			text: `PR update ${url}: ${pending.categories.join(", ")}. Check current grants and GitHub before acting.`,
+			text: `PR update ${url}: ${pending.categories.join(", ")}. Check current authority and GitHub before acting.`,
 			accept: data => {
 				const pr = data.supervision?.find(p => p.url === url);
 				if (pr?.pending?.version !== pending.version) return;
