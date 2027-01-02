@@ -1,5 +1,5 @@
 import type { BacklogStore, StoreSnapshot } from "../exts/backlog/store.ts";
-import { getPR, mergeHeld, permissions, type Supervision } from "../exts/backlog/supervision.ts";
+import { getPR, holdDetails, mergeHeld, permissions, type Supervision } from "../exts/backlog/supervision.ts";
 import type { PullRequest } from "../exts/backlog/threads.ts";
 import type { Status } from "./github.ts";
 import { assigned, pausedBy, type View } from "./model.ts";
@@ -135,7 +135,7 @@ export function prRows(view: View, entries: Entry[]): (Row & { pr: PRTarget })[]
 		const badge = autonomous ? `AUTONOMOUS${hold ? " ! TARGET HOLD" : ""}` : `R${ready} M${merge} ${counts}`;
 		const reason = hold === "unexpected" ? "Unexpected target" : hold === "unverified" ? "Prerequisite merge unverified" : "Unknown destination";
 		return { key: url, id, pr: { entry, displayed, authority },
-			label: `${flag}#${number} ${state} ${badge} CI:${status?.ci ?? "?"} ${status?.review ?? "?"} T:${status?.threads ?? "?"} #${id} ${worker} · ${title}`,
+			label: `${flag}#${number} ${state} ${badge}${displayed?.mergeHold ? " MERGE HOLD" : ""} CI:${status?.ci ?? "?"} ${status?.review ?? "?"} T:${status?.threads ?? "?"} #${id} ${worker} · ${title}`,
 			detail: () => [
 				`${autonomous ? "AUTONOMOUS · " : ""}${repository}#${number} · ${state} · ${title}`, url,
 				...error ? [`${flag}· ${error}`] : [],
@@ -147,6 +147,7 @@ export function prRows(view: View, entries: Entry[]): (Row & { pr: PRTarget })[]
 					...mergeHeld(displayed) ? ["Merge held pending prerequisite verification. Revoke to request fresh signoff."] : [],
 					`Feedback: f grant ${pending} pending · x revoke ${granted} granted (inspect before confirming)`,
 				],
+				...holdDetails(displayed?.mergeHold),
 				...displayed?.deadline ? [`Stack CI deadline: ${new Date(displayed.deadline).toISOString()}`] : [],
 				`CI: ${status?.ci ?? "unknown"} · Review: ${status?.review ?? "unknown"} · Unresolved threads: ${status?.threads ?? "unknown"}`,
 				`Mergeability: ${status?.mergeable ?? "unknown"}${status?.queued ? " · queued for merge" : ""}`,

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type BacklogItem, type BacklogStore, formatItem, type StoreSnapshot, timestamp } from "../exts/backlog/store.ts";
-import { bindingChange, getPR, mergedPRs, notifyPR, ownedPR, type Supervision } from "../exts/backlog/supervision.ts";
+import { bindingChange, getPR, mergedPRs, notifyPR, ownedPR, retireRecheck, type Supervision } from "../exts/backlog/supervision.ts";
 import type { Status } from "./github.ts";
 import type { View } from "./model.ts";
 
@@ -20,6 +20,8 @@ function observe(pr: Supervision, status: Status) {
 	if (old && old.draft !== draft) changes.push(draft ? "draft" : "ready");
 	if (old && (old.head !== head || old.headRef !== headRef)) changes.push("head");
 	if (old && old.target !== target) changes.push("target");
+	if (state !== "OPEN") retireRecheck(pr);
+	else if (pr.mergeHold && queued && !old?.queued) changes.push("queue entry; promptly attempt protective dequeue if still held");
 	if (old?.queued && queued === false) changes.push("queue removal");
 	if (!old?.queueFailed && queueFailed) changes.push("queue failure");
 	if (queued !== undefined) current.queued = queued;

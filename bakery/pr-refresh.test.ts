@@ -44,6 +44,28 @@ async function fixture(t: TestContext, autonomous = false) {
 	return { store, refresh, read, ack, authority };
 }
 
+test("held queue entry wakes the owner; closure retires rechecks until reopen", async t => {
+	const { store, refresh, read, ack, authority } = await fixture(t, true);
+	await ack(upper);
+	const hold = (mergeHold: string | false) => mutateTask(store, upper, (item, snapshot) =>
+		maintain(ownedPR(item, url(upper)), snapshot, { pr: url(upper), mergeHold }, 0));
+	await hold("verify deployment");
+	assert.equal((await authority()).mergeTarget, null);
+	await schedulerSnapshot(store, 600000);
+	await refresh(result(upper, { queued: true }));
+	await hold(false);
+	assert.deepEqual((await read(upper)).pending?.categories, ["queue entry; promptly attempt protective dequeue if still held"]);
+	assert.equal((await authority()).mergeTarget, lower);
+	await hold("verify deployment");
+	await refresh(result(upper, { state: "CLOSED" }));
+	await ack(upper);
+	await schedulerSnapshot(store, 700000);
+	assert.equal((await read(upper)).pending, undefined);
+	await refresh(result(upper));
+	await schedulerSnapshot(store, 700000);
+	assert((await read(upper)).mergeHold?.notified);
+});
+
 test("PR receipts survive restart, duplicate refresh, ABA and superseded writes", async t => {
 	const { store, refresh, read, ack } = await fixture(t);
 	await ack(lower);

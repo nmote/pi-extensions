@@ -27,6 +27,34 @@ export function notifyPR(pr: Supervision, ...categories: string[]) {
 	pr.pending = { version: randomUUID(), categories: [...new Set([...pr.pending?.categories ?? [], ...categories])] };
 }
 
+const recheck = "merge hold verification due";
+
+export function dueHold(pr: Supervision, now: number) {
+	if (!pr.verified && (!pr.observed || pr.observed.state === "OPEN") && pr.mergeHold && pr.mergeHold.nextCheck <= now) return pr.mergeHold;
+}
+
+export function notifyHold(pr: Supervision) {
+	pr.mergeHold!.notified = true;
+	notifyPR(pr, recheck);
+}
+
+export function retireRecheck(pr: Supervision) {
+	if (pr.mergeHold) delete pr.mergeHold.notified;
+	if (!pr.pending?.categories.includes(recheck)) return;
+	const remaining = pr.pending.categories.filter(category => category !== recheck);
+	delete pr.pending;
+	if (remaining.length) notifyPR(pr, ...remaining);
+}
+
+export function holdDetails(hold: Supervision["mergeHold"]) {
+	if (!hold) return [];
+	return [
+		`Worker merge hold (do not merge or enqueue): ${hold.reason}`,
+		`Last verification attempt: ${hold.lastAttempt === undefined ? "none" : new Date(hold.lastAttempt).toISOString()}`,
+		`Next check: ${new Date(hold.nextCheck).toISOString()}${hold.notified ? " (due)" : ""}`,
+	];
+}
+
 export function invalidatePR(pr: Supervision) {
 	delete pr.ready;
 	delete pr.merge;
@@ -77,7 +105,7 @@ interface Permissions {
 export function permissions(item: BacklogItem, url: string): Permissions {
 	if (!item.bakery?.pullRequests?.some(ref => ref.url === url)) throw new Error(`Unowned PR: ${url}`);
 	const pr = getPR(item, url);
-	if (!autonomous(item)) return { autonomous: false, ready: !!pr?.ready, mergeTarget: mergeHeld(pr) ? null : pr?.merge ?? null };
+	if (!autonomous(item)) return { autonomous: false, ready: !!pr?.ready, mergeTarget: pr?.mergeHold || mergeHeld(pr) ? null : pr?.merge ?? null };
 	const binding = pr?.binding;
 	const current = pr?.observed?.target;
 	if (!binding) return { autonomous: true, ready: false, mergeTarget: null, hold: "unknown" };
@@ -85,7 +113,7 @@ export function permissions(item: BacklogItem, url: string): Permissions {
 		const expected = !binding.mismatch && current === binding.prerequisite?.destination;
 		return { autonomous: true, ready: true, mergeTarget: null, hold: expected ? "unverified" : "unexpected" };
 	}
-	return { autonomous: true, ready: true, mergeTarget: binding.target };
+	return { autonomous: true, ready: true, mergeTarget: pr.mergeHold ? null : binding.target };
 }
 
 export function describePRs(item: BacklogItem) {
@@ -98,6 +126,7 @@ export function describePRs(item: BacklogItem) {
 		const edge = pr.binding?.prerequisite;
 		return [
 			`PR: ${url}${autonomous ? " · AUTONOMOUS" : ""} · ready: ${ready ? "authorized" : "—"} · merge: ${merge}`,
+			...holdDetails(pr.mergeHold),
 			...autonomous ? [] : pr.feedback?.map(({ granted, ...scope }) => `Feedback ${granted ? "authorized" : "pending"}: ${JSON.stringify(scope)}`) ?? [],
 			...pr.prerequisite ? [`Prerequisite: ${pr.prerequisite.url} → ${pr.prerequisite.destination}${pr.prerequisite.merged ? " (merge observed)" : ""}`] : [],
 			...autonomous && edge ? [`Bound stack transfer: ${edge.url} → ${edge.destination} only after verification`] : [],

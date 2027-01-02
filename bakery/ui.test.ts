@@ -227,10 +227,12 @@ try {
 
 		await mutateTask(prs, root.id, item => {
 			item.bakery = { ...item.bakery, branch: "topic", base: "sha", policy: { mode: "autonomous", source: "repository" } };
+			ownedPR(item, selected).mergeHold = { reason: "check rollout", since: 0, lastAttempt: 1000, nextCheck: 601000 };
 			for (const pr of item.bakery!.supervision!) pr.binding = { target: pr.url === selected ? "stack" : "main" };
 		});
 		await reload();
 		assert.match(render(), /› #1 ready AUTONOMOUS ! TARGET HOLD[\s\S]*AUTONOMOUS · org\/b#1[\s\S]*Intended: stack · Current: main\nUnexpected target. Merge suspended\.[\s\S]*m accept target/);
+		assert.match(render(), /MERGE HOLD[\s\S]*check rollout[\s\S]*Last verification attempt: 1970-01-01T00:00:01[\s\S]*Next check: 1970-01-01T00:10:01/);
 		assert.doesNotMatch(render(), /grant|revoke|a ready|m merge|F!/);
 		for (const key of ["a", "f", "x"]) {
 			await screen.handleInput(key);

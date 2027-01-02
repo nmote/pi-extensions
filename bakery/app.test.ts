@@ -8,6 +8,7 @@ import { BacklogStore, formatItem, type BacklogItem } from "../exts/backlog/stor
 import { acknowledge, briefing, mutateTask } from "../exts/backlog/task.ts";
 import { ask, respond, sendMessage, suspend } from "../exts/backlog/threads.ts";
 import { assignment as dispatch } from "./prompt.ts";
+import { maintain } from "../exts/bakery/supervision.ts";
 import { activity, Bakery, endSession, schedulerSnapshot, startSession } from "./app.ts";
 import { deliveryMode, type Run, schedule } from "./model.ts";
 
@@ -274,4 +275,35 @@ try {
 	const replay = briefing(later.items.get(id)!.item, later);
 	assert.match(replay.text, /pull\/2.*stack CI wait expired/);
 	assert.doesNotMatch(replay.text, /pull\/1/);
+
+	const minute = 60_000, hour = 60 * minute;
+	await mutateTask(timers, id, (owner, snapshot) => {
+		acknowledge(owner, snapshot, replay.receipt);
+		for (const pr of owner.bakery!.supervision!) maintain(pr, snapshot, { pr: pr.url, mergeHold: "check release" }, 0);
+		owner.bakery!.wait = { reason: "release", review: true };
+	});
+	const restart = (now: number) => schedulerSnapshot(new BacklogStore(timers.dir), now);
+	assert.deepEqual(schedule(await restart(10 * minute - 1), held).candidates, []);
+	const both = await restart(10 * minute);
+	assert.deepEqual(schedule(both, held).candidates.map(c => c.id), [id]);
+	const dueOwner = both.items.get(id)!.item;
+	dueOwner.bakery!.pausedAt = "1";
+	assert.deepEqual(schedule(both, held).candidates, []);
+	delete dueOwner.bakery!.pausedAt;
+	const checks = briefing(dueOwner, both);
+	assert.equal(checks.text.match(/merge hold verification due/g)?.length, 2);
+	const repeated = await restart(11 * minute);
+	assert.equal(briefing(repeated.items.get(id)!.item, repeated).receipt, checks.receipt);
+	await mutateTask(timers, id, (owner, snapshot) => acknowledge(owner, snapshot, checks.receipt));
+	const checked = await restart(hour);
+	const [first, second] = checked.items.get(id)!.item.bakery!.supervision!;
+	assert.equal(first.pending, undefined);
+	assert.deepEqual(first.mergeHold, { reason: "check release", since: 0, nextCheck: 10 * minute, notified: true });
+	maintain(first, checked, { pr: first.url, mergeHold: "check package" }, hour);
+	assert.deepEqual(first.mergeHold, { reason: "check package", since: 0, lastAttempt: hour, nextCheck: 2 * hour });
+	maintain(first, checked, { pr: first.url, mergeHold: "check package" }, 24 * hour);
+	assert.equal(first.mergeHold.nextCheck, 30 * hour);
+	assert.equal(second.mergeHold?.nextCheck, 10 * minute);
+	maintain(first, checked, { pr: first.url, mergeHold: "check package" }, 25 * hour);
+	assert.equal(first.mergeHold.nextCheck, 31 * hour, "opportunistic verification keeps the established cadence");
 } finally { rmSync(cwd, { recursive: true, force: true }); }

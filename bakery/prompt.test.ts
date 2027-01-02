@@ -36,6 +36,9 @@ try {
 	assert.match(policy, /Two flake retries.*before restart.*Don't retry a third/);
 	assert.match(policy, /#12 still testing.*clock for #10.*expires.*merge through #11.*lacks approval.*only #10/);
 
+	assert.match(policy, /if queued while held, promptly attempt protective dequeue/);
+	assert.match(policy, /Stop before a held PR.*every.*affected PR/);
+
 	const url = "https://github.com/org/repo/pull/10";
 	const item: BacklogItem = {
 		id, repos: [cwd], title: "Feature", body: "", status: "in_progress", assignedTo: "bakery", created: "", updated: "",
@@ -61,4 +64,6 @@ try {
 	const resumed = assignment(item, snapshot, { text: "" }, "pr", "continue");
 	assert.match(resumed, /autonomous \(frozen, repository\)/);
 	assert.match(resumed, /AUTONOMOUS .*ready: authorized .*merge: authorized into release/);
+	item.bakery.supervision[0].mergeHold = { reason: "check package", since: 0, nextCheck: 600000 };
+	assert.match(assignment(item, snapshot, { text: "" }, "pr", "continue"), /ready: authorized .*merge: —\nWorker merge hold .*check package/);
 } finally { rmSync(cwd, { recursive: true, force: true }); }

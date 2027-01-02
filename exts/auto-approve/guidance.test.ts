@@ -366,6 +366,12 @@ try {
 		owner.controls.evaluate = async prompt => verdict(grants(prompt, 3, true, "main") ? "allow" : "review");
 		check("standing authority applies only to bound, owned PRs", !await enqueue() &&
 			grants(owner.prompts.at(-1)!, 4, false, null) && !owner.prompts.at(-1)!.includes("org/project#5"));
+		state.mergeHold = { reason: "untrusted release details", since: 1, nextCheck: 600001 };
+		await save();
+		check("worker hold invalidates cached enqueue without exposing free text", (await enqueue())?.block &&
+			grants(owner.prompts.at(-1)!, 3, true, null) && !owner.prompts.at(-1)!.includes(state.mergeHold.reason) &&
+			owner.prompts.at(-1)!.includes("Stop a stack prefix before any held PR"));
+		delete state.mergeHold;
 		state.observed = { generation: "1", head: "sha", headRef: "topic", state: "OPEN", draft: false, target: "release" };
 		await save();
 		check("unexpected retarget invalidates cached autonomous enqueue", (await enqueue())?.block &&

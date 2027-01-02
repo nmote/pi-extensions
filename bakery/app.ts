@@ -4,7 +4,7 @@ import { readCosts } from "../exts/backlog/costs.ts";
 import type { SyncReport } from "../exts/backlog/history.ts";
 import { restoreResponsibility, runBacklogOperations } from "../exts/backlog/operations.ts";
 import { assertAvailable, type BacklogStore, formatItem, type StoreSnapshot, timestamp } from "../exts/backlog/store.ts";
-import { bindingChange, mergedPRs, notifyPR } from "../exts/backlog/supervision.ts";
+import { bindingChange, dueHold, mergedPRs, notifyHold, notifyPR } from "../exts/backlog/supervision.ts";
 import { assertStoreAvailable } from "../exts/bakery/availability.ts";
 import { supervisor } from "../exts/bakery/start.ts";
 import { briefing, mutateTask, steering } from "../exts/backlog/task.ts";
@@ -108,7 +108,8 @@ export async function schedulerSnapshot(store: BacklogStore, now = Date.now()) {
 			for (const pr of item.bakery?.supervision ?? []) {
 				const expired = !pr.expired && pr.deadline !== undefined && pr.deadline <= now;
 				const edge = pr.prerequisite;
-				if (expired || (edge && !edge.merged && merged.has(edge.url)) || bindingChange(pr, merged)) yield { item, pr, expired, merged };
+				const recheck = !pr.mergeHold?.notified && dueHold(pr, now);
+				if (expired || recheck || (edge && !edge.merged && merged.has(edge.url)) || bindingChange(pr, merged)) yield { item, pr, expired, recheck, merged };
 			}
 		}
 	}
@@ -116,8 +117,9 @@ export async function schedulerSnapshot(store: BacklogStore, now = Date.now()) {
 	if (due(snapshot).next().done) return snapshot;
 	return store.withLock(async locked => {
 		const writes = new Map<string, string>();
-		for (const { item, pr, expired, merged } of due(await locked.load())) {
+		for (const { item, pr, expired, recheck, merged } of due(await locked.load())) {
 			reconcile(pr, merged);
+			if (recheck) notifyHold(pr);
 			if (expired) {
 				pr.expired = true;
 				notifyPR(pr, "stack CI wait expired");

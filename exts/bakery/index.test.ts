@@ -181,7 +181,8 @@ try {
 	const requestFeedback = (...feedback: object[]) => publisher.call("request_feedback_authorization", { pr, feedback });
 	await assert.rejects(requestFeedback({ ...comment, url: `${bottom}#issuecomment-1` }), /link/);
 	await assert.rejects(requestFeedback({ ...comment, version: " " }), /version/);
-	await assert.rejects(publisher.call("maintain_pr", { pr: "owner/repo#99", stackCiWait: true }), /owned PR/);
+	await assert.rejects(publisher.call("maintain_pr", { pr: "owner/repo#99", mergeHold: "check release" }), /owned PR/);
+	await assert.rejects(publisher.call("maintain_pr", { pr, mergeHold: " " }), /nonblank/);
 	await assert.rejects(publisher.call("maintain_pr", { pr, prerequisite: { url: "owner/repo#99", destination: "main" } }), /recorded PR/);
 	await publisher.call("maintain_pr", { pr, prerequisite: { url: bottom, destination: "main", merged: true } });
 	assert.deepEqual(getPR(await read(), pr)?.prerequisite, { url: bottom, destination: "main" });
@@ -277,7 +278,14 @@ try {
 		}
 		assert.equal((await permission()).ready, true);
 		assert.equal((await permission()).mergeTarget, "main");
-		assert.match((await owner.call("finish", publication)).content[0].text, /Not delivered/);
+		const hold = (mergeHold: string | false) => owner.call("maintain_pr", { pr, mergeHold });
+		assert.match((await hold("check release")).content[0].text, /do not merge or enqueue.*check release/);
+		assert.deepEqual(await permission(), { autonomous: mode === "autonomous", ready: true, mergeTarget: null });
+		await mutateTask(store, id, item => { getPR(item, pr)!.mergeHold!.nextCheck = 0; });
+		assert.equal((await owner.call("suspend", { reason: "release" })).terminate, false);
+		await assert.rejects(owner.call("suspend", { reason: "release" }), /verification due/);
+		await hold(false);
+		assert.equal((await permission()).mergeTarget, "main");
 		await assert.rejects(owner.call("finish", publication), /every owned PR/);
 		await owner.call("finish", { ...publication, merged: [pr], mergedBranches: [{ url: pr, ...branches }] });
 		assert.equal((await read()).status, "done");

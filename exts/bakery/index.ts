@@ -14,7 +14,7 @@ import { expandHome } from "../backlog/repo.ts";
 import { assertAvailable, backlogDir, BacklogStore, type StoreSnapshot, timestamp } from "../backlog/store.ts";
 import { acknowledge, briefing, descriptionKey, mutateTask, workerId } from "../backlog/task.ts";
 import { autonomous } from "../backlog/pr-policy.ts";
-import { describePRs, ownedPR } from "../backlog/supervision.ts";
+import { describePRs, dueHold, ownedPR } from "../backlog/supervision.ts";
 import { assertStoreAvailable } from "./availability.ts";
 import { changeFeedback, maintain, maintenanceSchema, requestSchema, startWait } from "./supervision.ts";
 import { ask, messageOwner, pending, reopenHandoff, sendMessage, suspend } from "../backlog/threads.ts";
@@ -220,7 +220,7 @@ export default function bakery(pi: ExtensionAPI) {
 	});
 	pi.registerTool({
 		...action, name: "maintain_pr", label: "Maintain PR",
-		description: "Retire exact feedback or invalidate ready/merge grants (supervised only), record a stack prerequisite (cannot confer autonomous authority), or start (true) or retire (false) a bottom PR's two-hour stack CI wait. Does not suspend.",
+		description: "Set, recheck or clear a merge hold (promptly dequeue if held). Retire exact feedback or invalidate ready/merge grants (supervised only), record a stack prerequisite (cannot confer autonomous authority), or start (true) or retire (false) a bottom PR's two-hour stack CI wait. Does not suspend.",
 		parameters: maintenanceSchema,
 		async execute(_, input, signal) {
 			return mutateTask(store, id, (item, snapshot) => {
@@ -256,6 +256,8 @@ export default function bakery(pi: ExtensionAPI) {
 				const unseen = briefing(item, snapshot);
 				if (unseen.receipt) return unseen;
 				if (bottom?.deadline !== undefined && bottom.deadline <= Date.now()) throw new Error("Stack CI wait expired; reassess before suspending");
+				const due = item.bakery?.supervision?.find(pr => dueHold(pr, Date.now()));
+				if (due) throw new Error(`Merge hold verification due for ${due.url}; record the attempt with maintain_pr before suspending`);
 				suspend(snapshot, id, reason);
 				const { active, failed } = schedulerActivity(store);
 				// A worker shutting down after suspend is not a live escape.

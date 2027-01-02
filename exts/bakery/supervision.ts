@@ -2,13 +2,16 @@ import { randomUUID } from "node:crypto";
 import { type Static, Type } from "typebox";
 import { pullRequestUrl, validateBranch } from "../backlog/pull-requests.ts";
 import { assertAvailable, type StoreSnapshot } from "../backlog/store.ts";
-import { feedbackSchema, invalidatePR, type Supervision } from "../backlog/supervision.ts";
+import { feedbackSchema, invalidatePR, retireRecheck, type Supervision } from "../backlog/supervision.ts";
 
 const feedback = Type.Array(feedbackSchema, { minItems: 1 });
 export const requestSchema = Type.Object({ pr: Type.String(), feedback }, { additionalProperties: false });
 export const maintenanceSchema = Type.Object({
 	pr: Type.String(), retire: Type.Optional(feedback), invalidate: Type.Optional(Type.Boolean()),
 	stackCiWait: Type.Optional(Type.Boolean()),
+	mergeHold: Type.Optional(Type.Union([Type.String({ pattern: "\\S" }), Type.Literal(false)], {
+		description: "All conditions and verification steps. Resubmit after each attempt, even unchanged; false only once verified safe.",
+	})),
 	prerequisite: Type.Optional(Type.Object({ url: Type.String(), destination: Type.String() }, { additionalProperties: false })),
 }, { additionalProperties: false });
 
@@ -36,7 +39,19 @@ export function startWait(pr: Supervision) {
 	pr.deadline ??= Date.now() + 2 * 60 * 60 * 1000;
 }
 
-export function maintain(pr: Supervision, snapshot: StoreSnapshot, input: Static<typeof maintenanceSchema>) {
+export function maintain(pr: Supervision, snapshot: StoreSnapshot, input: Static<typeof maintenanceSchema>, now = Date.now()) {
+	if (input.mergeHold !== undefined) {
+		retireRecheck(pr);
+		if (input.mergeHold === false) delete pr.mergeHold;
+		else {
+			const reason = input.mergeHold.trim();
+			if (!reason) throw new Error("Expected a nonblank merge hold");
+			const since = pr.mergeHold?.since ?? now;
+			const hour = 3_600_000;
+			const interval = now - since < hour ? hour / 6 : now - since < 24 * hour ? hour : 6 * hour;
+			pr.mergeHold = { reason, since, ...pr.mergeHold && { lastAttempt: now }, nextCheck: now + interval };
+		}
+	}
 	if (input.invalidate) invalidatePR(pr);
 	if (input.retire) changeFeedback(pr, input.retire, true);
 	if (input.stackCiWait === true) startWait(pr);
