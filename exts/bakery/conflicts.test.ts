@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -23,6 +23,8 @@ try {
 	delete process.env.PI_SUBAGENT_TOKEN;
 	delete process.env.PI_SUBAGENT_PROTOCOL_VERSION;
 	mkdirSync(repo);
+	mkdirSync(home);
+	writeFileSync(join(home, "bakery.json"), JSON.stringify({ repositories: { [repo]: { delivery: "pr" } } }));
 	execFileSync("git", ["init", "-q", "-b", "main", repo]);
 	execFileSync("git", ["-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base"]);
 	const backlog = join(dir, "items");

@@ -39,6 +39,10 @@ try {
 	await mutateTask(store, legacy, item => { delete item.bakery!.start; });
 	const stale = await load(early);
 	await run({ action: "update", id: early, supervision: "supervised" });
+	const damaged = await add({ assignedTo: "bakery" });
+	await mutateTask(store, damaged, item => { item.bakery = { reviewed: "legacy" }; });
+	await (await start(damaged)).release!();
+	assert.equal(autonomous(await load(damaged)), false);
 	const ws = await start(parent);
 	configure();
 	assert.equal(autonomous(await load(parent)), true);

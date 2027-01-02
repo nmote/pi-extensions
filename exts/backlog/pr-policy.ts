@@ -4,11 +4,11 @@ import type { BakeryData } from "./threads.ts";
 
 type Policy = NonNullable<BakeryData["policy"]>;
 
-// Cleanup can remove the branch and base before a task is reopened.
-export function provisioned({ bakery }: BacklogItem): boolean {
-	return !!(bakery?.policy || bakery?.branch || bakery?.base || bakery?.sessions?.length ||
-		bakery?.deliveries?.length || bakery?.checkpoints?.length || bakery?.pullRequests?.length ||
-		bakery?.handoffTo || bakery?.completions?.length || bakery?.supervision?.length);
+// Only delegation, pause and incoming messages can precede first provisioning.
+export function provisioned({ id, bakery }: BacklogItem): boolean {
+	if (!bakery) return false;
+	const { start, pausedAt, threads, ...execution } = bakery;
+	return Object.keys(execution).length > 0 || !!threads?.some(t => t.messages.some(m => m.author === id));
 }
 
 export function pendingPolicy(item: BacklogItem): Policy {
