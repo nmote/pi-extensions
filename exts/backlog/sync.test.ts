@@ -242,6 +242,36 @@ async function compact(t: TestContext) {
 	assert.equal((await fresh.load()).items.get(x)!.revision, revisionOf(winner));
 }
 
+async function rotated(t: TestContext) {
+	const a = machine(t), b = machine(t), fresh = machine(t);
+	const edit = (title: string) => item(x, title, { body: "sample".repeat(100) });
+	for (const title of ["base", "middle", "final"]) await put(a, edit(title));
+	const [header, base, middle, final] = readFileSync(segment(a), "utf8").trimEnd().split("\n");
+	assert.equal(JSON.parse(final).version, 2);
+	await clean(b);
+	const first = segment(a, b), second = first.replace("000001.jsonl", "000002.jsonl");
+	const third = first.replace("000001.jsonl", "000003.jsonl");
+	cpSync(segment(a), first);
+	writeFileSync(first, `${header}\n${base}\n`);
+	writeFileSync(third, `${header}\n${final}\n`);
+	assert.match((await b.sync()).warnings.join(), /000002.*missing/);
+	for (const tail of ["", middle.slice(0, -1)]) {
+		writeFileSync(second, `${header}\n${tail}`);
+		assert.match((await b.sync()).warnings.join(), /header without records|incomplete line/);
+		assert.equal((await b.load()).items.get(x)?.item.title, "base");
+	}
+	writeFileSync(second, `${header}\n${middle}\n`);
+	await clean(b);
+	assert.deepEqual(await state(b), await state(a));
+	copy(b, fresh);
+	await clean(fresh);
+	assert.deepEqual(await state(fresh), await state(a));
+	rmSync(third);
+	assert.match((await b.sync()).warnings.join(), /000003.*missing/);
+	writeFileSync(first, `${middle}\n`, { flag: "a" });
+	await assert.rejects(b.sync(), /closed log changed/);
+}
+
 async function corruption(t: TestContext) {
 	const a = machine(t), b = machine(t);
 	await clean(b);
@@ -482,6 +512,7 @@ else {
 	test("migration preserves deep legacy paths without allowing new or restored violations", legacyDepth);
 	test("interleaved writes, charges and edge removals survive replay and identity reuse", exchange);
 	test("mixed deltas survive incremental import, competing edits, resolution and rebuild", compact);
+	test("segmented deltas wait for complete transfers and replay on a fresh machine", rotated);
 	test("invalid deltas behind pending dependencies roll back the whole import", corruption);
 	test("failed export leaves a committed outbox for restart", exportRetry);
 	test("concurrent GitHub PR claims conflict through resolution and replay", ownership);

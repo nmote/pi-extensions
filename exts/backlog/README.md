@@ -90,7 +90,9 @@ For a rebuild, stop writers after confirming all local commits were exported, ba
 
 ### Offline use
 
-Each installation appends to its own `sync/<id>/000001.jsonl`. Startup and `/backlog-sync` import complete transactions. After a transfer, run the command in an open session. If history is missing or partial, finish the transfer and retry. For invalid or incompatible records, preserve all copies and restore intact logs or upgrade before retrying. Do not edit logs. A pending export means the change committed locally: fix the reported storage problem and retry sync, not the mutation.
+Each installation starts at `sync/<id>/000001.jsonl`. Once a segment reaches 10 MiB, the next transaction starts `000002.jsonl`, and so on. Transactions stay whole, so segments can exceed 10 MiB. Closed segments and existing oversized logs stay intact. Keep and transfer every segment: later edits can reference earlier text.
+
+Startup and `/backlog-sync` import complete transactions. After a transfer, run the command in an open session. If history is missing or partial, finish the transfer and retry. For invalid or incompatible records, preserve all copies and restore intact logs or upgrade before retrying. Do not edit logs. A pending export means the change committed locally: fix the reported storage problem and retry sync, not the mutation.
 
 Conflicting work is blocked. Review the entire batch in `/backlog-conflicts`: **Keep local** or **Accept incoming** records a decision for all replicas. **Defer** preserves both alternatives. Sync again to share the decision. Unrelated work can continue.
 

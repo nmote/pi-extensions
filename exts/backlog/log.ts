@@ -9,7 +9,8 @@ import type { HistoryRecord, StoredRecord } from "./history.ts";
 import { isItemId, parseItem } from "./item.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const segment = "000001.jsonl";
+const segmentLimit = 10 * 1024 * 1024;
+const segment = (n: number) => `${String(n).padStart(6, "0")}.jsonl`;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 // Chain complete lines so a local append need not reread the entire history.
 function digest(data: Buffer, hash = "") {
@@ -25,7 +26,22 @@ function stamp(path: string) {
 	const { dev, ino, size, ctimeNs, mtimeNs } = statSync(path, { bigint: true });
 	return `${dev}:${ino}:${size}:${ctimeNs}:${mtimeNs}`;
 }
-const pathFor = (dir: string, writer: string) => join(dir, "sync", writer, segment);
+const pathFor = (dir: string, writer: string, n = 1) => join(dir, "sync", writer, segment(n));
+
+function lastSegment(dir: string, writer: string) {
+	const folder = join(dir, "sync", writer);
+	let last = 0;
+	if (!existsSync(folder)) return last;
+	for (const name of readdirSync(folder)) {
+		if (name.startsWith(".")) continue;
+		const n = Number.parseInt(name, 10);
+		if (!Number.isSafeInteger(n) || n < 1 || name !== segment(n)) {
+			throw new Error(`${folder}: unrecognized segment; check sync conflicts or upgrade`);
+		}
+		last = Math.max(last, n);
+	}
+	return last;
+}
 
 function ids(value: unknown): value is string[] {
 	return Array.isArray(value) && value.every(id => typeof id === "string" && uuid.test(id));
@@ -70,13 +86,14 @@ function validate(record: StoredRecord, writer: string) {
 }
 
 interface Cursor { offset: number; seq: number; hash: string; stamp?: string }
-function cursor(db: DatabaseSync, writer: string): Cursor | undefined {
-	const value = meta(db, `cursor:${writer}`);
+const cursorKey = (writer: string, n: number) => n === 1 ? `cursor:${writer}` : `cursor:${writer}:${n}`;
+function cursor(db: DatabaseSync, writer: string, n = 1): Cursor | undefined {
+	const value = meta(db, cursorKey(writer, n));
 	return value ? JSON.parse(value) : undefined;
 }
 
-function advance(db: DatabaseSync, writer: string, next: Cursor) {
-	setMeta(db, `cursor:${writer}`, JSON.stringify(next));
+function advance(db: DatabaseSync, writer: string, n: number, next: Cursor) {
+	setMeta(db, cursorKey(writer, n), JSON.stringify(next));
 }
 
 function checkPrefix(path: string, data: Buffer, prior?: Cursor) {
@@ -89,31 +106,50 @@ function checkPrefix(path: string, data: Buffer, prior?: Cursor) {
 export function exportLog(dir: string, writer: string, db: DatabaseSync) {
 	const pending = db.prepare("SELECT seq,body FROM history WHERE pending=1 AND writer=? ORDER BY seq").all(writer);
 	if (!pending.length) return;
-	const path = pathFor(dir, writer);
-	const prior = cursor(db, writer);
-	const seq = prior?.seq ?? 0;
-	if (pending.some((row, i) => row.seq !== seq + i + 1)) throw new Error(`${path}: missing outbox sequence after ${seq}`);
 	mkdirSync(join(dir, "sync", writer), { recursive: true, mode: 0o700 });
-	const offset = prior?.offset ?? 0;
-	let tail: Buffer = Buffer.alloc(0);
-	if (!existsSync(path)) {
-		if (prior) throw new Error(`${path}: missing acknowledged log; restore before exporting`);
-	} else if (!prior || prior.stamp !== stamp(path)) {
-		const data = readFileSync(path);
-		checkPrefix(path, data, prior);
-		tail = data.subarray(offset);
+	const last = lastSegment(dir, writer);
+	const header = JSON.stringify({ version: 1, writer, hostname: meta(db, "hostname") ?? hostname() }) + "\n";
+	let i = 0, seq = 0;
+	for (let n = 1; i < pending.length; n++) {
+		const path = pathFor(dir, writer, n);
+		const prior = cursor(db, writer, n);
+		const offset = prior?.offset ?? 0;
+		let tail: Buffer = Buffer.alloc(0);
+		if (!existsSync(path)) {
+			if (prior || n <= last) throw new Error(`${path}: missing log; restore before exporting`);
+		} else if (prior?.stamp !== stamp(path)) {
+			const data = readFileSync(path);
+			checkPrefix(path, data, prior);
+			tail = data.subarray(offset);
+		}
+		if (prior) seq = prior.seq;
+		if (cursor(db, writer, n + 1)) {
+			if (tail.length) throw new Error(`${path}: closed log changed`);
+			continue;
+		}
+		if (i === 0 && pending.some((row, j) => row.seq !== seq + j + 1)) throw new Error(`${path}: missing outbox sequence after ${seq}`);
+		const lines = prior ? [] : [header];
+		let size = prior ? offset : Buffer.byteLength(header);
+		// An interrupted single-file export may already span several transactions past the limit.
+		while (i < pending.length && (size < segmentLimit || size < offset + tail.length || (!prior && lines.length === 1))) {
+			const line = `${pending[i++].body}\n`;
+			lines.push(line);
+			size += Buffer.byteLength(line);
+			seq++;
+		}
+		const output = Buffer.from(lines.join(""));
+		if (!output.subarray(0, tail.length).equals(tail) || (n < last && (output.length !== tail.length || i === pending.length))) {
+			throw new Error(`${path}: unexpected local tail; preserve both copies and review writer identity`);
+		}
+		if (!output.length) continue;
+		const fd = openSync(path, output.length === tail.length ? "r" : "a", 0o600);
+		try {
+			if (fstatSync(fd).size !== offset + tail.length) throw new Error(`${path}: changed during export`);
+			if (output.length > tail.length) writeFileSync(fd, output.subarray(tail.length));
+			fsyncSync(fd);
+		} finally { closeSync(fd); }
+		advance(db, writer, n, { offset: size, seq, hash: digest(output, prior?.hash), stamp: stamp(path) });
 	}
-	const header = prior ? "" : JSON.stringify({ version: 1, writer, hostname: meta(db, "hostname") ?? hostname() }) + "\n";
-	const output = Buffer.from(header + pending.map(row => `${row.body}\n`).join(""));
-	if (!output.subarray(0, tail.length).equals(tail)) throw new Error(`${path}: unexpected local tail; preserve both copies and review writer identity`);
-	const fd = openSync(path, "a", 0o600);
-	const rest = output.subarray(tail.length);
-	try {
-		if (fstatSync(fd).size !== offset + tail.length) throw new Error(`${path}: changed during export`);
-		writeFileSync(fd, rest);
-		fsyncSync(fd);
-	} finally { closeSync(fd); }
-	advance(db, writer, { offset: offset + output.length, seq: seq + pending.length, hash: digest(output, prior?.hash), stamp: stamp(path) });
 	db.prepare("UPDATE history SET pending=0 WHERE pending=1 AND writer=?").run(writer);
 }
 
@@ -137,49 +173,50 @@ export function importLogs(dir: string, db: DatabaseSync) {
 	const local = meta(db, "writer");
 	for (const writer of writers) {
 		if (!uuid.test(writer)) throw new Error(`Unrecognized sync entry ${join(root, writer)}`);
-		const path = pathFor(dir, writer);
 		if (writer === local && db.prepare("SELECT 1 FROM history WHERE pending=1 LIMIT 1").get()) continue;
-		if (!existsSync(path)) { warnings.push(`${path}: missing log; finish transferring and retry`); continue; }
-		if (readdirSync(join(root, writer)).some(name => name !== segment && !name.startsWith("."))) {
-			throw new Error(`${path}: unrecognized segment; check sync conflicts or upgrade`);
-		}
-		const prior = cursor(db, writer);
-		const current = stamp(path);
-		if (prior?.stamp === current) continue;
-		const data = readFileSync(path);
-		checkPrefix(path, data, prior);
-		if (prior && prior.offset === data.length) {
-			advance(db, writer, { ...prior, stamp: current });
-			continue;
-		}
-		let offset = prior?.offset ?? 0, seq = prior?.seq ?? 0;
-		if (!data.length) warnings.push(`${path}: empty log; finish transferring and retry`);
-		while (offset < data.length) {
-			const newline = data.indexOf(10, offset);
-			if (newline < 0) { warnings.push(`${path}:${offset}: incomplete line; finish transferring and retry`); break; }
-			try {
-				const value = JSON.parse(decoder.decode(data.subarray(offset, newline)));
-				if (offset === 0) {
-					if (value.version !== 1 || value.writer !== writer) throw new Error("Unsupported or invalid log header; check writer and upgrade");
-				} else {
-					validate(value, writer);
-					if (value.seq !== seq + 1) {
-						warnings.push(`${path}:${offset}: expected sequence ${seq + 1}, got ${value.seq}; restore missing history`);
-						break;
+		const last = lastSegment(dir, writer);
+		let seq = 0;
+		for (let n = 1; n <= Math.max(1, last) || cursor(db, writer, n); n++) {
+			const path = pathFor(dir, writer, n);
+			if (!existsSync(path)) { warnings.push(`${path}: missing log; finish transferring and retry`); break; }
+			const prior = cursor(db, writer, n);
+			if (prior) seq = prior.seq;
+			const current = stamp(path);
+			if (prior?.stamp === current) continue;
+			const data = readFileSync(path);
+			checkPrefix(path, data, prior);
+			if (prior && prior.offset !== data.length && cursor(db, writer, n + 1)) throw new Error(`${path}: closed log changed`);
+			const start = seq;
+			let offset = prior?.offset ?? 0;
+			if (!data.length) warnings.push(`${path}: empty log; finish transferring and retry`);
+			while (offset < data.length) {
+				const newline = data.indexOf(10, offset);
+				if (newline < 0) { warnings.push(`${path}:${offset}: incomplete line; finish transferring and retry`); break; }
+				try {
+					const value = JSON.parse(decoder.decode(data.subarray(offset, newline)));
+					if (offset === 0) {
+						if (value.version !== 1 || value.writer !== writer) throw new Error("Unsupported or invalid log header; check writer and upgrade");
+					} else {
+						validate(value, writer);
+						if (value.seq !== seq + 1) {
+							warnings.push(`${path}:${offset}: expected sequence ${seq + 1}, got ${value.seq}; restore missing history`);
+							break;
+						}
+						if (writer === local && meta(db, "phase")) throw new Error("Unexpected local records; check writer identity");
+						records.push(value);
+						seq++;
 					}
-					if (writer === local && meta(db, "phase")) throw new Error("Unexpected local records; check writer identity");
-					records.push(value);
-					seq++;
-				}
-			} catch (error) { throw new Error(`${path}:${offset}: ${error}`); }
-			offset = newline + 1;
+				} catch (error) { throw new Error(`${path}:${offset}: ${error}`); }
+				offset = newline + 1;
+			}
+			if (!prior && seq === start) {
+				if (offset && offset === data.length) warnings.push(`${path}: header without records; finish transferring and retry`);
+				break;
+			}
+			advance(db, writer, n, { offset, seq, hash: digest(data.subarray(prior?.offset ?? 0, offset), prior?.hash),
+				stamp: offset === data.length ? current : undefined });
+			if (offset !== data.length) break;
 		}
-		if (!seq) {
-			if (offset && offset === data.length) warnings.push(`${path}: header without records; finish transferring and retry`);
-			continue;
-		}
-		advance(db, writer, { offset, seq, hash: digest(data.subarray(prior?.offset ?? 0, offset), prior?.hash),
-			stamp: offset === data.length ? current : undefined });
 	}
 	return { records, warnings };
 }

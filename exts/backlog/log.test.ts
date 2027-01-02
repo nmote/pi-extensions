@@ -42,6 +42,38 @@ test("retry completes a partial append or acknowledges an already durable one", 
 	} finally { db.close(); }
 });
 
+test("a batch rotates at 10 MiB and retries across a lost acknowledgement and partial header", async t => {
+	const dir = mkdtempSync(join(tmpdir(), "backlog-log-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const store = new BacklogStore(dir);
+	await store.recordCharges([charge]);
+	const db = open(dir);
+	t.after(() => db.close());
+	const writer = meta(db, "writer")!;
+	const first = join(dir, "sync", writer, "000001.jsonl"), second = join(dir, "sync", writer, "000002.jsonl");
+	const limit = 10 * 1024 * 1024;
+	await write(db, () => {
+		const filler = { ...charge, entry: "é" };
+		const record = { ...transaction(db), charges: [filler] };
+		filler.entry += "x".repeat(limit - readFileSync(first).length - Buffer.byteLength(JSON.stringify(record)) - 1);
+		remember(db, record, true);
+		remember(db, { ...transaction(db), charges: [{ ...charge, entry: "next" }] }, true);
+	});
+	await assert.rejects(write(db, () => {
+		exportLog(dir, writer, db);
+		throw new Error("lost acknowledgement");
+	}), /lost acknowledgement/);
+	const closed = readFileSync(first), complete = readFileSync(second);
+	assert.equal(closed.length, limit);
+	assert.equal(JSON.parse(complete.toString().split("\n")[1]).seq, 3);
+	truncateSync(second, 5);
+	assert.deepEqual((await store.sync()).warnings, []);
+	assert.deepEqual(readFileSync(second), complete);
+	await store.recordCharges([{ ...charge, entry: "later" }]);
+	assert.deepEqual(readFileSync(first), closed);
+	assert.equal(JSON.parse(readFileSync(second, "utf8").split("\n")[2]).seq, 4);
+});
+
 test("a gap, unknown version or replacement cannot silently advance a remote cursor", async t => {
 	const root = mkdtempSync(join(tmpdir(), "backlog-transfer-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
